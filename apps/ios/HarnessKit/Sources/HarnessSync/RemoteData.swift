@@ -145,7 +145,9 @@ extension SyncClient {
         throw Self.decodeFsError(status: status, data: data)
     }
 
-    public func downloadRemoteMedia(path: String, fileName: String) async throws -> URL {
+    public func downloadRemoteMedia(
+        path: String, fileName: String, forceRefresh: Bool = false
+    ) async throws -> URL {
         guard link == .online else { throw FsReadError.offline }
         let digest = SHA256.hash(data: Data(path.utf8)).prefix(12).map {
             String(format: "%02x", $0)
@@ -157,13 +159,17 @@ extension SyncClient {
         let cachedName = safeExt.isEmpty ? digest : "\(digest).\(safeExt.lowercased())"
         let dest = cacheDir.appending(path: cachedName)
         let files = FileManager.default
-        if let attrs = try? files.attributesOfItem(atPath: dest.path),
+        if !forceRefresh,
+            let attrs = try? files.attributesOfItem(atPath: dest.path),
             let mtime = attrs[.modificationDate] as? Date,
             Date().timeIntervalSince(mtime) < 60
         {
             return dest
         }
-        let request = endpoint.request(Self.fsMediaPath(for: path))
+        var request = endpoint.request(Self.fsMediaPath(for: path))
+        if forceRefresh {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+        }
         let (tmp, response) = try await URLSession.shared.download(for: request)
         defer { try? files.removeItem(at: tmp) }
         try Task.checkCancellation()
@@ -179,8 +185,18 @@ extension SyncClient {
             throw Self.decodeFsError(status: status, data: errData)
         }
         try files.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        try? files.removeItem(at: dest)
-        try files.moveItem(at: tmp, to: dest)
+        let staged = cacheDir.appending(path: ".\(cachedName).\(UUID().uuidString).tmp")
+        defer { try? files.removeItem(at: staged) }
+        try files.moveItem(at: tmp, to: staged)
+        if files.fileExists(atPath: dest.path) {
+            _ = try files.replaceItemAt(dest, withItemAt: staged)
+        } else {
+            do {
+                try files.moveItem(at: staged, to: dest)
+            } catch CocoaError.fileWriteFileExists {
+                _ = try files.replaceItemAt(dest, withItemAt: staged)
+            }
+        }
         return dest
     }
 
@@ -205,7 +221,7 @@ extension SyncClient {
         throw Self.decodeFsError(status: status, data: data)
     }
 
-    private static func decodeFsError(status: Int, data: Data) -> FsReadError {
+    nonisolated internal static func decodeFsError(status: Int, data: Data) -> FsReadError {
         if let body = try? Wire.decoder().decode(FsErrorBody.self, from: data) {
             switch body.code {
             case "not_found": return .notFound

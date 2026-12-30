@@ -126,29 +126,28 @@ struct InlineMediaStripView: View {
         }
     }
 
+    static func streamingPlayerWithLoader(
+        client: SyncClient, path: String, mime: String? = nil
+    ) -> (player: AVPlayer, loader: AuthenticatedMediaResourceLoader)? {
+        guard
+            let built = AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: client.endpoint, path: path, mimeHint: mime)
+        else { return nil }
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: built.asset))
+        return (player, built.loader)
+    }
+
     static func streamingPlayer(
         client: SyncClient, path: String, mime: String? = nil
     ) -> AVPlayer? {
-        let req = client.endpoint.request(path)
-        guard let url = req.url else { return nil }
-        let headers = req.allHTTPHeaderFields ?? [:]
-        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": headers]
-        if let mime, !mime.isEmpty {
-            options[AVURLAssetOverrideMIMETypeKey] = mime
-        }
-        let asset = AVURLAsset(url: url, options: options)
-        return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        streamingPlayerWithLoader(client: client, path: path, mime: mime)?.player
     }
 
     static func remoteStreamingPlayer(url: URL, mime: String? = nil) -> AVPlayer? {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             return nil
         }
-        var options: [String: Any] = [:]
-        if let mime, !mime.isEmpty {
-            options[AVURLAssetOverrideMIMETypeKey] = mime
-        }
-        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
+        let asset = AVURLAsset(url: url)
         return AVPlayer(playerItem: AVPlayerItem(asset: asset))
     }
 
@@ -480,13 +479,18 @@ struct InlineVideoCard: View {
     }
 
     @State private var player: AVPlayer?
+    @State private var loader: AuthenticatedMediaResourceLoader?
     @State private var sessionID = UUID()
     @State private var phase: Phase = .idle
     @State private var elapsed: Double = 0
     @State private var duration: Double = 0
     @State private var isMuted = false
+    @State private var hasAudioTrack = true
+    @State private var checkedAudioForItem: ObjectIdentifier?
     @State private var expandedToSheet = false
     @State private var isReplaying = false
+    @State private var usedLocalFallback = false
+    @State private var isFallingBack = false
 
     private let cardWidth: CGFloat = 268
     private let stageHeight: CGFloat = 156
@@ -712,13 +716,17 @@ struct InlineVideoCard: View {
                 isMuted.toggle()
                 player?.isMuted = isMuted
             } label: {
-                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .contentShape(.rect)
+                Image(
+                    systemName: (isMuted || !hasAudioTrack)
+                        ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(hasAudioTrack ? .white : .white.opacity(0.38))
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .disabled(!hasAudioTrack)
             .accessibilityLabel(isMuted ? "Unmute" : "Mute")
 
             Button {
@@ -818,30 +826,62 @@ struct InlineVideoCard: View {
         return String(format: "%d:%02d", mins, secs)
     }
 
-    private func makePlayer() -> AVPlayer? {
+    private func makePlayerWithLoader() -> (
+        player: AVPlayer, loader: AuthenticatedMediaResourceLoader?
+    )? {
         if let url = item.externalURL {
-            return InlineMediaStripView.remoteStreamingPlayer(url: url, mime: item.mime)
+            guard let player = InlineMediaStripView.remoteStreamingPlayer(url: url, mime: item.mime)
+            else { return nil }
+            return (player, nil)
         }
         guard client.link == .online else { return nil }
-        return InlineMediaStripView.streamingPlayer(
+        return InlineMediaStripView.streamingPlayerWithLoader(
             client: client, path: item.streamPath, mime: item.mime)
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            AuthenticatedMediaResourceLoader.logInlineVideoEvent(
+                "Audio session configuration failed: \(error.localizedDescription)")
+        }
     }
 
     private func startPlayback() {
         player?.pause()
+        loader?.invalidate()
+        loader = nil
         elapsed = 0
         duration = 0
         isReplaying = false
-        guard let next = makePlayer() else {
+        usedLocalFallback = false
+        isFallingBack = false
+        hasAudioTrack = true
+        checkedAudioForItem = nil
+
+        if item.externalURL == nil,
+            !AuthenticatedMediaResourceLoader.isNativelySupportedVideoExtension(item.name)
+        {
+            player = nil
+            phase = .failed(String(localized: "Unsupported media format."))
+            return
+        }
+
+        guard let built = makePlayerWithLoader() else {
             player = nil
             phase = .failed(String(localized: "Connect to the daemon to play this video."))
             return
         }
-        next.isMuted = isMuted
-        player = next
+        configureAudioSession()
+        built.player.isMuted = isMuted
+        player = built.player
+        loader = built.loader
         phase = .loading
         sessionID = UUID()
-        next.play()
+        built.player.play()
     }
 
     private func togglePlayback() {
@@ -860,9 +900,11 @@ struct InlineVideoCard: View {
             Task {
                 await player.seek(to: .zero)
                 isReplaying = false
+                configureAudioSession()
                 player.play()
             }
         case .paused:
+            configureAudioSession()
             player.play()
             if player.currentItem?.status == .readyToPlay {
                 phase = .playing
@@ -876,36 +918,231 @@ struct InlineVideoCard: View {
 
     private func expandVideo() {
         if let player {
+            configureAudioSession()
             expandedToSheet = true
             onExpand(player)
             return
         }
-        guard let next = makePlayer() else {
+        if item.externalURL == nil,
+            !AuthenticatedMediaResourceLoader.isNativelySupportedVideoExtension(item.name)
+        {
+            phase = .failed(String(localized: "Unsupported media format."))
+            return
+        }
+        guard let built = makePlayerWithLoader() else {
             phase = .failed(String(localized: "Connect to the daemon to play this video."))
             return
         }
-        next.isMuted = isMuted
-        player = next
+        configureAudioSession()
+        built.player.isMuted = isMuted
+        player = built.player
+        loader = built.loader
+        usedLocalFallback = false
+        isFallingBack = false
+        hasAudioTrack = true
+        checkedAudioForItem = nil
         phase = .loading
         sessionID = UUID()
         expandedToSheet = true
-        next.play()
-        onExpand(next)
+        built.player.play()
+        onExpand(built.player)
+    }
+
+    private func localizedFsError(_ error: FsReadError) -> String {
+        switch error {
+        case .offline: String(localized: "Offline. Connect to the daemon to read files.")
+        case .notFound: String(localized: "File not found.")
+        case .outsideAllowed: String(localized: "This path is outside allowed project folders.")
+        case .permissionDenied: String(localized: "Permission denied for this file.")
+        case .isDirectory: String(localized: "This path is a directory.")
+        case .notAFile: String(localized: "This path is not a regular file.")
+        case .invalidPath: String(localized: "Invalid file path.")
+        case .unsupportedMedia: String(localized: "Unsupported media format.")
+        case .tooLarge: String(localized: "This media file exceeds the preview size limit.")
+        case .unreadable: String(localized: "Could not play video")
+        }
+    }
+
+    private func localizedStreamFailure(_ failure: MediaStreamError) -> String {
+        switch failure {
+        case .fsError(let err):
+            localizedFsError(err)
+        case .unsupportedFormat:
+            String(localized: "Unsupported media format.")
+        case .httpStatus(404):
+            String(localized: "File not found.")
+        case .httpStatus(403):
+            String(localized: "Permission denied for this file.")
+        case .httpStatus(413):
+            String(localized: "This media file exceeds the preview size limit.")
+        case .httpStatus(415):
+            String(localized: "Unsupported media format.")
+        default:
+            String(localized: "Could not play video")
+        }
+    }
+
+    private func handlePlaybackFailure(
+        item currentItem: AVPlayerItem?,
+        player: AVPlayer,
+        explicitError: Error?,
+        reason: String
+    ) async {
+        guard !isFallingBack else { return }
+        if case .failed = phase { return }
+
+        let logEvents = (currentItem?.errorLog()?.events ?? []).map {
+            (status: $0.errorStatusCode, domain: $0.errorDomain, comment: $0.errorComment)
+        }
+        let loaderFailure = loader?.currentFailure()
+        let diagnostic = AuthenticatedMediaResourceLoader.formatDiagnosticError(
+            itemError: explicitError ?? currentItem?.error,
+            playerError: player.error,
+            errorLogEvents: logEvents,
+            loaderFailure: loaderFailure
+        )
+        AuthenticatedMediaResourceLoader.logInlineVideoEvent(
+            "InlineVideo failure [\(reason)] name=\(item.name) fallback=\(usedLocalFallback) \(diagnostic)"
+        )
+        player.pause()
+
+        if item.externalURL == nil,
+            !usedLocalFallback,
+            !(loaderFailure?.isTerminalServerOrFormatError ?? false)
+        {
+            await attemptLocalFallback(loaderFailure: loaderFailure)
+            return
+        }
+
+        loader?.invalidate()
+        loader = nil
+        if let loaderFailure {
+            phase = .failed(localizedStreamFailure(loaderFailure))
+        } else if let message = (explicitError ?? currentItem?.error ?? player.error)?
+            .localizedDescription, !message.isEmpty
+        {
+            phase = .failed(message)
+        } else {
+            phase = .failed(String(localized: "Could not play video"))
+        }
+    }
+
+    private func attemptLocalFallback(loaderFailure: MediaStreamError?) async {
+        usedLocalFallback = true
+        isFallingBack = true
+        phase = .loading
+        loader?.invalidate()
+        loader = nil
+        defer { isFallingBack = false }
+
+        guard client.link == .online else {
+            phase = .failed(String(localized: "Connect to the daemon to play this video."))
+            return
+        }
+
+        do {
+            let localURL: URL
+            switch item.source {
+            case .attachment(let attachment):
+                if let knownSize = item.size,
+                    knownSize > AuthenticatedMediaResourceLoader.maxLocalFallbackBytes
+                {
+                    phase = .failed(
+                        String(localized: "This media file exceeds the preview size limit."))
+                    return
+                }
+                localURL = try await client.downloadAttachment(attachment)
+            case .localFile(let target):
+                let info = try await client.readRemoteMediaInfo(path: target.path)
+                if info.size > AuthenticatedMediaResourceLoader.maxLocalFallbackBytes {
+                    phase = .failed(
+                        String(localized: "This media file exceeds the preview size limit."))
+                    return
+                }
+                localURL = try await client.downloadRemoteMedia(
+                    path: target.path, fileName: target.fileName, forceRefresh: true)
+            case .remoteURL:
+                return
+            }
+
+            guard !Task.isCancelled else { return }
+            configureAudioSession()
+            let fallbackPlayer = AVPlayer(url: localURL)
+            fallbackPlayer.isMuted = isMuted
+            elapsed = 0
+            duration = 0
+            isReplaying = false
+            hasAudioTrack = true
+            checkedAudioForItem = nil
+            player = fallbackPlayer
+            phase = .loading
+            sessionID = UUID()
+            fallbackPlayer.play()
+        } catch {
+            guard !Task.isCancelled else { return }
+            AuthenticatedMediaResourceLoader.logInlineVideoEvent(
+                "InlineVideo local fallback failed name=\(item.name) error=\(error.localizedDescription)"
+            )
+            if let fsErr = error as? FsReadError {
+                phase = .failed(localizedFsError(fsErr))
+            } else if let loaderFailure {
+                phase = .failed(localizedStreamFailure(loaderFailure))
+            } else {
+                phase = .failed(String(localized: "Could not play video"))
+            }
+        }
     }
 
     private func observePlayback() async {
         guard let player else { return }
+        let watchedSession = sessionID
+        let watchedItem = player.currentItem
+        let endFailureTask = Task {
+            guard let watchedItem else { return }
+            for await note in NotificationCenter.default.notifications(
+                named: AVPlayerItem.failedToPlayToEndTimeNotification, object: watchedItem
+            ) {
+                guard !Task.isCancelled, sessionID == watchedSession else { return }
+                let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                await handlePlaybackFailure(
+                    item: watchedItem, player: player, explicitError: err,
+                    reason: "failedToPlayToEnd")
+                return
+            }
+        }
+        defer { endFailureTask.cancel() }
+
+        var unknownSince: ContinuousClock.Instant?
         while !Task.isCancelled {
+            guard sessionID == watchedSession else { return }
+            if isFallingBack {
+                try? await Task.sleep(for: .milliseconds(250))
+                continue
+            }
+            if player.status == .failed {
+                await handlePlaybackFailure(
+                    item: player.currentItem, player: player, explicitError: nil,
+                    reason: "playerFailed")
+                return
+            }
             if let currentItem = player.currentItem {
                 switch currentItem.status {
                 case .failed:
-                    player.pause()
-                    let detail =
-                        currentItem.error?.localizedDescription
-                        ?? String(localized: "Could not play video")
-                    phase = .failed(detail)
+                    await handlePlaybackFailure(
+                        item: currentItem, player: player, explicitError: nil,
+                        reason: "itemFailed")
                     return
                 case .readyToPlay:
+                    unknownSince = nil
+                    let itemID = ObjectIdentifier(currentItem)
+                    if checkedAudioForItem != itemID {
+                        checkedAudioForItem = itemID
+                        let tracks =
+                            (try? await currentItem.asset.loadTracks(withMediaType: .audio)) ?? []
+                        if !Task.isCancelled, player.currentItem === currentItem {
+                            hasAudioTrack = !tracks.isEmpty
+                        }
+                    }
                     if isReplaying {
                         break
                     }
@@ -935,6 +1172,16 @@ struct InlineVideoCard: View {
                 case .unknown:
                     if case .failed = phase {
                         return
+                    }
+                    if let start = unknownSince {
+                        if start.duration(to: .now) >= .seconds(20) {
+                            await handlePlaybackFailure(
+                                item: currentItem, player: player, explicitError: nil,
+                                reason: "unknownTimeout20s")
+                            return
+                        }
+                    } else {
+                        unknownSince = .now
                     }
                 @unknown default:
                     break

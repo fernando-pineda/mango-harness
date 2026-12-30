@@ -85,6 +85,13 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(&Sha256::digest(token))
 }
 
+fn parse_bearer_token(value: &str) -> Option<&str> {
+    let prefix = value.get(..7)?;
+    prefix
+        .eq_ignore_ascii_case("bearer ")
+        .then_some(&value[7..])
+}
+
 pub async fn require_token(
     State(app): State<Arc<App>>,
     ConnectInfo(connection): ConnectInfo<Connection>,
@@ -95,7 +102,7 @@ pub async fn require_token(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
+        .and_then(parse_bearer_token);
     let query = Query::<TokenQuery>::try_from_uri(request.uri()).ok();
     let given = bearer.or(query.as_ref().map(|q| q.token.as_str()));
     match given
@@ -168,6 +175,52 @@ mod tests {
             let body = to_bytes(response.into_body(), 1024).await.unwrap();
             assert_eq!(body, format!("{sender:?}"));
         }
+    }
+
+    #[tokio::test]
+    async fn bearer_scheme_is_case_insensitive_and_rejects_invalid_prefixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::for_test(dir.path());
+        let who = |Extension(sender): Extension<Sender>| async move { format!("{sender:?}") };
+        let routes = Router::new()
+            .route("/v1/who", get(who))
+            .layer(from_fn_with_state(app.clone(), require_token))
+            .layer(MockConnectInfo(Connection::new()));
+
+        for header_val in [
+            "Bearer owner",
+            "bearer owner",
+            "BEARER owner",
+            "BeArEr owner",
+        ] {
+            let request = Request::get("/v1/who")
+                .header(header::AUTHORIZATION, header_val)
+                .body(Body::empty())
+                .unwrap();
+            let response = routes.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{header_val}");
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(body, "Owner", "{header_val}");
+        }
+
+        for bad in [
+            "Basic owner",
+            "Token owner",
+            "Bearerowner",
+            "Bearer",
+            "Bearer ",
+            "bearer",
+            "",
+        ] {
+            let request = Request::get("/v1/who")
+                .header(header::AUTHORIZATION, bad)
+                .body(Body::empty())
+                .unwrap();
+            let response = routes.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{bad:?}");
+        }
+
+        assert_eq!(parse_bearer_token("éééééé"), None);
     }
 
     #[test]

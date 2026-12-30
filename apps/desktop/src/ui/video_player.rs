@@ -154,6 +154,7 @@ type SeekAction<S> = Rc<dyn Fn(&mut S, f64, &mut Tx)>;
 pub struct VideoPlayerActions<S: 'static> {
     pub on_toggle_play: VoidAction<S>,
     pub on_seek: SeekAction<S>,
+    pub on_seek_fast: SeekAction<S>,
     pub on_toggle_mute: VoidAction<S>,
     pub on_expand: Option<VoidAction<S>>,
     pub on_retry: VoidAction<S>,
@@ -517,7 +518,8 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
         let track_bg = Color::WHITE.alpha(0.24);
         let on_toggle = Rc::clone(&self.actions.on_toggle_play);
         let on_seek_ptr = Rc::clone(&self.actions.on_seek);
-        let on_seek_drag = Rc::clone(&self.actions.on_seek);
+        let on_seek_drag_fast = Rc::clone(&self.actions.on_seek_fast);
+        let on_seek_drag_exact = Rc::clone(&self.actions.on_seek);
         let on_seek_key = Rc::clone(&self.actions.on_seek);
         let on_mute = Rc::clone(&self.actions.on_toggle_mute);
 
@@ -639,9 +641,12 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
                             on_seek_ptr(s, scrub_fraction(p.x, p.w), tx);
                         }
                     })
-                    .on_drag(move |s: &mut S, drag: &mut Drag, tx| {
-                        if matches!(drag.phase, Phase::Down | Phase::Move | Phase::Up) {
-                            on_seek_drag(s, scrub_fraction(drag.x, drag.w), tx);
+                    .on_drag(move |s: &mut S, drag: &mut Drag, tx| match drag.phase {
+                        Phase::Move => {
+                            on_seek_drag_fast(s, scrub_fraction(drag.x, drag.w), tx);
+                        }
+                        Phase::Down | Phase::Up => {
+                            on_seek_drag_exact(s, scrub_fraction(drag.x, drag.w), tx);
                         }
                     })
                     .on_key(move |s: &mut S, event: &KeyEvent, tx| match event.key {
