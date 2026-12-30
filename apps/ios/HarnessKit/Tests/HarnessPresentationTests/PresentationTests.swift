@@ -45,6 +45,35 @@ struct MomentTests {
         #expect(Moment.day(at, now: noon, calendar: calendar(offset)) == day)
         #expect(Moment.time(at, calendar: calendar(offset)) == time)
     }
+
+    @Test(arguments: [
+        (0, Moment.ListBucket.today),
+        (90, .today),
+        (1440, .yesterday),
+        (2 * 1440, .withinWeek),
+        (6 * 1440, .withinWeek),
+        (7 * 1440, .earlier),
+        (20 * 1440, .earlier),
+    ])
+    func listBucketCategorizesRecentAndOlderDates(minutes: Int, bucket: Moment.ListBucket) {
+        let at = noon - minutes * minute
+        #expect(Moment.listBucket(at, now: noon, calendar: calendar(0)) == bucket)
+    }
+
+    @Test func listDateFormattersRespectLocaleAndCalendar() {
+        let cal = calendar(0)
+        let en = Locale(identifier: "en_US")
+        let es = Locale(identifier: "es_MX")
+        let timeEn = Moment.localizedTime(noon - 78 * minute, calendar: cal, locale: en)
+        let weekdayEn = Moment.weekdayName(noon - 2 * 1440 * minute, calendar: cal, locale: en)
+        let weekdayEs = Moment.weekdayName(noon - 2 * 1440 * minute, calendar: cal, locale: es)
+        let dateEn = Moment.shortDate(noon - 10 * 1440 * minute, calendar: cal, locale: en)
+        #expect(timeEn.contains("10:42"))
+        #expect(!weekdayEn.isEmpty)
+        #expect(!weekdayEs.isEmpty)
+        #expect(weekdayEn != weekdayEs)
+        #expect(!dateEn.isEmpty)
+    }
 }
 
 private func workspace() throws -> WorkspaceState {

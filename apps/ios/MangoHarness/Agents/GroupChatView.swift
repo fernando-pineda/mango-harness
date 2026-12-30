@@ -10,11 +10,10 @@ struct GroupChatBody: View {
 
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
+    @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
 
     let group: Agents.Group
-    let showEmptyWelcome: Bool
-    var showStatusPills: Bool = true
 
     @State private var draft = ""
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
@@ -24,8 +23,6 @@ struct GroupChatBody: View {
     @State private var isPickerOpen = false
     @State private var pickerKind: ComposerPicker.Kind = .mention
     @State private var pickerSearch = ""
-    @State private var openProgressAgentId: String?
-    @State private var openSubagentsAgentId: String?
     private struct ScrollSnapshot: Equatable {
         let isNearBottom: Bool
         let containerHeight: CGFloat
@@ -49,23 +46,7 @@ struct GroupChatBody: View {
         let state = client.workspace.agents
         let members = groupMembers(in: state)
         let activeProvider = groupProviderId(group)
-        let showPills = showStatusPills && !group.isBotGroup
-        let statusMembers = members.compactMap {
-            member -> (Agents.Agent, AgentProgressModel?, SubagentsModel?)? in
-            let memberPills = showPills && !member.isBot
-            let model = memberPills ? AgentProgressModel.build(for: member) : nil
-            let subagents = memberPills ? SubagentsModel.build(for: member.id, in: state) : nil
-            if member.isActive || model != nil || subagents != nil {
-                return (member, model, subagents)
-            }
-            return nil
-        }
-        let openProgressModel: AgentProgressModel? = openProgressAgentId.flatMap { aid in
-            statusMembers.first(where: { $0.0.id == aid })?.1
-        }
-        let openSubagentsModel: SubagentsModel? = openSubagentsAgentId.flatMap { aid in
-            statusMembers.first(where: { $0.0.id == aid })?.2
-        }
+        let workingMembers = members.filter(\.isActive)
 
         let lastMessage = group.messages.last
         let lastMessageIsOwner: Bool =
@@ -75,70 +56,80 @@ struct GroupChatBody: View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    if group.messages.isEmpty, showEmptyWelcome {
-                        Text(
-                            "Start the group conversation. The Group Chief answers and coordinates the team."
-                        )
-                        .type(15)
-                        .foregroundStyle(Theme.text3)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                        .padding(.top, 64)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 18) {
-                            if group.hasMoreMessages {
-                                LoadOlderMessagesButton(isLoading: isLoadingOlder) {
-                                    guard !isLoadingOlder else { return }
-                                    let anchorID = group.messages.first?.id
-                                    isPinnedToBottom = false
-                                    isLoadingOlder = true
-                                    Task {
-                                        defer { isLoadingOlder = false }
-                                        do {
-                                            try await client.loadOlderGroupMessages(groupID: group.id)
-                                            if let anchorID {
-                                                await Task.yield()
-                                                var tx = Transaction()
-                                                tx.disablesAnimations = true
-                                                withTransaction(tx) {
-                                                    proxy.scrollTo(anchorID, anchor: .top)
-                                                }
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if group.hasMoreMessages {
+                            LoadOlderMessagesButton(isLoading: isLoadingOlder) {
+                                guard !isLoadingOlder else { return }
+                                let anchorID = group.messages.first?.id
+                                isPinnedToBottom = false
+                                isLoadingOlder = true
+                                Task {
+                                    defer { isLoadingOlder = false }
+                                    do {
+                                        try await client.loadOlderGroupMessages(groupID: group.id)
+                                        if let anchorID {
+                                            await Task.yield()
+                                            var tx = Transaction()
+                                            tx.disablesAnimations = true
+                                            withTransaction(tx) {
+                                                proxy.scrollTo(anchorID, anchor: .top)
                                             }
-                                        } catch {
-                                            app.notify("Could not load older messages.")
                                         }
+                                    } catch {
+                                        app.notify("Could not load older messages.")
                                     }
                                 }
                             }
-                            ForEach(group.messages) { message in
-                                Group {
-                                    if let notice = message.scheduledRun {
-                                        ScheduledRunNoticePill(notice: notice, isGroup: true)
-                                    } else {
-                                        GroupMessageRow(
-                                            message: message,
-                                            group: group,
-                                            onCopy: { text in
-                                                UIPasteboard.general.string = text
-                                                app.notify("Copied")
-                                            },
-                                            onReuse: { text in
-                                                appendDraft(text)
-                                                focus = .message
-                                            })
-                                    }
-                                }
-                                .id(message.id)
-                            }
-                            Color.clear
-                                .frame(height: 1)
-                                .id(Self.bottomAnchorId)
                         }
-                        .scrollTargetLayout()
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 18)
+                        ForEach(Array(group.messages.enumerated()), id: \.element.id) {
+                            index, message in
+                            let previousAt = index > 0 ? group.messages[index - 1].at : nil
+                            let showDayMarker =
+                                message.at > 0
+                                && (previousAt == nil
+                                    || !Calendar.current.isDate(
+                                        Date(milliseconds: message.at),
+                                        inSameDayAs: Date(milliseconds: previousAt ?? 0)))
+                            VStack(spacing: 12) {
+                                if showDayMarker {
+                                    Ticking(every: 60) { now in
+                                        Moment.marker(
+                                            message.at, now: now, calendar: .current,
+                                            locale: locale
+                                        )
+                                        .type(12.5)
+                                        .foregroundStyle(Theme.muted)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.top, index == 0 ? 2 : 6)
+                                    .padding(.bottom, 2)
+                                }
+                                if let notice = message.scheduledRun {
+                                    ScheduledRunNoticePill(notice: notice, isGroup: true)
+                                } else {
+                                    GroupMessageRow(
+                                        message: message,
+                                        group: group,
+                                        onCopy: { text in
+                                            UIPasteboard.general.string = text
+                                            app.notify("Copied")
+                                        },
+                                        onReuse: { text in
+                                            appendDraft(text)
+                                            focus = .message
+                                        })
+                                }
+                            }
+                            .id(message.id)
+                        }
+                        Color.clear
+                            .frame(height: 1)
+                            .id(Self.bottomAnchorId)
                     }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 18)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -224,7 +215,7 @@ struct GroupChatBody: View {
                         proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
                     }
                 }
-                .onChange(of: statusMembers.count) { _, _ in
+                .onChange(of: workingMembers.count) { _, _ in
                     if isPinnedToBottom && !isUserScrolling {
                         scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
                     }
@@ -232,101 +223,60 @@ struct GroupChatBody: View {
             }
             .accessibilityLabel("Group conversation")
 
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(statusMembers, id: \.0.id) { member, progressModel, subagentsModel in
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(workingMembers) { member in
                     HStack(spacing: 6) {
-                        if member.isActive {
-                            AgentWorkingLine(name: member.name, activity: member.activity)
-                            if group.matchesChief(member) {
-                                Text("Supervisor")
-                                    .type(10.5, .medium)
-                                    .foregroundStyle(Board.accent500)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Theme.hover, in: .rect(cornerRadius: 5))
-                                    .fixedSize()
-                            }
+                        AgentWorkingLine(name: member.name, activity: member.activity)
+                        if group.matchesChief(member) {
+                            Text("Supervisor")
+                                .type(10.5, .medium)
+                                .foregroundStyle(Board.accent500)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Theme.hover, in: .rect(cornerRadius: 5))
+                                .fixedSize()
                         }
                         Spacer(minLength: 4)
-                        if let subagentsModel {
-                            SubagentsPill(
-                                model: subagentsModel,
-                                isOpen: openSubagentsAgentId == member.id
-                            ) {
-                                if openSubagentsAgentId == member.id {
-                                    openSubagentsAgentId = nil
-                                } else {
-                                    openSubagentsAgentId = member.id
-                                    openProgressAgentId = nil
-                                    isPickerOpen = false
-                                }
-                            }
-                        }
-                        if let progressModel {
-                            AgentProgressPill(
-                                model: progressModel,
-                                isOpen: openProgressAgentId == member.id
-                            ) {
-                                if openProgressAgentId == member.id {
-                                    openProgressAgentId = nil
-                                } else {
-                                    openProgressAgentId = member.id
-                                    openSubagentsAgentId = nil
-                                    isPickerOpen = false
-                                }
-                            }
-                        }
                     }
                     .padding(.horizontal, 4)
                 }
                 composer
             }
             .overlay(alignment: .top) {
-                Group {
-                    if isPickerOpen {
-                        ComposerPickerOverlay(
-                            kind: pickerKind,
-                            draft: draft,
-                            providerId: activeProvider,
-                            botGroupMembers: group.isBotGroup ? members : nil,
-                            search: $pickerSearch,
-                            focus: $focus,
-                            onChooseProject: { folder in
-                                draft = ComposerPicker.insertProject(folder, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            },
-                            onChooseMention: { name in
-                                draft = ComposerPicker.insertMention(name, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            },
-                            onChooseCommand: { name in
-                                draft = ComposerPicker.insertCommand(name, in: draft)
-                                isPickerOpen = false
-                                focus = .message
-                            }
-                        )
-                    } else if let openSubagentsModel {
-                        SubagentsPopover(model: openSubagentsModel) {
-                            openSubagentsAgentId = nil
+                if isPickerOpen {
+                    ComposerPickerOverlay(
+                        kind: pickerKind,
+                        draft: draft,
+                        providerId: activeProvider,
+                        botGroupMembers: members,
+                        search: $pickerSearch,
+                        focus: $focus,
+                        onChooseProject: { folder in
+                            draft = ComposerPicker.insertProject(folder, in: draft)
+                            isPickerOpen = false
+                            focus = .message
+                        },
+                        onChooseMention: { name in
+                            draft = ComposerPicker.insertMention(name, in: draft)
+                            isPickerOpen = false
+                            focus = .message
+                        },
+                        onChooseCommand: { name in
+                            draft = ComposerPicker.insertCommand(name, in: draft)
+                            isPickerOpen = false
+                            focus = .message
                         }
-                    } else if let openProgressModel {
-                        AgentProgressPopover(model: openProgressModel) {
-                            openProgressAgentId = nil
-                        }
-                    }
+                    )
+                    .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
                 }
-                .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
             .padding(.bottom, 10)
             .onChange(of: focus) { _, next in
                 if next == nil { isPickerOpen = false }
             }
             .animation(.easeOut(duration: 0.16), value: isPickerOpen)
-            .animation(.easeOut(duration: 0.16), value: openProgressAgentId != nil)
-            .animation(.easeOut(duration: 0.16), value: openSubagentsAgentId != nil)
         }
         .onDisappear {
             scrollTask?.cancel()
@@ -357,45 +307,36 @@ struct GroupChatBody: View {
     }
 
     private func groupMembers(in state: Agents.State) -> [Agents.Agent] {
-        if group.isBotGroup {
-            let bots = state.groupMemberBots(group)
-            let chiefs = bots.filter { group.matchesChief($0) }
-            let others = bots.filter { !group.matchesChief($0) }
-            return chiefs + others
-        }
-        return GroupRoster.agents(in: group, of: state)
+        let bots = state.groupMemberBots(group)
+        let chiefs = bots.filter { group.matchesChief($0) }
+        let others = bots.filter { !group.matchesChief($0) }
+        return chiefs + others
     }
 
     private func groupProviderId(_ group: Agents.Group) -> String {
         let state = client.workspace.agents
-        if group.isBotGroup, let firstBot = groupMembers(in: state).first, !firstBot.provider.isEmpty
-        {
+        if let firstBot = groupMembers(in: state).first, !firstBot.provider.isEmpty {
             return firstBot.provider
-        }
-        if let agent = state.groupChief(for: group), !agent.provider.isEmpty {
-            return agent.provider
-        }
-        if let chief = group.chief,
-            let profile = client.workspace.settings.agents.first(where: {
-                $0.id == chief || $0.name.compare(chief, options: .caseInsensitive) == .orderedSame
-            }), !profile.provider.isEmpty
-        {
-            return profile.provider
         }
         return client.workspace.settings.chief.provider
     }
 
+    @ViewBuilder
     private var composer: some View {
-        let prompt: LocalizedStringKey =
-            group.isBotGroup
-            ? "Message \(group.name)... Use @ to mention a bot"
-            : "Message the group"
-        return BoardComposerCard(isActive: focus == .message || recorder.isRecording) {
-            if recorder.isRecording {
+        let hasDraft =
+            !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !stagedAttachments.isEmpty
+            || pendingAudio != nil
+
+        if recorder.isRecording {
+            BoardComposerCard(isActive: true) {
                 RecordingBar(recorder: recorder) {
                     sendRecording()
                 }
-            } else if let pending = pendingAudio {
+            }
+            .disabled(client.isReadOnly)
+        } else if let pending = pendingAudio {
+            BoardComposerCard(isActive: false) {
                 HStack {
                     VoiceLength(seconds: pending.durationMs / 1000)
                     Spacer(minLength: 0)
@@ -405,29 +346,22 @@ struct GroupChatBody: View {
                         }
                     }
                     BoardComposerSendButton(
-                        size: 36, disabled: isSending || client.isReadOnly,
+                        size: 34, disabled: isSending || client.isReadOnly,
                         action: retryPendingAudio)
                 }
-                .frame(minHeight: 36)
-            } else {
+                .frame(minHeight: 34)
+            }
+            .disabled(client.isReadOnly)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
                 if !stagedAttachments.isEmpty {
                     StagedAttachmentStrip(items: stagedAttachments) { rid in
                         stagedAttachments.removeAll { $0.id == rid }
                     }
+                    .padding(.leading, 50)
                 }
-                TextField(
-                    prompt, text: $draft,
-                    prompt: Text(prompt).foregroundStyle(Board.textTertiary),
-                    axis: .vertical
-                )
-                .type(16)
-                .foregroundStyle(Board.textPrimary)
-                .lineLimit(1...6)
-                .focused($focus, equals: .message)
-                .padding(.trailing, 8)
-                .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
-                HStack(spacing: 4) {
+                HStack(alignment: .bottom, spacing: 10) {
                     Menu {
                         Button {
                             isPhotoPickerOpen = true
@@ -440,28 +374,66 @@ struct GroupChatBody: View {
                             Label("Files", systemImage: "doc")
                         }
                     } label: {
-                        Icon("plus", 18)
-                            .foregroundStyle(Board.foregroundIconSecondary)
-                            .frame(width: 36, height: 36)
-                            .contentShape(.circle.inset(by: -4))
+                        Image(systemName: "plus")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                            .frame(width: 42, height: 42)
+                            .background(Board.backgroundPrimaryDefault, in: .circle)
+                            .overlay {
+                                Circle().strokeBorder(Board.borderButtonDefault, lineWidth: 1)
+                            }
+                            .boardShadow(.xs)
+                            .contentShape(.circle)
                     }
-                    .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
                     .accessibilityLabel("Attach files")
-                    .padding(.leading, -8)
 
-                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom, spacing: 6) {
+                        let prompt: LocalizedStringKey = "Ask \(group.name)"
+                        TextField(
+                            prompt, text: $draft,
+                            prompt: Text(prompt).foregroundStyle(Board.textTertiary),
+                            axis: .vertical
+                        )
+                        .type(16)
+                        .foregroundStyle(Board.textPrimary)
+                        .lineLimit(1...6)
+                        .focused($focus, equals: .message)
+                        .padding(.vertical, 9)
+                        .padding(.leading, 14)
+                        .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
-                    MicButton(recorder: recorder) {
-                        focus = nil
-                        isPickerOpen = false
+                        Group {
+                            if hasDraft {
+                                BoardComposerSendButton(
+                                    size: 32, disabled: isSending || client.isReadOnly,
+                                    action: send)
+                            } else {
+                                MicButton(recorder: recorder, size: 32, filled: true) {
+                                    focus = nil
+                                    isPickerOpen = false
+                                }
+                            }
+                        }
+                        .padding(.trailing, 5)
+                        .padding(.bottom, 5)
                     }
-                    BoardComposerSendButton(
-                        size: 36, disabled: isSending || client.isReadOnly, action: send)
+                    .frame(minHeight: 42)
+                    .background(
+                        Board.backgroundSecondaryDefault,
+                        in: RoundedRectangle(cornerRadius: 21, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 21, style: .continuous)
+                            .strokeBorder(
+                                focus == .message
+                                    ? Board.borderButtonHover : Board.borderButtonDefault,
+                                lineWidth: 1
+                            )
+                    }
                 }
-                .frame(height: 36)
             }
+            .disabled(client.isReadOnly)
         }
-        .disabled(client.isReadOnly)
     }
 
     private func draftChanged(from old: String, to new: String) {
@@ -476,8 +448,6 @@ struct GroupChatBody: View {
         if justTyped {
             pickerSearch = ""
             isPickerOpen = true
-            openProgressAgentId = nil
-            openSubagentsAgentId = nil
         }
     }
 
@@ -666,20 +636,18 @@ private struct GroupMessageRow: View {
             case .chief:
                 senderRow(
                     name: client.workspace.settings.chief.displayName,
-                    folder: nil,
                     isSupervisor: false,
                     avatar: AnyView(
                         ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 22)),
                     text: message.text)
-            case .agent(let id, let name, let folder, let avatar):
+            case .agent(let id, let name, _, let avatar):
                 let profiles = client.workspace.settings.agents
                 let live = client.workspace.agents.agents.first(where: { $0.id == id })
                 let isSupervisor =
-                    group.isBotGroup
-                    && (group.chief.map {
+                    group.chief.map {
                         $0 == id
                             || $0.compare(name, options: .caseInsensitive) == .orderedSame
-                    } ?? false)
+                    } ?? false
                 let avatarView: AnyView =
                     if let live, live.isBot {
                         AnyView(ChiefAvatar(avatar: live.botAvatar, size: 22))
@@ -687,23 +655,15 @@ private struct GroupMessageRow: View {
                         AnyView(DeployedAvatar(agent: live, profiles: profiles, size: 22))
                     } else if let fold = avatar.foldAvatar {
                         AnyView(ChiefAvatar(avatar: fold, size: 22))
-                    } else if group.isBotGroup {
+                    } else {
                         AnyView(
                             ChiefAvatar(
                                 avatar: Settings.Avatar(
                                     expression: "neutral", shape: avatar.shape, color: avatar.color),
                                 size: 22))
-                    } else if let profile = profiles.first(where: {
-                        $0.id == id
-                            || $0.name.compare(name, options: .caseInsensitive) == .orderedSame
-                    }) {
-                        AnyView(ChiefAvatar(avatar: profile.avatar, size: 22))
-                    } else {
-                        AnyView(AgentAvatar(shape: avatar.shape, size: 22))
                     }
                 senderRow(
                     name: name,
-                    folder: group.isBotGroup ? nil : folder,
                     isSupervisor: isSupervisor,
                     avatar: avatarView,
                     text: message.text)
@@ -723,35 +683,32 @@ private struct GroupMessageRow: View {
     }
 
     private func senderRow(
-        name: String, folder: String?, isSupervisor: Bool, avatar: AnyView, text: String
+        name: String, isSupervisor: Bool, avatar: AnyView, text: String
     ) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            avatar
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(name).type(14, .semibold).foregroundStyle(Theme.text)
-                    if isSupervisor {
-                        Text("Supervises")
-                            .type(10.5, .medium)
-                            .foregroundStyle(Theme.blue)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Theme.chip, in: .rect(cornerRadius: 5))
-                    }
-                    if let folder, !folder.isEmpty {
-                        FolderChip(folder: folder)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                avatar
+                Text(verbatim: name).type(13.5, .semibold).foregroundStyle(Theme.text2)
+                if isSupervisor {
+                    Text("Supervises")
+                        .type(10.5, .medium)
+                        .foregroundStyle(Theme.blue)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.chip, in: .rect(cornerRadius: 5))
                 }
-                if !message.attachments.isEmpty {
-                    ChatAttachmentsView(attachments: message.attachments, alignment: .leading)
-                }
-                if !text.isEmpty {
+            }
+            if !message.attachments.isEmpty {
+                ChatAttachmentsView(attachments: message.attachments, alignment: .leading)
+            }
+            if !text.isEmpty {
+                BotReplyBubble {
                     MarkdownText(source: text, isArriving: false)
                 }
-                if let error = message.error { Failure(text: error) }
             }
-            Spacer(minLength: 0)
+            if let error = message.error { Failure(text: error) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
 }

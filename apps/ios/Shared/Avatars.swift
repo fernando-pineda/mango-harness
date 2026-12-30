@@ -102,12 +102,14 @@ enum ChiefArt {
     nonisolated static let defaultHex = "#f8c48d"
 
     static let swatches: [Swatch] = [
+        Swatch(id: "obsidian", label: "Obsidian", hex: "#18181b"),
         Swatch(id: "blue", label: "Periwinkle blue", hex: "#8fb3f5"),
         Swatch(id: "teal", label: "Mint", hex: "#a3e0df"),
         Swatch(id: "violet", label: "Lavender", hex: "#b494f0"),
         Swatch(id: "pink", label: "Pastel pink", hex: "#f094d0"),
         Swatch(id: "red", label: "Coral red", hex: "#f29191"),
         Swatch(id: "orange", label: "Peach", hex: "#f8c48d"),
+        Swatch(id: "tangerine", label: "Tangerine", hex: "#f97316"),
         Swatch(id: "cyan", label: "Sky blue", hex: "#91dcf2"),
         Swatch(id: "lime", label: "Soft lime", hex: "#d4ed95"),
         Swatch(id: "green", label: "Sage green", hex: "#a2e2bc"),

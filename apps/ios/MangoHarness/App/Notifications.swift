@@ -51,31 +51,39 @@ extension AppModel {
 
     func show(_ target: Push.Target) {
         restore()
-        guard client != nil else { return }
+        guard let client else { return }
         browser = nil
         viewingFile = nil
         switch target {
-        case .agent(let id): show(agent: id)
-        case .bot(let id): show(bot: id)
-        case .botGroup(let id), .group(let id): show(botGroup: id)
+        case .bot(let id):
+            show(bot: id)
+        case .botGroup(let id), .group(let id):
+            show(botGroup: id)
+        case .agent(let id):
+            let state = client.workspace.agents
+            if state.bots.contains(where: { $0.id == id }) {
+                show(bot: id)
+            } else if let parent = state.agents.first(where: { $0.id == id })?.parent,
+                state.bots.contains(where: { $0.id == parent })
+            {
+                show(bot: parent)
+            } else {
+                (sheet, pages) = (nil, [])
+            }
         case .chat:
             (sheet, pages) = (nil, [])
-            chat.focused = nil
             chat.isUsageOpen = false
-            chat.isLearningOpen = false
-            chat.isWatchersOpen = false
         }
     }
 
     func shouldPresent(target: Push.Target, gateRef: Push.GateRef?) -> Bool {
-        var viewingAgent: String?
         var viewingBot: String?
         var viewingBotGroup: String?
-        if browser == nil, sheet == .agents, let current = agentPath.last {
+        if browser == nil, sheet == nil, let current = pages.last {
             switch current {
-            case .agent(let id): viewingAgent = id
             case .bot(let id): viewingBot = id
             case .botGroup(let id): viewingBotGroup = id
+            case .journeys, .journey: break
             }
         }
         let agents = client?.workspace.agents ?? .defaultValue
@@ -85,7 +93,7 @@ extension AppModel {
             gateRef: gateRef,
             in: agents,
             hasState: hasState,
-            viewingAgent: viewingAgent,
+            viewingAgent: nil,
             viewingBot: viewingBot,
             viewingBotGroup: viewingBotGroup,
             viewingGroup: nil

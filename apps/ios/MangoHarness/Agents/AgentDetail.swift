@@ -5,106 +5,25 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct AgentDetail: View {
-    @Environment(AppModel.self) private var app
-    @Environment(SyncClient.self) private var client
-    @Environment(\.frozenNow) private var frozenNow
-    let id: String
-
-    var body: some View {
-        let agent = client.workspace.agents.agents.first { $0.id == id }
-        VStack(spacing: 0) {
-            detailHead(agent)
-            if let agent {
-                AgentChatBody(
-                    agent: agent,
-                    showProviderPicker: true,
-                    showTaskFallback: true,
-                    showActivity: !agent.isBot,
-                    showPills: !agent.isBot,
-                    nextTask: nil
-                )
-                .id(agent.id)
-            } else if client.link == .connecting {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Text("This agent is no longer deployed.")
-                    .type(15)
-                    .foregroundStyle(Theme.text3)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .background(Theme.drawer)
-        .toolbarVisibility(.hidden, for: .navigationBar)
-    }
-
-    private func detailHead(_ agent: Agents.Agent?) -> some View {
-        let isWorking = agent?.isActive ?? false
-        return HStack(spacing: 8) {
-            IconButton(icon: "back", label: "Back to Deployed agents", size: 19, width: 38) {
-                app.agentPath = []
-            }
-            if let agent {
-                DeployedAvatar(
-                    agent: agent, profiles: client.workspace.settings.agents, size: 30,
-                    isAnimated: isWorking && frozenNow == nil)
-                Text(agent.name).type(17, .bold).foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-                FolderChip(folder: agent.folder)
-                    .layoutPriority(1)
-            }
-            Spacer(minLength: 4)
-            if let agent, agent.hasLiveBrowser(in: client.workspace.browser) {
-                BoardUsingBrowserPill(label: "Using browser") {
-                    app.browser = agent.id
-                }
-                .accessibilityLabel("Open the live browser of \(agent.name)")
-            }
-            BoardCloseButton(size: .sm, label: "Close") { app.sheet = nil }
-                .padding(.trailing, 4)
-        }
-        .padding(.top, 14)
-        .padding(.leading, 4)
-        .padding(.trailing, 8)
-        .frame(minHeight: 62)
-    }
-}
-
-struct AgentChatBody: View {
-    private static let bottomAnchorId = "__agent-chat-bottom__"
+struct BotChatBody: View {
+    private static let bottomAnchorId = "__bot-chat-bottom__"
 
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
     @Environment(\.frozenNow) private var frozenNow
+    @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
 
     let agent: Agents.Agent
-    let showProviderPicker: Bool
-    let showTaskFallback: Bool
-    let showActivity: Bool
-    let showPills: Bool
     let nextTask: Agents.ScheduledTask?
     var onOpenBotLearning: ((Learning.Store) -> Void)? = nil
 
-    private struct ActivityFetchKey: Equatable {
-        let id: String
-        let rev: Int
-        let online: Bool
-    }
-
     @State private var draft = ""
-    @State private var activity: AgentActivityResponse?
-    @State private var expandedTools: Set<String> = []
-    @State private var expandedThinking: Set<String> = []
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
     @State private var isPhotoPickerOpen = false
     @State private var isFileImporterOpen = false
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var isProviderPickerOpen = false
-    @State private var isProgressOpen = false
-    @State private var isSubagentsOpen = false
     @State private var isBotLearningOpen = false
     @State private var isLoadingOlder = false
     @State private var isPickerOpen = false
@@ -130,20 +49,11 @@ struct AgentChatBody: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            agentConversation(agent)
-            agentComposerDock(agent)
+            botConversation(agent)
+            botComposerDock(agent)
         }
         .onChange(of: focus) { _, next in
             if next == nil { isPickerOpen = false }
-        }
-        .task(
-            id: ActivityFetchKey(
-                id: agent.id, rev: agent.activityRev, online: client.link == .online)
-        ) {
-            guard showActivity, !agent.isBot, client.link == .online else { return }
-            if let loaded = try? await client.fetchAgentActivity(agentID: agent.id) {
-                activity = loaded
-            }
         }
         .onDisappear {
             scrollTask?.cancel()
@@ -194,13 +104,12 @@ struct AgentChatBody: View {
         }
     }
 
-    private func agentConversation(_ agent: Agents.Agent) -> some View {
-        let lines = buildLines(for: agent)
-        let timeline = buildTimeline(lines: lines, activity: showActivity && !agent.isBot ? activity : nil)
-        let lastLine = lines.last
-        let lastItemId = timeline.last?.id
-        let lastAgentId = lines.last(where: { $0.sender == .agent })?.id
-        let lastLineTextCount = lastLine?.text.count ?? 0
+    private func botConversation(_ agent: Agents.Agent) -> some View {
+        let messages = agent.messages
+        let lastMessage = messages.last
+        let lastItemId = lastMessage?.id
+        let lastAgentId = messages.last(where: { $0.sender == .agent })?.id
+        let lastTextCount = lastMessage?.text.count ?? 0
 
         return ScrollViewReader { proxy in
             ScrollView {
@@ -208,7 +117,7 @@ struct AgentChatBody: View {
                     if agent.hasMoreMessages {
                         LoadOlderMessagesButton(isLoading: isLoadingOlder) {
                             guard !isLoadingOlder else { return }
-                            let anchorID = agent.messages.first?.id ?? lines.first?.id
+                            let anchorID = messages.first?.id
                             isPinnedToBottom = false
                             isLoadingOlder = true
                             Task {
@@ -230,66 +139,47 @@ struct AgentChatBody: View {
                         }
                         .padding(.bottom, 12)
                     }
-                    ForEach(Array(timeline.enumerated()), id: \.element.id) { index, entry in
-                        let nextIsMessage = index + 1 < timeline.count
-                            && timeline[index + 1].isMessage
-                        Group {
-                            switch entry {
-                            case .message(let line):
-                                if let notice = line.scheduledRun {
-                                    ScheduledRunNoticePill(notice: notice, isGroup: false)
-                                } else if let notice = line.agentCompletion {
-                                    AgentCompletionNoticePill(notice: notice)
-                                } else {
-                                    AgentMessageRow(
-                                        line: line,
-                                        agent: agent,
-                                        isArriving: agent.isActive && line.id == lastAgentId,
-                                        onCopy: { text in
-                                            UIPasteboard.general.string = text
-                                            app.notify("Copied")
-                                        },
-                                        onReuse: { text in
-                                            appendDraft(text)
-                                            focus = .message
-                                        })
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
+                        let previousAt = index > 0 ? messages[index - 1].at : nil
+                        let showDayMarker =
+                            message.at > 0
+                            && (previousAt == nil
+                                || !Calendar.current.isDate(
+                                    Date(milliseconds: message.at),
+                                    inSameDayAs: Date(milliseconds: previousAt ?? 0)))
+                        VStack(spacing: 12) {
+                            if showDayMarker {
+                                Ticking(every: 60) { now in
+                                    Moment.marker(
+                                        message.at, now: now, calendar: .current, locale: locale
+                                    )
+                                    .type(12.5)
+                                    .foregroundStyle(Theme.muted)
                                 }
-                            case .thinking(let segment):
-                                AgentThinkingRow(
-                                    segment: segment,
-                                    isAgentActive: agent.isActive,
-                                    isExpanded: expandedThinking.contains(segment.id)
-                                ) {
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        if expandedThinking.contains(segment.id) {
-                                            expandedThinking.remove(segment.id)
-                                        } else {
-                                            expandedThinking.insert(segment.id)
-                                        }
-                                    }
-                                }
-                            case .toolCall(let toolCall):
-                                AgentToolCallRow(
-                                    toolCall: toolCall,
-                                    isExpanded: expandedTools.contains(toolCall.id)
-                                ) {
-                                    withAnimation(.easeOut(duration: 0.18)) {
-                                        if expandedTools.contains(toolCall.id) {
-                                            expandedTools.remove(toolCall.id)
-                                        } else {
-                                            expandedTools.insert(toolCall.id)
-                                        }
-                                    }
-                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, index == 0 ? 2 : 6)
+                                .padding(.bottom, 2)
+                            }
+                            if let notice = message.scheduledRun {
+                                ScheduledRunNoticePill(notice: notice, isGroup: false)
+                            } else if let notice = message.agentCompletion {
+                                AgentCompletionNoticePill(notice: notice)
+                            } else {
+                                BotMessageRow(
+                                    message: message,
+                                    isArriving: agent.isActive && message.id == lastAgentId,
+                                    onCopy: { text in
+                                        UIPasteboard.general.string = text
+                                        app.notify("Copied")
+                                    },
+                                    onReuse: { text in
+                                        appendDraft(text)
+                                        focus = .message
+                                    })
                             }
                         }
-                        .padding(
-                            .bottom,
-                            index + 1 == timeline.count
-                                ? 0
-                                : (entry.isMessage ? 16 : (nextIsMessage ? 12 : 2))
-                        )
-                        .id(entry.id)
+                        .padding(.bottom, index + 1 == messages.count ? 0 : 14)
+                        .id(message.id)
                     }
                     Color.clear
                         .frame(height: 1)
@@ -297,7 +187,7 @@ struct AgentChatBody: View {
                 }
                 .scrollTargetLayout()
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 18)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -367,19 +257,19 @@ struct AgentChatBody: View {
                 isPinnedToBottom = true
                 scrollToBottom(proxy: proxy, lastItemId: lastItemId)
             }
-            .onChange(of: lines.count) { oldCount, newCount in
+            .onChange(of: messages.count) { oldCount, newCount in
                 guard newCount > oldCount, !isLoadingOlder else { return }
                 if isPinnedToBottom {
                     scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                 }
             }
-            .onChange(of: lastLine?.id) { _, _ in
-                if isPinnedToBottom || lastLine?.sender == .owner {
+            .onChange(of: lastMessage?.id) { _, _ in
+                if isPinnedToBottom || lastMessage?.sender == .owner {
                     isPinnedToBottom = true
                     scrollToBottom(proxy: proxy, lastItemId: lastItemId)
                 }
             }
-            .onChange(of: lastLineTextCount) { _, _ in
+            .onChange(of: lastTextCount) { _, _ in
                 if isPinnedToBottom && !isUserScrolling {
                     proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
                 }
@@ -417,33 +307,16 @@ struct AgentChatBody: View {
         }
     }
 
-    private func agentComposerDock(_ agent: Agents.Agent) -> some View {
+    private func botComposerDock(_ agent: Agents.Agent) -> some View {
         let isWorking = agent.isActive
-        let allowPills = showPills && !agent.isBot
-        let isBotLearning =
-            agent.isBot
-            && client.workspace.learning.isBotLearning(
-                agent.id, agents: client.workspace.agents.agents)
-        let progressModel = allowPills ? AgentProgressModel.build(for: agent) : nil
-        let subagentsModel =
-            allowPills ? SubagentsModel.build(for: agent.id, in: client.workspace.agents) : nil
-        let providerId = Providers.canonicalId(agent.provider)
-        let providerInfo = client.workspace.providers.providers.first {
-            Providers.canonicalId($0.id) == providerId
-        }
-        let modelDisplay =
-            agent.model.flatMap {
-                $0.isEmpty ? nil : Providers.modelDisplay(for: $0, provider: providerInfo)
-            }
-        let effort =
-            agent.effort.flatMap { $0.isEmpty ? nil : $0 }
-            ?? client.workspace.settings.chief.effort
+        let isBotLearning = client.workspace.learning.isBotLearning(
+            agent.id, agents: client.workspace.agents.agents)
         let hasDraft =
             !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !stagedAttachments.isEmpty
             || pendingAudio != nil
 
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 6) {
             if let nextTask {
                 let syncedLang = client.workspace.settings.general.language
                 let lang = syncedLang.isEmpty ? app.language : syncedLang
@@ -473,66 +346,37 @@ struct AgentChatBody: View {
                     Spacer()
                 }
                 .padding(.horizontal, 6)
-                .padding(.bottom, 2)
             }
 
-            if isBotLearning || isBotLearningOpen || isWorking || progressModel != nil
-                || subagentsModel != nil
-            {
+            if isBotLearning || isBotLearningOpen || isWorking {
                 HStack(spacing: 6) {
-                    if agent.isBot && (isBotLearning || isBotLearningOpen) {
+                    if isBotLearning || isBotLearningOpen {
                         BotLearningLine(
                             bot: agent,
                             isLearning: isBotLearning,
                             isOpen: isBotLearningOpen
                         ) {
                             isBotLearningOpen.toggle()
-                            if isBotLearningOpen {
-                                isProgressOpen = false
-                                isSubagentsOpen = false
-                                isPickerOpen = false
-                            }
+                            if isBotLearningOpen { isPickerOpen = false }
                         }
-                        .layoutPriority(0.5)
                     }
                     if isWorking {
                         AgentWorkingLine(name: agent.name, activity: agent.activity)
                     }
                     Spacer(minLength: 4)
-                    if let subagentsModel {
-                        SubagentsPill(model: subagentsModel, isOpen: isSubagentsOpen) {
-                            isSubagentsOpen.toggle()
-                            if isSubagentsOpen {
-                                isProgressOpen = false
-                                isBotLearningOpen = false
-                                isPickerOpen = false
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                    }
-                    if let progressModel {
-                        AgentProgressPill(model: progressModel, isOpen: isProgressOpen) {
-                            isProgressOpen.toggle()
-                            if isProgressOpen {
-                                isSubagentsOpen = false
-                                isBotLearningOpen = false
-                                isPickerOpen = false
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                    }
                 }
                 .padding(.horizontal, 4)
             }
 
-            BoardComposerCard(isActive: focus == .message || recorder.isRecording) {
-                if recorder.isRecording {
+            if recorder.isRecording {
+                BoardComposerCard(isActive: true) {
                     RecordingBar(recorder: recorder) {
                         sendRecording(to: agent)
                     }
-                } else if let pending = pendingAudio {
+                }
+                .disabled(client.isReadOnly)
+            } else if let pending = pendingAudio {
+                BoardComposerCard(isActive: false) {
                     HStack {
                         VoiceLength(seconds: pending.durationMs / 1000)
                         Spacer(minLength: 0)
@@ -542,33 +386,24 @@ struct AgentChatBody: View {
                             }
                         }
                         BoardComposerSendButton(
-                            size: 36, disabled: isSending || client.isReadOnly
+                            size: 34, disabled: isSending || client.isReadOnly
                         ) {
                             retryPendingAudio(to: agent)
                         }
                     }
-                    .frame(minHeight: 36)
-                } else {
+                    .frame(minHeight: 34)
+                }
+                .disabled(client.isReadOnly)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
                     if !stagedAttachments.isEmpty {
                         StagedAttachmentStrip(items: stagedAttachments) { rid in
                             stagedAttachments.removeAll { $0.id == rid }
                         }
+                        .padding(.leading, 50)
                     }
-                    let prompt: LocalizedStringKey = "Message \(agent.name)..."
-                    TextField(
-                        prompt, text: $draft,
-                        prompt: Text(prompt).foregroundStyle(Board.textTertiary),
-                        axis: .vertical
-                    )
-                    .type(16)
-                    .foregroundStyle(Board.textPrimary)
-                    .lineLimit(1...7)
-                    .focused($focus, equals: .message)
-                    .frame(minHeight: 24)
-                    .padding(.trailing, 8)
-                    .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
-                    HStack(spacing: 4) {
+                    HStack(alignment: .bottom, spacing: 10) {
                         Menu {
                             Button {
                                 isPhotoPickerOpen = true
@@ -580,53 +415,80 @@ struct AgentChatBody: View {
                             } label: {
                                 Label("Files", systemImage: "doc")
                             }
-                        } label: {
-                            Icon("plus", 18)
-                                .foregroundStyle(Board.foregroundIconSecondary)
-                                .frame(width: 36, height: 36)
-                                .contentShape(.circle.inset(by: -4))
-                        }
-                        .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
-                        .accessibilityLabel("Attach files")
-                        .padding(.leading, -8)
-
-                        if showProviderPicker {
-                            ProviderTriggerButton(
-                                providerId: providerId,
-                                modelName: modelDisplay?.name ?? "",
-                                subProvider: modelDisplay?.subProvider,
-                                fullModelName: modelDisplay?.full,
-                                effort: effort,
-                                isOpen: isProviderPickerOpen
-                            ) {
+                            Divider()
+                            Button {
                                 isProviderPickerOpen = true
+                            } label: {
+                                Label("Effort", systemImage: "slider.horizontal.3")
                             }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(Theme.text)
+                                .frame(width: 42, height: 42)
+                                .background(Board.backgroundPrimaryDefault, in: .circle)
+                                .overlay {
+                                    Circle().strokeBorder(Board.borderButtonDefault, lineWidth: 1)
+                                }
+                                .boardShadow(.xs)
+                                .contentShape(.circle)
                         }
+                        .accessibilityLabel("Attach files")
 
-                        Spacer(minLength: 0)
+                        HStack(alignment: .bottom, spacing: 6) {
+                            let prompt: LocalizedStringKey = "Ask \(agent.name)"
+                            TextField(
+                                prompt, text: $draft,
+                                prompt: Text(prompt).foregroundStyle(Board.textTertiary),
+                                axis: .vertical
+                            )
+                            .type(16)
+                            .foregroundStyle(Board.textPrimary)
+                            .lineLimit(1...6)
+                            .focused($focus, equals: .message)
+                            .padding(.vertical, 9)
+                            .padding(.leading, 14)
+                            .onChange(of: draft) { old, new in draftChanged(from: old, to: new) }
 
-                        MicButton(recorder: recorder) {
-                            focus = nil
-                            isPickerOpen = false
-                        }
-
-                        if isWorking {
-                            BoardComposerStopButton(size: 36) {
-                                app.perform(.agents(.stop(agent: agent.id)))
+                            HStack(spacing: 4) {
+                                if isWorking {
+                                    BoardComposerStopButton(size: 32) {
+                                        app.perform(.agents(.stop(agent: agent.id)))
+                                    }
+                                }
+                                if hasDraft {
+                                    BoardComposerSendButton(
+                                        size: 32, disabled: isSending || client.isReadOnly
+                                    ) {
+                                        send(to: agent)
+                                    }
+                                } else {
+                                    MicButton(recorder: recorder, size: 32, filled: true) {
+                                        focus = nil
+                                        isPickerOpen = false
+                                    }
+                                }
                             }
+                            .padding(.trailing, 5)
+                            .padding(.bottom, 5)
                         }
-                        if !isWorking || hasDraft {
-                            BoardComposerSendButton(
-                                size: 36, disabled: isSending || client.isReadOnly
-                            ) {
-                                send(to: agent)
-                            }
+                        .frame(minHeight: 42)
+                        .background(
+                            Board.backgroundSecondaryDefault,
+                            in: RoundedRectangle(cornerRadius: 21, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 21, style: .continuous)
+                                .strokeBorder(
+                                    focus == .message
+                                        ? Board.borderButtonHover : Board.borderButtonDefault,
+                                    lineWidth: 1
+                                )
                         }
                     }
-                    .frame(height: 36)
                 }
+                .disabled(client.isReadOnly)
             }
-            .disabled(client.isReadOnly)
         }
         .overlay(alignment: .top) {
             Group {
@@ -652,7 +514,7 @@ struct AgentChatBody: View {
                             isPickerOpen = false
                             focus = .message
                         })
-                } else if isBotLearningOpen && agent.isBot {
+                } else if isBotLearningOpen {
                     BotLearningPanel(
                         bot: agent,
                         onOpenAll: onOpenBotLearning.map { open in
@@ -663,144 +525,15 @@ struct AgentChatBody: View {
                         },
                         onClose: { isBotLearningOpen = false }
                     )
-                } else if isSubagentsOpen, let subagentsModel {
-                    SubagentsPopover(model: subagentsModel) { isSubagentsOpen = false }
-                } else if isProgressOpen, let progressModel {
-                    AgentProgressPopover(model: progressModel) { isProgressOpen = false }
                 }
             }
             .alignmentGuide(.top, computeValue: DockLayout.aboveTop)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
         .padding(.bottom, 10)
         .animation(.easeOut(duration: 0.16), value: isPickerOpen)
         .animation(.easeOut(duration: 0.16), value: isBotLearningOpen)
-        .animation(.easeOut(duration: 0.16), value: isProgressOpen)
-        .animation(.easeOut(duration: 0.16), value: isSubagentsOpen)
-    }
-
-    private func buildTimeline(
-        lines: [AgentChatLine], activity: AgentActivityResponse?
-    ) -> [AgentTimelineItem] {
-        guard let activity, !activity.thinking.isEmpty || !activity.toolCalls.isEmpty else {
-            return lines.map { .message($0) }
-        }
-        struct Pending {
-            let startedAt: Int
-            let kindOrder: Int
-            let index: Int
-            let item: AgentTimelineItem
-        }
-        let lineIDs = Set(lines.map(\.id))
-        var head: [Pending] = []
-        var byMessage: [String: [Pending]] = [:]
-
-        for (idx, seg) in activity.thinking.enumerated() {
-            let entry = Pending(
-                startedAt: seg.startedAt, kindOrder: 0, index: idx, item: .thinking(seg))
-            if let after = seg.afterMessage, lineIDs.contains(after) {
-                byMessage[after, default: []].append(entry)
-            } else {
-                head.append(entry)
-            }
-        }
-        for (idx, tc) in activity.toolCalls.enumerated() {
-            let entry = Pending(
-                startedAt: tc.startedAt, kindOrder: 1, index: idx, item: .toolCall(tc))
-            if let after = tc.afterMessage, lineIDs.contains(after) {
-                byMessage[after, default: []].append(entry)
-            } else {
-                head.append(entry)
-            }
-        }
-
-        let sortPending: (Pending, Pending) -> Bool = { a, b in
-            if a.startedAt != b.startedAt { return a.startedAt < b.startedAt }
-            if a.kindOrder != b.kindOrder { return a.kindOrder < b.kindOrder }
-            return a.index < b.index
-        }
-        head.sort(by: sortPending)
-
-        var out: [AgentTimelineItem] = []
-        out.reserveCapacity(lines.count + activity.thinking.count + activity.toolCalls.count)
-        let firstIsTask = lines.first?.id == "task-0"
-        if firstIsTask, let first = lines.first {
-            out.append(.message(first))
-        }
-        out.append(contentsOf: head.map(\.item))
-        for (idx, line) in lines.enumerated() {
-            if idx == 0 && firstIsTask { continue }
-            out.append(.message(line))
-            if var attached = byMessage[line.id] {
-                attached.sort(by: sortPending)
-                out.append(contentsOf: attached.map(\.item))
-            }
-        }
-        return out
-    }
-
-    private func buildLines(for agent: Agents.Agent) -> [AgentChatLine] {
-        var lines: [AgentChatLine] = []
-        if showTaskFallback {
-            let taskInMessages: Bool = {
-                guard let first = agent.messages.first else { return false }
-                let isLeader = first.sender == .chief || first.sender == .owner
-                let nearStart = abs(first.at - agent.startedAt) <= 1000
-                return isLeader && (nearStart || noteRepeats(agent.task, in: first.text))
-            }()
-            if !agent.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                !taskInMessages
-            {
-                lines.append(
-                    AgentChatLine(
-                        id: "task-0", sender: .chief, text: agent.task, attachments: [],
-                        error: nil, scheduledRun: nil, agentCompletion: nil))
-            }
-        }
-        for message in agent.messages {
-            lines.append(
-                AgentChatLine(
-                    id: message.id, sender: message.sender, text: message.text,
-                    attachments: message.attachments, error: message.error,
-                    scheduledRun: message.scheduledRun, agentCompletion: message.agentCompletion))
-        }
-        if showTaskFallback {
-            let hasAgentMessage = agent.messages.contains { $0.sender == .agent }
-            if !agent.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                !hasAgentMessage
-            {
-                lines.append(
-                    AgentChatLine(
-                        id: "task-1", sender: .agent, text: agent.answer, attachments: [],
-                        error: nil, scheduledRun: nil, agentCompletion: nil))
-            }
-            if agent.messages.isEmpty, case .task(let note) = agent.inspector {
-                let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, !noteRepeats(trimmed, in: agent.answer) {
-                    lines.append(
-                        AgentChatLine(
-                            id: "task-note",
-                            sender: .agent,
-                            text: agent.status == .failed ? "" : trimmed,
-                            attachments: [],
-                            error: agent.status == .failed ? trimmed : nil,
-                            scheduledRun: nil,
-                            agentCompletion: nil))
-                }
-            }
-        }
-        return lines
-    }
-
-    private func noteRepeats(_ note: String, in answer: String) -> Bool {
-        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedAnswer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedNote.isEmpty, !trimmedAnswer.isEmpty else { return false }
-        let clean =
-            trimmedNote.hasSuffix("...")
-            ? String(trimmedNote.dropLast(3)).trimmingCharacters(in: .whitespaces)
-            : trimmedNote
-        return !clean.isEmpty && trimmedAnswer.hasPrefix(clean)
     }
 
     private func draftChanged(from old: String, to new: String) {
@@ -815,8 +548,6 @@ struct AgentChatBody: View {
         if justTyped {
             pickerSearch = ""
             isPickerOpen = true
-            isProgressOpen = false
-            isSubagentsOpen = false
             isBotLearningOpen = false
         }
     }
@@ -951,109 +682,59 @@ struct AgentChatBody: View {
     }
 }
 
-private enum AgentTimelineItem: Identifiable {
-    case message(AgentChatLine)
-    case thinking(AgentThinkingSegment)
-    case toolCall(AgentToolCall)
-
-    var isMessage: Bool {
-        if case .message = self { true } else { false }
-    }
-
-    var id: String {
-        switch self {
-        case .message(let line): line.id
-        case .thinking(let seg): "thinking-\(seg.id)"
-        case .toolCall(let tc): "tool-\(tc.id)"
-        }
-    }
-}
-
-private struct AgentChatLine: Identifiable {
-    let id: String
-    let sender: Agents.MessageSender
-    let text: String
-    let attachments: [Chat.Attachment]
-    let error: String?
-    let scheduledRun: Agents.ScheduledRunNotice?
-    let agentCompletion: Agents.AgentCompletionNotice?
-
-    var copyText: String {
-        if !text.isEmpty { return text }
-        if let error, !error.isEmpty { return error }
-        return attachments.map(\.name).joined(separator: ", ")
-    }
-}
-
-private struct AgentMessageRow: View {
-    @Environment(SyncClient.self) private var client
-    @Environment(\.frozenNow) private var frozenNow
-    let line: AgentChatLine
-    let agent: Agents.Agent
+private struct BotMessageRow: View {
+    let message: Agents.Message
     let isArriving: Bool
     let onCopy: (String) -> Void
     let onReuse: (String) -> Void
 
+    private var copyText: String {
+        if !message.text.isEmpty { return message.text }
+        if let error = message.error, !error.isEmpty { return error }
+        return message.attachments.map(\.name).joined(separator: ", ")
+    }
+
     var body: some View {
         Group {
-            switch line.sender {
+            switch message.sender {
             case .owner:
                 VStack(alignment: .trailing, spacing: 6) {
-                    if !line.attachments.isEmpty {
-                        ChatAttachmentsView(attachments: line.attachments, alignment: .trailing)
+                    if !message.attachments.isEmpty {
+                        ChatAttachmentsView(
+                            attachments: message.attachments, alignment: .trailing)
                     }
-                    if !line.text.isEmpty || line.attachments.isEmpty {
-                        Bubble(text: line.text)
+                    if !message.text.isEmpty || message.attachments.isEmpty {
+                        Bubble(text: message.text)
                     }
-                    if let error = line.error { Failure(text: error) }
+                    if let error = message.error { Failure(text: error) }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             case .chief, .agent:
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 7) {
-                        if line.sender == .chief {
-                            ChiefAvatar(
-                                avatar: client.workspace.settings.chief.avatar, size: 20)
-                            Text(client.workspace.settings.chief.displayName)
-                                .type(13.5, .semibold)
-                                .foregroundStyle(Theme.text2)
-                        } else if agent.isBot {
-                            ChiefAvatar(
-                                avatar: agent.botAvatar, size: 20,
-                                isAnimated: isArriving && frozenNow == nil)
-                            Text(agent.name)
-                                .type(13.5, .semibold)
-                                .foregroundStyle(Theme.text2)
-                        } else {
-                            DeployedAvatar(
-                                agent: agent, profiles: client.workspace.settings.agents, size: 20,
-                                isAnimated: isArriving && frozenNow == nil)
-                            Text(agent.name)
-                                .type(13.5, .semibold)
-                                .foregroundStyle(Theme.text2)
+                    if !message.attachments.isEmpty {
+                        ChatAttachmentsView(
+                            attachments: message.attachments, alignment: .leading)
+                    }
+                    if !message.text.isEmpty {
+                        BotReplyBubble {
+                            MarkdownText(source: message.text, isArriving: isArriving)
                         }
                     }
-                    if !line.attachments.isEmpty {
-                        ChatAttachmentsView(attachments: line.attachments, alignment: .leading)
-                    }
-                    if !line.text.isEmpty {
-                        MarkdownText(source: line.text, isArriving: isArriving)
-                    }
-                    if let error = line.error { Failure(text: error) }
+                    if let error = message.error { Failure(text: error) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .contentShape(.rect)
         .contextMenu {
-            Button("Copy") { onCopy(line.copyText) }
+            Button("Copy") { onCopy(copyText) }
             Button("Copy as quote") {
-                let quoted = line.copyText.split(
+                let quoted = copyText.split(
                     separator: "\n", omittingEmptySubsequences: false
                 ).map { "> \($0)" }.joined(separator: "\n")
                 onCopy(quoted)
             }
-            Button("Reuse") { onReuse(line.copyText) }
+            Button("Reuse") { onReuse(copyText) }
         }
     }
 }

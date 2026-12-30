@@ -5,6 +5,8 @@ import SwiftUI
 struct MicButton: View {
     @Environment(AppModel.self) private var app
     let recorder: Recorder
+    var size: CGFloat = 34
+    var filled: Bool = false
     let onStart: () -> Void
     @State private var starting: Task<Void, Never>?
 
@@ -26,9 +28,12 @@ struct MicButton: View {
                 }
             }
         } label: {
-            Icon("mic", 18)
+            Icon("mic", filled ? 16 : 18)
+                .foregroundStyle(Board.foregroundIconSecondary)
+                .frame(width: size, height: size)
+                .background(filled ? Board.backgroundTertiaryDefault : .clear, in: .circle)
         }
-        .buttonStyle(BoardComposerRoundButtonStyle(size: 36))
+        .buttonStyle(BoardComposerRoundButtonStyle(size: size))
         .accessibilityLabel("Record audio")
         .disabled(starting != nil || recorder.isStarting)
         .onDisappear {

@@ -7,25 +7,16 @@ import Observation
 @Observable
 final class AppModel {
     enum Sheet: String, Identifiable {
-        case agents, settings
+        case settings
 
         var id: String { rawValue }
     }
 
     enum Page: Hashable {
-        case journeys
-        case journey(String)
-    }
-
-    enum AgentRoute: Hashable {
-        case agent(String)
         case bot(String)
         case botGroup(String)
-    }
-
-    enum AgentsTab: Hashable {
-        case bots
-        case deployed
+        case journeys
+        case journey(String)
     }
 
     private(set) var client: SyncClient?
@@ -36,14 +27,11 @@ final class AppModel {
     private(set) var failure: LocalizedStringResource?
     var pages: [Page] = []
     var sheet: Sheet?
-    var agentsTab: AgentsTab = .deployed
-    var agentPath: [AgentRoute] = []
     var settingsPath: [SettingsPage] = []
     var browser: String?
-    var agentFilter = AgentFilter()
-    var isFilterOpen = false
     var viewingFile: FileTarget?
     var pushToken: String?
+    var isCreateBotOpen = false
     let chat = ChatModel()
 
     private static let languages = ["en", "es"]
@@ -105,8 +93,9 @@ final class AppModel {
     func forget() {
         client?.stop()
         client = nil
-        (pages, sheet, agentPath, settingsPath, browser) = ([], nil, [], [], nil)
+        (pages, sheet, settingsPath, browser) = ([], nil, [], nil)
         viewingFile = nil
+        isCreateBotOpen = false
         do {
             try vault.clear()
             try LocalStore(directory: storage).clear()
@@ -142,35 +131,8 @@ final class AppModel {
         }
     }
 
-    func requestChanges(from agent: Agents.Agent) async {
-        guard let client else { return }
-        do {
-            guard try await client.requestChanges(from: agent.id) else { return }
-            notify(
-                agent.hasReview
-                    ? "Changes sent to \(agent.name)" : "Message sent to \(agent.name)")
-            leave(agent: agent.id)
-        } catch {
-            let isExplained =
-                sheet == .agents && agentPath.last == .agent(agent.id)
-                && client.requests[agent.id]?.problem != nil
-            if !isExplained { show(words(for: error), status: .error) }
-        }
-    }
-
     func save(_ change: () throws -> Void) {
         do { try change() } catch { show(words(for: error), status: .error) }
-    }
-
-    func say(
-        _ content: QueuedMessage.Content, attachments: [Chat.Attachment] = [],
-        replyTo: String? = nil
-    ) {
-        do {
-            try client?.say(content, attachments: attachments, replyTo: replyTo)
-        } catch {
-            notify("Could not save the message on this phone.")
-        }
     }
 
     func notify(_ text: LocalizedStringResource, status: BoardToastStatus = .neutral) {
@@ -209,26 +171,20 @@ final class AppModel {
         }
     }
 
-    func show(agent: String) {
-        agentsTab = .deployed
-        agentPath = [.agent(agent)]
-        sheet = .agents
-    }
-
     func show(bot: String) {
-        agentsTab = .bots
-        agentPath = [.bot(bot)]
-        sheet = .agents
+        sheet = nil
+        isCreateBotOpen = false
+        pages = [.bot(bot)]
     }
 
     func show(botGroup: String) {
-        agentsTab = .bots
-        agentPath = [.botGroup(botGroup)]
-        sheet = .agents
+        sheet = nil
+        isCreateBotOpen = false
+        pages = [.botGroup(botGroup)]
     }
 
-    func leave(agent: String) {
-        if agentPath.last == .agent(agent) { agentPath = [] }
+    func popToBots() {
+        pages = []
     }
 
     func leave(_ page: SettingsPage) {
