@@ -26,6 +26,7 @@ const PROTOCOL_ALLOWED: [(&str, &[&str]); 5] = [
         "name a provider's CLI reports about itself, checked and never shown",
         &[
             "@agentclientprotocol/claude-agent-acp",
+            "@agentclientprotocol/codex-acp",
             "Antigravity ACP Server",
         ],
     ),

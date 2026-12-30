@@ -34,7 +34,11 @@ const OWN_SETUP: &[&str] = &[
     "XDG_CONFIG_HOME",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_EXECUTABLE",
+    "INITIAL_AGENT_MODE",
+    "DISABLE_MCP_CONFIG_FILTERING",
     "ANTHROPIC_",
+    "CODEX_",
+    "OPENAI_",
     "OPENCODE_",
     "ZCODE_",
 ];

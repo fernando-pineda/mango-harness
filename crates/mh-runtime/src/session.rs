@@ -921,7 +921,7 @@ impl Session {
         if choice.only_foreign() {
             return Err(ProviderError::NoModels(setup.launch.label));
         }
-        let efforts = Efforts::of(&session, &choice);
+        let mut efforts = Efforts::of(&session, &choice);
         let implied_effort = match setup.model {
             Wish::Model(wanted) if setup.effort.trim().is_empty() => choice.implied_effort(wanted),
             _ => None,
@@ -958,9 +958,18 @@ impl Session {
             compacted: false,
             delete: capabilities["sessionCapabilities"]["delete"].is_object(),
         };
-        opened
+        if let Some(updated) = opened
             .choose_model(&choice, setup.model, wanted_effort, efforts.has_config)
-            .await?;
+            .await?
+            && updated["configOptions"].is_array()
+        {
+            let refreshed = Efforts::of(&updated, &choice);
+            if refreshed.has_config {
+                efforts = refreshed;
+                opened.effort = efforts.current.clone();
+                opened.efforts = efforts.offered.clone();
+            }
+        }
         opened.choose_effort(&efforts, wanted_effort).await?;
         while let Ok(notice) = opened.notices.try_recv() {
             if notice.method == OWN_MESSAGE || is_available_commands_notice(&notice) {
@@ -1096,9 +1105,9 @@ impl Session {
         wanted: Wish<'_>,
         effort: &str,
         has_effort_option: bool,
-    ) -> Result<(), ProviderError> {
+    ) -> Result<Option<Value>, ProviderError> {
         let Some(pick) = models.pick(wanted, effort, has_effort_option) else {
-            return Ok(());
+            return Ok(None);
         };
         let (method, params) = match &pick {
             Pick::Model(id) => (
@@ -1110,9 +1119,9 @@ impl Session {
                 json!({ "sessionId": self.id, "configId": config, "value": value }),
             ),
         };
-        self.connection.request(method, params).await?;
+        let reply = self.connection.request(method, params).await?;
         self.model = Some(pick.value().to_owned());
-        Ok(())
+        Ok(Some(reply))
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -2659,9 +2668,28 @@ impl Pick {
     }
 }
 
-const EFFORT_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_LEVELS: &[&str] = &[
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
 
 fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
+    if let Some(without_end) = id.strip_suffix(']')
+        && let Some((base, suffix)) = without_end.rsplit_once('[')
+        && !base.is_empty()
+        && let Some(level) = EFFORT_LEVELS
+            .iter()
+            .copied()
+            .find(|level| level.eq_ignore_ascii_case(suffix.trim()))
+    {
+        return Some((base, level));
+    }
     let (base, suffix) = id.rsplit_once('-')?;
     if base.is_empty() {
         return None;
@@ -2675,15 +2703,17 @@ fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
 
 fn clean_model_label(name: &str) -> String {
     let trimmed = name.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once('(')
-        && let Some(inner) = tail.strip_suffix(')')
-    {
-        let inner = inner.trim();
-        if EFFORT_LEVELS
-            .iter()
-            .any(|level| level.eq_ignore_ascii_case(inner))
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some((head, tail)) = trimmed.rsplit_once(open)
+            && let Some(inner) = tail.strip_suffix(close)
         {
-            return head.trim().to_owned();
+            let inner = inner.trim();
+            if EFFORT_LEVELS
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case(inner))
+            {
+                return head.trim().to_owned();
+            }
         }
     }
     trimmed.to_owned()
@@ -2958,17 +2988,28 @@ impl Models {
                     .map(option)
                     .or_else(|| find(&self.listed, wanted).map(Pick::Model))
             } else {
-                let combined = (!has_effort_option && !effort.is_empty())
+                let hyphen = (!has_effort_option && !effort.is_empty())
                     .then(|| format!("{wanted}-{}", effort.to_ascii_lowercase()));
-                combined
+                let bracketed = (!has_effort_option && !effort.is_empty())
+                    .then(|| format!("{wanted}[{}]", effort.to_ascii_lowercase()));
+                hyphen
                     .as_deref()
                     .and_then(|full| find(&self.listed, full))
+                    .or_else(|| {
+                        bracketed
+                            .as_deref()
+                            .and_then(|full| find(&self.listed, full))
+                    })
                     .or_else(|| find(&self.listed, wanted))
                     .or_else(|| {
-                        let prefix = format!("{wanted}-");
                         self.listed
                             .iter()
-                            .find(|entry| entry.id.starts_with(&prefix))
+                            .find(|entry| {
+                                split_effort_suffix(&entry.id).is_some_and(|(base, _)| {
+                                    base == wanted
+                                        || base.rsplit(['/', '\\']).next() == Some(wanted)
+                                })
+                            })
                             .map(|entry| entry.id.clone())
                     })
                     .map(Pick::Model)
@@ -4306,6 +4347,99 @@ mod tests {
         assert_eq!(efforts.config, "thought");
         assert_eq!(efforts.offered, ["low", "high", "max"]);
         assert_eq!(efforts.pick("high"), Some("high"));
+    }
+
+    #[test]
+    fn codex_config_options_and_bracketed_effort_models_resolve_cleanly() {
+        let session = json!({
+            "models": {
+                "currentModelId": "gpt-6.3-astra[low]",
+                "availableModels": [
+                    { "modelId": "gpt-6.3-astra[low]", "name": "6.3 Astra (low)" },
+                    { "modelId": "gpt-6.3-astra[high]", "name": "6.3 Astra (high)" },
+                    { "modelId": "gpt-6.3-astra[ultra]", "name": "6.3 Astra (ultra)" },
+                    { "modelId": "gpt-6-luna[medium]", "name": "6 Luna (medium)" },
+                    { "modelId": "gpt-6-luna[high]", "name": "6 Luna (high)" },
+                ],
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gpt-6.3-astra",
+                    "options": [
+                        { "value": "gpt-6.3-astra", "name": "gpt-6.3-astra" },
+                        { "value": "gpt-6-luna", "name": "gpt-6-luna" },
+                    ],
+                },
+                {
+                    "id": "reasoning_effort",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "low",
+                    "options": [
+                        { "value": "ultra", "name": "ultra" },
+                        { "value": "low", "name": "low" },
+                        { "value": "high", "name": "high" },
+                        { "value": "persistent", "name": "persistent" },
+                    ],
+                },
+            ],
+        });
+        let models = Models::of(&session, "openai");
+        let efforts = Efforts::of(&session, &models);
+        assert_eq!(models.names(), ["gpt-6.3-astra", "gpt-6-luna"]);
+        assert_eq!(
+            models
+                .display_names()
+                .get("gpt-6.3-astra")
+                .map(String::as_str),
+            Some("6.3 Astra")
+        );
+        assert_eq!(
+            models.display_names().get("gpt-6-luna").map(String::as_str),
+            Some("6 Luna")
+        );
+        assert_eq!(models.implied_effort("gpt-6-luna[medium]"), Some("medium"));
+        assert_eq!(
+            models.pick(Wish::Model("gpt-6-luna[medium]"), "", efforts.has_config),
+            Some(Pick::Option {
+                config: "model".into(),
+                value: "gpt-6-luna".into(),
+            })
+        );
+        assert!(efforts.has_config);
+        assert_eq!(efforts.config, "reasoning_effort");
+        assert_eq!(efforts.offered, ["low", "high", "ultra", "persistent"]);
+        assert_eq!(efforts.pick("ultra"), Some("ultra"));
+
+        // Bracketed availableModels without configOptions collapse cleanly and synthesize efforts.
+        let listed_only = json!({
+            "models": {
+                "currentModelId": "gpt-6-luna[low]",
+                "availableModels": [
+                    { "modelId": "gpt-6-luna[low]", "name": "6 Luna [low]" },
+                    { "modelId": "gpt-6-luna[medium]", "name": "6 Luna (medium)" },
+                    { "modelId": "gpt-6-luna[high]", "name": "6 Luna (high)" },
+                ],
+            },
+        });
+        let listed_models = Models::of(&listed_only, "openai");
+        let listed_efforts = Efforts::of(&listed_only, &listed_models);
+        assert_eq!(listed_models.names(), ["gpt-6-luna"]);
+        assert_eq!(
+            listed_models
+                .display_names()
+                .get("gpt-6-luna")
+                .map(String::as_str),
+            Some("6 Luna")
+        );
+        assert_eq!(listed_efforts.offered, ["low", "medium", "high"]);
+        assert_eq!(
+            listed_models.pick(Wish::Model("gpt-6-luna"), "medium", false),
+            Some(Pick::Model("gpt-6-luna[medium]".into()))
+        );
     }
 
     #[test]
