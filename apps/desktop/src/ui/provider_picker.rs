@@ -713,9 +713,12 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             let filtered = Rc::new(filtered);
             let t_copy = *t;
             let board_id = b as *const Board as usize;
+            let zoom_pct = t.font_zoom_pct;
+            let zoom_scale = crate::zoom::scale_for_pct(zoom_pct);
             let context_hash = hash_of((
                 board_id,
                 t.lang.code(),
+                zoom_pct,
                 current_provider,
                 spec.selected_effort.trim(),
             ));
@@ -746,7 +749,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
                 .virtual_overscan(0.5, 0.25)
                 .virtual_rows_key_with(
                     total_rows,
-                    EST_MODEL_ROW_H,
+                    EST_MODEL_ROW_H * zoom_scale,
                     move |_s: &S, index, emit| match filtered_for_key.get(index) {
                         Some(None) => {
                             emit_prefixed_key(&prefix_for_key, "-model-", "default", emit);
@@ -757,83 +760,88 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
                         }
                         None => emit(""),
                     },
-                    move |_s: &S, index| match filtered_for_build.get(index) {
-                        Some(None) => {
-                            let selected = chosen_model_rc.is_empty();
-                            let row_key = format!("{prefix_for_build}-model-default");
-                            let content_key = format!("{row_key}-content");
-                            let row_hash =
-                                hash_of((context_hash, "default", &*default_label, selected));
-                            let label = Rc::clone(&default_label);
-                            let on_model = Rc::clone(&on_model);
-                            let content = memo(content_key, row_hash, move || {
-                                row()
-                                    .w_full()
-                                    .center_y()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .child(
-                                        text(label.to_string())
+                    move |_s: &S, index| {
+                        super::with_font_scale(zoom_scale, || match filtered_for_build.get(index) {
+                            Some(None) => {
+                                let selected = chosen_model_rc.is_empty();
+                                let row_key = format!("{prefix_for_build}-model-default");
+                                let content_key = format!("{row_key}-content");
+                                let row_hash =
+                                    hash_of((context_hash, "default", &*default_label, selected));
+                                let label = Rc::clone(&default_label);
+                                let on_model = Rc::clone(&on_model);
+                                let content = memo(content_key, row_hash, move || {
+                                    row()
+                                        .w_full()
+                                        .center_y()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .child(
+                                            text(label.to_string())
+                                                .font(body_medium())
+                                                .color(b.text_primary)
+                                                .grow(1.0)
+                                                .min_w(0.0)
+                                                .truncate()
+                                                .a11y_hidden(),
+                                        )
+                                        .child(radio_dot(&t_copy, selected))
+                                });
+                                picker_row_base(b, row_key, default_label.to_string(), selected)
+                                    .min_h(32.0)
+                                    .py(4.0)
+                                    .child(content)
+                                    .on_press(move |s: &mut S| on_model(s, String::new()))
+                            }
+                            Some(Some(entry_idx)) => {
+                                let entry = &catalog_for_build.entries[*entry_idx];
+                                let selected = entry.raw_id.as_str() == &*chosen_model_rc
+                                    || entry.raw_id.as_str() == &*chosen_base_rc;
+                                let row_key =
+                                    format!("{prefix_for_build}-model-{}", entry.key_suffix);
+                                let content_key = format!("{row_key}-content");
+                                let row_hash =
+                                    hash_of((context_hash, entry.row_hash_base, selected));
+                                let on_model = Rc::clone(&on_model);
+                                let chosen = entry.raw_id.clone();
+                                let name = entry.name.clone();
+                                let caption = entry.caption.clone();
+                                let full_a11y = entry.full_a11y.clone();
+                                let content = memo(content_key, row_hash, move || {
+                                    let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                                        text(name)
                                             .font(body_medium())
                                             .color(b.text_primary)
-                                            .grow(1.0)
-                                            .min_w(0.0)
-                                            .truncate()
-                                            .a11y_hidden(),
-                                    )
-                                    .child(radio_dot(&t_copy, selected))
-                            });
-                            picker_row_base(b, row_key, default_label.to_string(), selected)
-                                .h(32.0)
-                                .child(content)
-                                .on_press(move |s: &mut S| on_model(s, String::new()))
-                        }
-                        Some(Some(entry_idx)) => {
-                            let entry = &catalog_for_build.entries[*entry_idx];
-                            let selected = entry.raw_id.as_str() == &*chosen_model_rc
-                                || entry.raw_id.as_str() == &*chosen_base_rc;
-                            let row_key = format!("{prefix_for_build}-model-{}", entry.key_suffix);
-                            let content_key = format!("{row_key}-content");
-                            let row_hash = hash_of((context_hash, entry.row_hash_base, selected));
-                            let on_model = Rc::clone(&on_model);
-                            let chosen = entry.raw_id.clone();
-                            let name = entry.name.clone();
-                            let caption = entry.caption.clone();
-                            let full_a11y = entry.full_a11y.clone();
-                            let content = memo(content_key, row_hash, move || {
-                                let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
-                                    text(name)
-                                        .font(body_medium())
-                                        .color(b.text_primary)
-                                        .wrap()
-                                        .max_lines(2)
-                                        .a11y_hidden(),
-                                );
-                                if let Some(sub) = caption {
-                                    label_col = label_col.child(
-                                        text(sub)
-                                            .font(caption_1_regular())
-                                            .color(b.text_secondary)
-                                            .truncate()
+                                            .wrap()
+                                            .max_lines(2)
                                             .a11y_hidden(),
                                     );
-                                }
-                                row()
-                                    .w_full()
-                                    .center_y()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .child(label_col)
-                                    .child(radio_dot(&t_copy, selected))
-                            });
-                            picker_row_base(b, row_key, full_a11y.clone(), selected)
-                                .min_h(32.0)
-                                .py(6.0)
-                                .help(full_a11y)
-                                .child(content)
-                                .on_press(move |s: &mut S| on_model(s, chosen.clone()))
-                        }
-                        None => el(),
+                                    if let Some(sub) = caption {
+                                        label_col = label_col.child(
+                                            text(sub)
+                                                .font(caption_1_regular())
+                                                .color(b.text_secondary)
+                                                .truncate()
+                                                .a11y_hidden(),
+                                        );
+                                    }
+                                    row()
+                                        .w_full()
+                                        .center_y()
+                                        .justify_between()
+                                        .gap(8.0)
+                                        .child(label_col)
+                                        .child(radio_dot(&t_copy, selected))
+                                });
+                                picker_row_base(b, row_key, full_a11y.clone(), selected)
+                                    .min_h(32.0)
+                                    .py(6.0)
+                                    .help(full_a11y)
+                                    .child(content)
+                                    .on_press(move |s: &mut S| on_model(s, chosen.clone()))
+                            }
+                            None => el(),
+                        })
                     },
                 );
 

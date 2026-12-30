@@ -229,7 +229,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .pt(if fullscreen { WORKSPACE_INSET } else { 0.0 })
         .gap(CARD_GAP)
         .child(left_sidebar(s, &t, target.as_ref(), now))
-        .child(main_pane(s, &t, target.as_ref(), main_w, now))
+        .child(main_pane(s, &t, target.as_ref(), main_w, fullscreen, now))
         .children(right_sidebar)
 }
 
@@ -576,8 +576,9 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
             .role("button")
             .label(label)
             .w_full()
-            .h(36.0)
+            .min_h(36.0)
             .px(10.0)
+            .py(4.0)
             .gap(10.0)
             .center_y()
             .radius(10.0)
@@ -1918,6 +1919,7 @@ fn main_pane(
     t: &Tokens,
     active: Option<&ActiveTarget<'_>>,
     main_w: f32,
+    fullscreen: bool,
     now: UnixMs,
 ) -> El {
     let waits_at_startup = s.startup_notice.is_some() && s.client.queued().next().is_some();
@@ -2028,13 +2030,14 @@ fn main_pane(
 
     let content_w = (main_w.min(CHAT_MAX_W) - 2.0 * CHAT_PX).max(280.0);
 
+    let show_header_zoom = fullscreen && main_w >= 460.0;
     let (header, body) = match target {
         ActiveTarget::Bot(bot) => (
-            minimal_bot_header(s, t, bot, now),
+            minimal_bot_header(s, t, bot, show_header_zoom, now),
             bot_chat_or_paused(s, t, bot, content_w, now),
         ),
         ActiveTarget::Group(group) => (
-            minimal_group_header(s, t, group, now),
+            minimal_group_header(s, t, group, show_header_zoom, now),
             col().w_full().grow(1.0).min_h(0.0).items_center().child(
                 col().w_full().max_w(CHAT_MAX_W).grow(1.0).min_h(0.0).child(
                     group_chat::embedded_chat(
@@ -2104,7 +2107,13 @@ fn sidebar_toggle_button(t: &Tokens, sidebar_open: bool, label: &str) -> El {
         })
 }
 
-fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El {
+fn minimal_bot_header(
+    s: &AppState,
+    t: &Tokens,
+    bot: &Agent,
+    show_header_zoom: bool,
+    now: UnixMs,
+) -> El {
     let bot_id = bot.id.clone();
     let sidebar_open = s.panel.bots.right_sidebar_open;
     let floating_pill = floating_deployed_agents(s, t, std::slice::from_ref(&bot.id), now);
@@ -2114,8 +2123,9 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El 
             .key("bots-v2-head-pill")
             .role("button")
             .label(bot.name.clone())
-            .h(34.0)
+            .min_h(34.0)
             .px(12.0)
+            .py(4.0)
             .gap(8.0)
             .center_y()
             .radius(17.0)
@@ -2152,14 +2162,30 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El 
         .children(floating_pill)
         .child(toggle_sidebar);
 
+    let left_slot = if show_header_zoom {
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .center_y()
+            .children(crate::shell::topbar::zoom_chip(
+                s,
+                t,
+                Side::Bottom,
+                Align::Start,
+            ))
+    } else {
+        el().grow(1.0).min_w(0.0).a11y_hidden()
+    };
+
     row()
         .key("bots-v2-header")
         .w_full()
-        .h(52.0)
+        .min_h(52.0)
         .px(16.0)
+        .py(4.0)
         .center_y()
         .justify_between()
-        .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+        .child(left_slot)
         .child(center_pill)
         .child(
             row()
@@ -2170,7 +2196,13 @@ fn minimal_bot_header(s: &AppState, t: &Tokens, bot: &Agent, now: UnixMs) -> El 
         )
 }
 
-fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) -> El {
+fn minimal_group_header(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    show_header_zoom: bool,
+    now: UnixMs,
+) -> El {
     let sidebar_open = s.panel.bots.right_sidebar_open;
     let floating_pill = floating_deployed_agents(s, t, &group.members, now);
     let gid_edit = group.id.clone();
@@ -2179,8 +2211,9 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) ->
             .key("bots-v2-group-head-pill")
             .role("button")
             .label(group.name.clone())
-            .h(34.0)
+            .min_h(34.0)
             .px(12.0)
+            .py(4.0)
             .gap(8.0)
             .center_y()
             .radius(17.0)
@@ -2221,14 +2254,30 @@ fn minimal_group_header(s: &AppState, t: &Tokens, group: &Group, now: UnixMs) ->
         .children(floating_pill)
         .child(toggle_sidebar);
 
+    let left_slot = if show_header_zoom {
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .center_y()
+            .children(crate::shell::topbar::zoom_chip(
+                s,
+                t,
+                Side::Bottom,
+                Align::Start,
+            ))
+    } else {
+        el().grow(1.0).min_w(0.0).a11y_hidden()
+    };
+
     row()
         .key("bots-v2-header")
         .w_full()
-        .h(52.0)
+        .min_h(52.0)
         .px(16.0)
+        .py(4.0)
         .center_y()
         .justify_between()
-        .child(el().grow(1.0).min_w(0.0).a11y_hidden())
+        .child(left_slot)
         .child(center_pill)
         .child(
             row()
@@ -2527,9 +2576,10 @@ fn floating_deployed_agents(
         .role("button")
         .label(texts::floating_agents_a11y(t.lang, pill_label, pill_count))
         .expanded(open)
-        .h(32.0)
+        .min_h(32.0)
         .pl(7.0)
         .pr(12.0)
+        .py(4.0)
         .gap(8.0)
         .center_y()
         .radius(16.0)

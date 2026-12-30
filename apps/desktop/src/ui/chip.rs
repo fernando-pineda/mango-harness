@@ -28,7 +28,13 @@ impl ChipColor {
 }
 
 fn frame(fill: Color) -> El {
-    row().h(24.0).px(6.0).center().radius(6.0).fill(fill)
+    row()
+        .min_h(24.0)
+        .px(6.0)
+        .py(2.0)
+        .center()
+        .radius(6.0)
+        .fill(fill)
 }
 
 pub fn chip(t: &Tokens, label: impl Into<String>, color: ChipColor) -> El {

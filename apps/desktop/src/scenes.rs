@@ -289,6 +289,26 @@ fn bots_v2_agent_drawer(s: &mut AppState) {
     s.panel.bots.group_tasks_modal = false;
 }
 
+fn bots_v2_zoom_80(s: &mut AppState) {
+    bots_v2_home(s);
+    s.zoom.set_pct(80, false, None);
+}
+
+fn bots_v2_zoom_130(s: &mut AppState) {
+    bots_v2_home(s);
+    s.zoom.set_pct(130, false, None);
+}
+
+fn bots_v2_zoom_150(s: &mut AppState) {
+    bots_v2_home(s);
+    s.zoom.set_pct(150, false, None);
+}
+
+fn bots_v2_zoom_popover(s: &mut AppState) {
+    bots_v2_zoom_130(s);
+    s.zoom.popover_open = true;
+}
+
 pub const SCENES: &[Scene] = scenes! {
     "main-chat" => shell::scenes::main_chat,
     "chat-file-links" => shell::scenes::chat_file_links,
@@ -384,6 +404,10 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-learning-popover" => bots_v2_learning_popover,
     "bots-v2-model-picker" => bots_v2_model_picker,
     "bots-v2-agent-drawer" => bots_v2_agent_drawer,
+    "bots-v2-zoom-80" => bots_v2_zoom_80,
+    "bots-v2-zoom-130" => bots_v2_zoom_130,
+    "bots-v2-zoom-150" => bots_v2_zoom_150,
+    "bots-v2-zoom-popover" => bots_v2_zoom_popover,
     "settings-provider-registry" => settings_provider_registry,
     "task-identity-agents" => panel::scenes::task_identity_agents,
     "task-identity-floating" => panel::scenes::task_identity_floating,

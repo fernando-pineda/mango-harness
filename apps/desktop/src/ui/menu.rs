@@ -90,7 +90,7 @@ fn menu_item_base(
 }
 
 pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, active: bool) -> El {
-    menu_item_base(t, key, label, active).h(32.0)
+    menu_item_base(t, key, label, active).min_h(32.0).py(4.0)
 }
 
 pub struct MenuItem {

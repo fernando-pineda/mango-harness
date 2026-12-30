@@ -119,8 +119,9 @@ pub(crate) fn run_notice_pill(
     };
     el().w_full().py(2.0).center().child(
         row()
-            .h(25.0)
+            .min_h(25.0)
             .px(10.0)
+            .py(3.0)
             .gap(6.0)
             .center_y()
             .radius(9.0)

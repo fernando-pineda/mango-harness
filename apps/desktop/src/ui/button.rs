@@ -136,21 +136,20 @@ impl Button {
         let ink = self.ink(b);
         let glyph = |glyph: &'static Icon| icon(glyph, self.size.icon()).color(ink).a11y_hidden();
         let mut button = row()
-            .h(height)
             .radius(self.size.radius())
             .gap(2.0)
             .center()
             .children(self.faces(b))
             .children(self.leading.map(glyph));
         if self.icon_only {
-            button = button.w(height).help(self.label.clone());
+            button = button.w(height).h(height).help(self.label.clone());
         } else {
             let border = if self.kind == ButtonKind::Secondary {
                 1.0
             } else {
                 0.0
             };
-            button = button.px(8.0 + border).child(
+            button = button.min_h(height).px(8.0 + border).child(
                 text(self.label.clone())
                     .font(self.size.font())
                     .color(ink)

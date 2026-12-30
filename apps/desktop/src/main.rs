@@ -11,6 +11,7 @@ mod settings;
 mod shell;
 mod theme;
 mod ui;
+mod zoom;
 
 use mh_i18n::Lang;
 use rune::{App, AppSpec, Titlebar, Tx};
@@ -42,6 +43,7 @@ fn spec(init: fn() -> app::AppState) -> AppSpec<app::AppState> {
 fn app(init: fn() -> app::AppState) -> App<app::AppState> {
     App::new(spec(init))
         .app_id("mango-harness")
+        .on_key_capture(app::key_capture)
         .on_focus(app::focus_changed)
         .on_visibility(app::visibility_changed)
         .on_quit(quit)
