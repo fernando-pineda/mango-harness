@@ -2897,43 +2897,8 @@ async fn omitting_agent_profile_never_falls_back_to_unrelated_saved_profile_and_
     assert_eq!(custom.avatar.expression.as_deref(), Some("excited"));
     world.agent(&custom.id, Status::Done).await;
 
-    // 3. Explicit --agent STILL uses the saved reusable agent profile as before.
-    world
-        .agents(Command::Dispatch {
-            project: "shield".into(),
-            task: "Check campaign brief\n!say Done.".into(),
-            provider: None,
-            model: None,
-            effort: None,
-            agent_profile: Some("lyddia".into()),
-            name: None,
-            avatar: None,
-            parent: Some("chief".into()),
-        })
-        .await
-        .unwrap();
-    let explicit = world
-        .state()
-        .agents
-        .agents
-        .into_iter()
-        .find(|a| a.profile_id.as_deref() == Some("lyddia"))
-        .expect("explicit profile agent deployed");
-    assert_eq!(explicit.name, "Lyddia");
-    assert_eq!(explicit.avatar.shape, "heart");
-    assert_eq!(explicit.avatar.color, "#f094d0");
-    assert_eq!(explicit.avatar.expression.as_deref(), Some("happy"));
-    world.agent(&explicit.id, Status::Done).await;
-    assert!(
-        world.requests("session/new").iter().any(|req| {
-            req["systemPrompt"]["content"][0]["text"]
-                .as_str()
-                .is_some_and(|s| s.contains("LYDDIA_ONLY_SECRET_INSTRUCTION"))
-        }),
-        "explicit --agent must still inject saved profile instructions"
-    );
-
-    // 4. Explicit --agent combined with --avatar keeps profile instructions & honors avatar override.
+    // 3. Explicit legacy agent_profile is ignored (saved agents removed) while
+    // --name and --avatar overrides still apply and profile instructions stay unused.
     world
         .agents(Command::Dispatch {
             project: "shield".into(),
@@ -2959,11 +2924,20 @@ async fn omitting_agent_profile_never_falls_back_to_unrelated_saved_profile_and_
         .into_iter()
         .find(|a| a.name == "Lyddia Funnel")
         .expect("profile + avatar override agent deployed");
-    assert_eq!(combined.profile_id.as_deref(), Some("lyddia"));
+    assert_eq!(combined.profile_id, None);
     assert_eq!(combined.avatar.shape, "diamond");
     assert_eq!(combined.avatar.color, "#91dcf2");
     assert_eq!(combined.avatar.expression.as_deref(), Some("focused"));
     world.agent(&combined.id, Status::Done).await;
+    assert!(
+        world.requests("session/new").iter().all(|req| {
+            !req["systemPrompt"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("LYDDIA_ONLY_SECRET_INSTRUCTION")
+        }),
+        "legacy saved profile instructions must never be injected"
+    );
 }
 
 fn make_bot_cmd(id: &str, name: &str) -> Command {
@@ -3003,6 +2977,9 @@ async fn bot_dispatches_agent_and_wakes_once_on_done_without_looping() {
                 effort: None,
                 agent_profile: None,
                 parent: None,
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3127,6 +3104,9 @@ async fn bot_dispatches_agent_and_wakes_once_on_failure() {
                 effort: None,
                 agent_profile: None,
                 parent: Some("bot-ops".into()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3204,6 +3184,9 @@ async fn owner_stopping_agent_does_not_wake_parent_bot() {
                 effort: None,
                 agent_profile: None,
                 parent: Some("bot-ops".into()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3273,6 +3256,9 @@ async fn paused_parent_bot_does_not_wake_or_crash_on_agent_finish() {
                 effort: None,
                 agent_profile: None,
                 parent: Some("bot-ops".into()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3337,6 +3323,9 @@ async fn restart_after_agent_finish_does_not_duplicate_parent_bot_wakeup() {
                 effort: None,
                 agent_profile: None,
                 parent: Some("bot-ops".into()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3420,6 +3409,9 @@ async fn non_bot_parent_agent_is_not_auto_woken_on_child_finish() {
                 effort: None,
                 agent_profile: None,
                 parent: Some(parent.id.clone()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3503,6 +3495,9 @@ async fn agent_completion_queues_without_interrupting_active_bot_scheduled_task(
                 effort: None,
                 agent_profile: None,
                 parent: Some("bot-ops".into()),
+
+                avatar: None,
+                name: None,
             },
         )
         .await
@@ -3590,6 +3585,9 @@ async fn dispatch_ignores_legacy_saved_agent_profiles_and_deploys_dynamically() 
             effort: None,
             agent_profile: None,
             parent: Some("chief".into()),
+
+            avatar: None,
+            name: None,
         })
         .await
         .unwrap();
@@ -3604,6 +3602,9 @@ async fn dispatch_ignores_legacy_saved_agent_profiles_and_deploys_dynamically() 
             effort: None,
             agent_profile: Some("legacy-reviewer".into()),
             parent: Some("chief".into()),
+
+            avatar: None,
+            name: None,
         })
         .await
         .unwrap();

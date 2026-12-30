@@ -536,6 +536,10 @@ mod tests {
             total_messages: 0,
             has_more_messages: false,
             bot: None,
+
+            activity_rev: 0,
+            thinking_count: 0,
+            tool_count: 0,
         };
         let mut cfg = mh_protocol::agents::BotConfig {
             soul: "Calm and direct.".into(),
@@ -757,6 +761,8 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "sun".into(),
                 color: "#f2a18f".into(),
+
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -774,7 +780,7 @@ mod tests {
             bot: None,
         };
         let cfg = mh_protocol::agents::BotConfig::default();
-        let bot_sys = bot_system(&bot, &cfg, "", Some(&project), &learning, None, None);
+        let bot_sys = bot_system(&bot, &cfg, Some(&project), &learning, None, None);
         assert!(bot_sys.contains("wiki-entry-119 "));
         assert!(!bot_sys.contains("wiki-entry-000 "));
         assert!(bot_sys.contains("earlier entries omitted; run `mh wiki '#shield'` to read all"));

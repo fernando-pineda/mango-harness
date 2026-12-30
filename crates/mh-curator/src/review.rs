@@ -610,6 +610,8 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -621,6 +623,9 @@ mod tests {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(mh_protocol::agents::BotConfig {
                 role: "Growth analyst".into(),
                 ..mh_protocol::agents::BotConfig::default()
@@ -641,6 +646,8 @@ mod tests {
                     status: mh_protocol::agents::RunStatus::Running,
                     at: 5,
                 }),
+
+                agent_completion: None,
             },
             AgentMessage {
                 id: "m1".into(),
@@ -650,6 +657,8 @@ mod tests {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             },
             AgentMessage {
                 id: "m2".into(),
@@ -659,6 +668,8 @@ mod tests {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             },
         ];
         assert_eq!(bot_message_text(&msgs[0]), "");

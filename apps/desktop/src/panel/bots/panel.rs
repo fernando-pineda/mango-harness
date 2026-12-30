@@ -769,8 +769,6 @@ fn bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, is_joined: boo
         opaque_over(t.selected, t.sheet)
     } else if is_joined {
         t.rail
-    } else if selected {
-        blend_over(t.selected, t.sheet)
     } else {
         t.sheet
     };
@@ -1593,8 +1591,6 @@ fn nested_bot_row(
         opaque_over(t.selected, t.sheet)
     } else if is_joined {
         t.rail
-    } else if selected {
-        blend_over(t.selected, t.sheet)
     } else {
         t.sheet
     };

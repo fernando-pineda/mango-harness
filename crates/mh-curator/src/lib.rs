@@ -2199,6 +2199,8 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "tito".into(),
                 color: "#f2a18f".into(),
+
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -2210,6 +2212,9 @@ mod tests {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(mh_protocol::agents::BotConfig {
                 self_learning: true,
                 ..mh_protocol::agents::BotConfig::default()
@@ -2298,6 +2303,8 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -2309,6 +2316,9 @@ mod tests {
             messages,
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(mh_protocol::agents::BotConfig {
                 role: "Growth analyst".into(),
                 self_learning: true,
@@ -2326,6 +2336,8 @@ mod tests {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+
+            agent_completion: None,
         }
     }
 

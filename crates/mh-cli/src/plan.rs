@@ -1441,7 +1441,7 @@ fn bot_plan(
         BotVerb::Learning { bot, state: raw } => {
             let found = find_bot_cli(state, &bot)?;
             let cfg = found.bot.as_ref();
-            let Some(raw) = raw else {
+            let Some(_raw) = raw else {
                 let global_on = state.settings.chief.self_learning.enabled;
                 let provider = &state.settings.chief.self_learning.provider;
                 let model = &state.settings.chief.self_learning.model;
@@ -1451,7 +1451,7 @@ fn bot_plan(
                 let mems = cfg.map_or(0, |c| c.memories.len());
                 let wiki = cfg.map_or(0, |c| c.wiki.len());
                 return Ok(Plan::Print(format!(
-                    "{}: learning={global_on}, active_reviews={active}, provider={provider}, model={model}, memories={mems}, wiki={wiki}",
+                    "{}: learning={global_on} (global), active_reviews={active}, provider={provider}, model={model}, memories={mems}, wiki={wiki}",
                     found.name
                 )));
             };
@@ -8064,6 +8064,8 @@ mod tests {
             avatar: mh_protocol::agents::AgentAvatar {
                 shape: "milo".into(),
                 color: "mint".into(),
+
+                expression: None,
             },
             inspector: None,
             profile_id: None,

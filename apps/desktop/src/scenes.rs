@@ -180,6 +180,8 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             });
         }
         if let Some(vera) = state.agents.agents.iter_mut().find(|a| a.id == "bot-vera") {
@@ -196,6 +198,8 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             });
         }
         if let Some(mateo) = state.agents.agents.iter_mut().find(|a| a.id == "bot-mateo") {
@@ -212,6 +216,8 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             });
         }
     });

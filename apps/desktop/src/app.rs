@@ -428,7 +428,7 @@ fn needs_workspace_live_animation(s: &AppState) -> bool {
 }
 
 fn needs_live_animation(s: &AppState) -> bool {
-    settings::chief::is_avatar_creator_visible(s) || needs_workspace_live_animation(s)
+    settings::avatar_creator::is_avatar_creator_visible(s) || needs_workspace_live_animation(s)
 }
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
@@ -1033,15 +1033,18 @@ mod tests {
         assert!(!needs_live_animation(&rt.state));
         assert!(!shell::working::has_visible_working_agent(&rt.state));
         let workspace_clock = rt.state.avatar_live.clock();
-        let creator_clock = settings::chief::creator_live_clock(&rt.state);
-        let orbit_deg = settings::chief::creator_orbit_deg(&rt.state);
+        let creator_clock = settings::avatar_creator::creator_live_clock(&rt.state);
+        let orbit_deg = settings::avatar_creator::creator_orbit_deg(&rt.state);
         rt.frame(1.0);
         assert_eq!(rt.state.avatar_live.clock(), workspace_clock);
         assert_eq!(
-            settings::chief::creator_live_clock(&rt.state),
+            settings::avatar_creator::creator_live_clock(&rt.state),
             creator_clock
         );
-        assert_eq!(settings::chief::creator_orbit_deg(&rt.state), orbit_deg);
+        assert_eq!(
+            settings::avatar_creator::creator_orbit_deg(&rt.state),
+            orbit_deg
+        );
     }
 
     #[test]
@@ -1094,6 +1097,8 @@ mod tests {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "star".into(),
                     color: "#b494f0".into(),
+
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,
@@ -1106,6 +1111,10 @@ mod tests {
                 total_messages: 0,
                 has_more_messages: false,
                 bot: None,
+
+                activity_rev: 0,
+                thinking_count: 0,
+                tool_count: 0,
             });
         });
         assert!(shell::working::has_visible_working_agent(&rt.state));
@@ -1150,12 +1159,12 @@ mod tests {
         );
         assert!(needs_live_animation(&rt.state));
 
-        let clock0 = settings::chief::creator_live_clock(&rt.state);
-        let orbit0 = settings::chief::creator_orbit_deg(&rt.state);
+        let clock0 = settings::avatar_creator::creator_live_clock(&rt.state);
+        let orbit0 = settings::avatar_creator::creator_orbit_deg(&rt.state);
         rt.frame(0.05);
         rt.frame(0.05);
-        let clock1 = settings::chief::creator_live_clock(&rt.state);
-        let orbit1 = settings::chief::creator_orbit_deg(&rt.state);
+        let clock1 = settings::avatar_creator::creator_live_clock(&rt.state);
+        let orbit1 = settings::avatar_creator::creator_orbit_deg(&rt.state);
         assert!(clock1 > clock0, "Identity modal avatar preview must tick");
         assert!(
             orbit1 > orbit0,
@@ -1163,15 +1172,15 @@ mod tests {
         );
 
         // Hovering pauses orbit rotation, but the center avatar preview keeps animating.
-        settings::chief::set_creator_orbit_hovered(&mut rt.state, true);
+        settings::avatar_creator::set_creator_orbit_hovered(&mut rt.state, true);
         rt.frame(0.1);
         assert_eq!(
-            settings::chief::creator_orbit_deg(&rt.state),
+            settings::avatar_creator::creator_orbit_deg(&rt.state),
             orbit1,
             "hovered orbit must stay stationary for easy selection"
         );
         assert!(
-            settings::chief::creator_live_clock(&rt.state) > clock1,
+            settings::avatar_creator::creator_live_clock(&rt.state) > clock1,
             "hovered center avatar preview must stay alive"
         );
 
@@ -1182,9 +1191,12 @@ mod tests {
             panel::bots::BotModalSection::Tasks,
         );
         assert!(!needs_live_animation(&rt.state));
-        let clock_tasks = settings::chief::creator_live_clock(&rt.state);
+        let clock_tasks = settings::avatar_creator::creator_live_clock(&rt.state);
         rt.frame(0.2);
-        assert_eq!(settings::chief::creator_live_clock(&rt.state), clock_tasks);
+        assert_eq!(
+            settings::avatar_creator::creator_live_clock(&rt.state),
+            clock_tasks
+        );
 
         panel::bots::workspace::close_bot_modal(&mut rt.state);
         assert!(!needs_live_animation(&rt.state));
@@ -1193,23 +1205,7 @@ mod tests {
     #[test]
     fn settings_animates_only_on_avatar_picker_pages() {
         let mut rt = idle_bots_v2_runtime();
-
-        // Settings > Chief opens the avatar creator and ticks its preview.
-        settings::open(&mut rt.state, SettingsSection::Chief);
-        assert!(needs_live_animation(&rt.state));
         let ws_before = rt.state.avatar_live.clock();
-        let creator_before = settings::chief::creator_live_clock(&rt.state);
-        rt.frame(0.05);
-        rt.frame(0.05);
-        assert!(settings::chief::creator_live_clock(&rt.state) > creator_before);
-        assert_eq!(
-            rt.state.avatar_live.clock(),
-            ws_before,
-            "covered workspace avatars should not tick while Settings is open"
-        );
-
-        // Non-avatar Settings pages stop all animation ticks, even if a bot is working
-        // or the Identity modal was open underneath.
         let bot_id = rt
             .state
             .client
@@ -1232,10 +1228,10 @@ mod tests {
         });
         settings::open(&mut rt.state, SettingsSection::General);
         assert!(!needs_live_animation(&rt.state));
-        let creator_general = settings::chief::creator_live_clock(&rt.state);
+        let creator_general = settings::avatar_creator::creator_live_clock(&rt.state);
         rt.frame(0.2);
         assert_eq!(
-            settings::chief::creator_live_clock(&rt.state),
+            settings::avatar_creator::creator_live_clock(&rt.state),
             creator_general
         );
         assert_eq!(rt.state.avatar_live.clock(), ws_before);
@@ -1262,15 +1258,6 @@ mod tests {
         assert!(needs_live_animation(&rt.state));
         rt.state.panel.bots.bot_editor.close();
         assert!(!needs_live_animation(&rt.state));
-
-        // Settings > Agents animates only while the agent editor avatar picker is open.
-        settings::open(&mut rt.state, SettingsSection::Agents);
-        assert!(!needs_live_animation(&rt.state));
-        settings::open_add_agent(&mut rt.state);
-        assert!(needs_live_animation(&rt.state));
-        let creator_agent = settings::chief::creator_live_clock(&rt.state);
-        rt.frame(0.05);
-        assert!(settings::chief::creator_live_clock(&rt.state) > creator_agent);
     }
 
     #[test]

@@ -219,7 +219,7 @@ pub(crate) fn agent_completion_notice_pill(
     if show_folder {
         inner = inner.child(separator(t, 11.0, 0.7)).child(
             text(format!("#{}", notice.folder.trim()))
-                .font(mono(11.0, 400.0, 15.0, -0.02))
+                .font(sans(11.0, 400.0, 15.0, 0.0))
                 .color(t.text_2)
                 .max_w(folder_max_w)
                 .truncate()
@@ -239,7 +239,7 @@ pub(crate) fn agent_completion_notice_pill(
     if let Some(pr) = notice.pr_number {
         inner = inner.child(separator(t, 11.0, 0.7)).child(
             text(texts::pr_tag(pr))
-                .font(mono(11.0, 500.0, 15.0, -0.02))
+                .font(sans(11.0, 500.0, 15.0, 0.0))
                 .color(t.text)
                 .a11y_hidden(),
         );
@@ -247,7 +247,7 @@ pub(crate) fn agent_completion_notice_pill(
     if let Some(ms) = notice.duration_ms {
         inner = inner.child(separator(t, 11.0, 0.7)).child(
             text(texts::duration_short(ms))
-                .font(mono(11.0, 400.0, 15.0, -0.02))
+                .font(sans(11.0, 400.0, 15.0, 0.0))
                 .color(t.text_2)
                 .a11y_hidden(),
         );

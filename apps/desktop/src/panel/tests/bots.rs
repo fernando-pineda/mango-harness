@@ -648,6 +648,8 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
                 avatar: mh_protocol::agents::AgentAvatar {
                     shape: "duna".into(),
                     color: "#7dd3fc".into(),
+
+                    expression: None,
                 },
                 inspector: None,
                 profile_id: None,
@@ -663,6 +665,10 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
                 total_messages: 0,
                 has_more_messages: false,
                 bot: None,
+
+                activity_rev: 0,
+                thinking_count: 0,
+                tool_count: 0,
             });
         });
     });
@@ -1302,6 +1308,8 @@ fn bot_chat_renders_inline_video_player_and_handles_playback_controls_and_errors
                 }],
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             });
         });
         s.panel.bots.tab = PanelTab::Bots;

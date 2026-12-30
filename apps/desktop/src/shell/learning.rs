@@ -367,7 +367,7 @@ fn bot_memory_item(t: &Tokens, bot: &Agent, mem: &BotMemory, now: UnixMs) -> El 
     } else if mem.source == MemorySource::Bot {
         bot.name.as_str()
     } else {
-        texts::CMD_YOU.get(t.lang)
+        crate::panel::texts::YOU.get(t.lang)
     };
     let kind = match mem.category {
         Category::Lesson => t.amber,
