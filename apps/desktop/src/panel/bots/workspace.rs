@@ -2045,15 +2045,15 @@ fn main_pane(
         ),
         ActiveTarget::Group(group) => (
             minimal_group_header(s, t, group, now),
-            el().w_full().grow(1.0).min_h(0.0).items_center().child(
-                col().w_full().max_w(CHAT_MAX_W).h_full().min_h(0.0).child(
+            col().w_full().grow(1.0).min_h(0.0).items_center().child(
+                col().w_full().max_w(CHAT_MAX_W).grow(1.0).min_h(0.0).child(
                     group_chat::embedded_chat(
                         s,
                         t,
                         group,
                         now,
                         content_w,
-                        GroupChatOptions::bot_group(),
+                        GroupChatOptions::bot_group_v2(),
                     ),
                 ),
             ),
