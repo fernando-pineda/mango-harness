@@ -982,15 +982,16 @@ fn bot_plan(
                                         .collect();
                                     format!("  [working: {}]", who.join(", "))
                                 };
+                                let members = state.agents.ordered_group_member_bots(group);
                                 lines.push(format!(
                                     "group:{}  {}{}  ({} bots){}",
                                     group.id,
                                     group.name,
                                     pin_tag,
-                                    state.agents.group_member_bots(group).len(),
+                                    members.len(),
                                     work_tag
                                 ));
-                                for bot in state.agents.group_member_bots(group) {
+                                for bot in members {
                                     lines.push(format_bot_line(bot, "  "));
                                 }
                             }

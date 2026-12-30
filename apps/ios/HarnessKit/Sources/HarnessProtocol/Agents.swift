@@ -728,6 +728,22 @@ public enum Agents {
         @Default public var messages: [GroupMessage]
         @Default public var totalMessages: Int
         @Default public var hasMoreMessages: Bool
+
+        public var ownActivityAt: Int {
+            var msgMax = 0
+            for msg in messages where msg.at > msgMax {
+                msgMax = msg.at
+            }
+            if msgMax > 0 {
+                return msgMax
+            }
+            return max(updatedAt, createdAt, 0)
+        }
+
+        public var lastActivityAt: Int? {
+            let ts = ownActivityAt
+            return ts > 0 ? ts : nil
+        }
     }
 
     public enum PlanStepStatus: String, Model, DefaultValue {
@@ -785,6 +801,22 @@ public enum Agents {
         public var isBotPaused: Bool { bot?.paused ?? false }
         public var isBotPinned: Bool { bot?.pinned ?? false }
 
+        public var ownActivityAt: Int {
+            var maxTs = max(startedAt, 0)
+            if let fin = finishedAt, fin > maxTs {
+                maxTs = fin
+            }
+            for msg in messages where msg.at > maxTs {
+                maxTs = msg.at
+            }
+            return maxTs
+        }
+
+        public var lastActivityAt: Int? {
+            let ts = ownActivityAt
+            return ts > 0 ? ts : nil
+        }
+
         public var botAvatar: Settings.Avatar {
             let expr = bot?.expression.isEmpty == false ? (bot?.expression ?? "neutral") : "neutral"
             let shape = avatar.shape.isEmpty ? "flower" : avatar.shape
@@ -808,6 +840,15 @@ public enum Agents {
             let isWorking = status == .planning || status == .running
             return hasReview || !isWorking && parent == nil
         }
+    }
+
+    public struct BotSidebarOrder: Sendable, Equatable {
+        public let pinnedBotIds: [String]
+        public let pinnedItems: [BotListItem]
+        public let unpinnedItems: [BotListItem]
+        public let groupMemberIds: [String: [String]]
+        public let botActivityById: [String: Int]
+        public let groupActivityById: [String: Int]
     }
 
     public enum BotListItem: Model, Hashable {
@@ -918,23 +959,253 @@ public enum Agents {
             return chiefs + others
         }
 
+        private func descendantActivityMap() -> [String: Int] {
+            var parentById: [String: String?] = Dictionary(minimumCapacity: agents.count)
+            var maxTs: [String: Int] = Dictionary(minimumCapacity: agents.count)
+            for agent in agents {
+                parentById[agent.id] = agent.parent
+                let own = agent.ownActivityAt
+                if own > (maxTs[agent.id] ?? 0) {
+                    maxTs[agent.id] = own
+                }
+            }
+            let maxDepth = agents.count
+            for agent in agents {
+                let ts = agent.ownActivityAt
+                guard ts > 0 else { continue }
+                var cur = agent.parent
+                var step = 0
+                while let parentId = cur, step < maxDepth {
+                    if ts > (maxTs[parentId] ?? 0) {
+                        maxTs[parentId] = ts
+                    }
+                    cur = parentById[parentId] ?? nil
+                    step += 1
+                }
+            }
+            return maxTs
+        }
+
+        private func groupActivityAt(_ group: Group, activityMap: [String: Int]) -> Int {
+            var maxTs = group.ownActivityAt
+            for member in groupMemberBots(group) {
+                let ts = activityMap[member.id] ?? member.ownActivityAt
+                if ts > maxTs {
+                    maxTs = ts
+                }
+            }
+            return maxTs
+        }
+
+        public func botActivityAt(_ bot: Agent) -> Int {
+            let activityMap = descendantActivityMap()
+            return activityMap[bot.id] ?? bot.ownActivityAt
+        }
+
+        public func groupActivityAt(_ group: Group) -> Int {
+            let activityMap = descendantActivityMap()
+            return groupActivityAt(group, activityMap: activityMap)
+        }
+
+        public func botItemActivityAt(_ item: BotListItem) -> Int {
+            switch item {
+            case .bot(let id):
+                guard let bot = bots.first(where: { $0.id == id }) else { return 0 }
+                return botActivityAt(bot)
+            case .group(let id):
+                guard let group = botGroups.first(where: { $0.id == id }) else { return 0 }
+                return groupActivityAt(group)
+            }
+        }
+
+        private static func asciiLower(_ s: String) -> String {
+            var scalars = String.UnicodeScalarView()
+            scalars.reserveCapacity(s.unicodeScalars.count)
+            for scalar in s.unicodeScalars {
+                let v = scalar.value
+                if v >= 65 && v <= 90, let lower = UnicodeScalar(v + 32) {
+                    scalars.append(lower)
+                } else {
+                    scalars.append(scalar)
+                }
+            }
+            return String(scalars)
+        }
+
+        private static func scalarEqual(_ a: String, _ b: String) -> Bool {
+            a.unicodeScalars.elementsEqual(b.unicodeScalars)
+        }
+
+        private static func scalarLess(_ a: String, _ b: String) -> Bool {
+            a.unicodeScalars.lexicographicallyPrecedes(b.unicodeScalars)
+        }
+
+        public func orderedPinnedBots() -> [Agent] {
+            let activityMap = descendantActivityMap()
+            return orderedPinnedBots(activityMap: activityMap)
+        }
+
+        private func orderedPinnedBots(activityMap: [String: Int]) -> [Agent] {
+            var savedIdx: [String: Int] = Dictionary(minimumCapacity: pinnedBotsOrder.count)
+            for (idx, item) in pinnedBotsOrder.enumerated() {
+                if case .bot(let id) = item, savedIdx[id] == nil {
+                    savedIdx[id] = idx
+                }
+            }
+            struct Entry {
+                let ts: Int
+                let orderIdx: Int
+                let nameLower: String
+                let id: String
+                let bot: Agent
+            }
+            var entries: [Entry] = bots.filter(\.isBotPinned).map { bot in
+                Entry(
+                    ts: activityMap[bot.id] ?? bot.ownActivityAt,
+                    orderIdx: savedIdx[bot.id] ?? Int.max,
+                    nameLower: Self.asciiLower(bot.name),
+                    id: bot.id,
+                    bot: bot
+                )
+            }
+            entries.sort { a, b in
+                if a.ts != b.ts { return a.ts > b.ts }
+                if a.orderIdx != b.orderIdx { return a.orderIdx < b.orderIdx }
+                if !Self.scalarEqual(a.nameLower, b.nameLower) {
+                    return Self.scalarLess(a.nameLower, b.nameLower)
+                }
+                return Self.scalarLess(a.id, b.id)
+            }
+            return entries.map(\.bot)
+        }
+
+        public func orderedGroupMemberBots(_ group: Group) -> [Agent] {
+            let activityMap = descendantActivityMap()
+            return orderedGroupMemberBots(group, activityMap: activityMap)
+        }
+
+        private func orderedGroupMemberBots(_ group: Group, activityMap: [String: Int]) -> [Agent] {
+            struct Entry {
+                let notChief: Bool
+                let ts: Int
+                let memberIdx: Int
+                let nameLower: String
+                let id: String
+                let bot: Agent
+            }
+            var entries: [Entry] = groupMemberBots(group).enumerated().map { memberIdx, bot in
+                Entry(
+                    notChief: !group.matchesChief(bot),
+                    ts: activityMap[bot.id] ?? bot.ownActivityAt,
+                    memberIdx: memberIdx,
+                    nameLower: Self.asciiLower(bot.name),
+                    id: bot.id,
+                    bot: bot
+                )
+            }
+            entries.sort { a, b in
+                if a.notChief != b.notChief { return !a.notChief }
+                if a.ts != b.ts { return a.ts > b.ts }
+                if a.memberIdx != b.memberIdx { return a.memberIdx < b.memberIdx }
+                if !Self.scalarEqual(a.nameLower, b.nameLower) {
+                    return Self.scalarLess(a.nameLower, b.nameLower)
+                }
+                return Self.scalarLess(a.id, b.id)
+            }
+            return entries.map(\.bot)
+        }
+
         public func orderedBotItems(pinned: Bool) -> [BotListItem] {
-            var available: [BotListItem] = []
-            for group in botGroups where group.pinned == pinned {
-                available.append(.group(id: group.id))
-            }
-            for bot in looseBots where bot.isBotPinned == pinned {
-                available.append(.bot(id: bot.id))
-            }
+            let activityMap = descendantActivityMap()
+            return orderedBotItems(pinned: pinned, activityMap: activityMap)
+        }
+
+        private func orderedBotItems(pinned: Bool, activityMap: [String: Int]) -> [BotListItem] {
             let saved = pinned ? pinnedBotsOrder : unpinnedBotsOrder
-            var ordered: [BotListItem] = []
-            for item in saved where available.contains(item) && !ordered.contains(item) {
-                ordered.append(item)
+            var savedIdx: [BotListItem: Int] = Dictionary(minimumCapacity: saved.count)
+            for (idx, item) in saved.enumerated() where savedIdx[item] == nil {
+                savedIdx[item] = idx
             }
-            for item in available where !ordered.contains(item) {
-                ordered.append(item)
+
+            let allBotGroups = botGroups
+            struct Entry {
+                let ts: Int
+                let orderIdx: Int
+                let kindRank: UInt8
+                let nameLower: String
+                let id: String
+                let item: BotListItem
             }
-            return ordered
+            var entries: [Entry] = []
+            entries.reserveCapacity(allBotGroups.count + agents.count)
+
+            for group in allBotGroups where group.pinned == pinned {
+                let item = BotListItem.group(id: group.id)
+                entries.append(
+                    Entry(
+                        ts: groupActivityAt(group, activityMap: activityMap),
+                        orderIdx: savedIdx[item] ?? Int.max,
+                        kindRank: 0,
+                        nameLower: Self.asciiLower(group.name),
+                        id: group.id,
+                        item: item
+                    )
+                )
+            }
+
+            for bot in bots where bot.isBotPinned == pinned
+                && !allBotGroups.contains(where: { $0.matchesMember(bot) })
+            {
+                let item = BotListItem.bot(id: bot.id)
+                entries.append(
+                    Entry(
+                        ts: activityMap[bot.id] ?? bot.ownActivityAt,
+                        orderIdx: savedIdx[item] ?? Int.max,
+                        kindRank: 1,
+                        nameLower: Self.asciiLower(bot.name),
+                        id: bot.id,
+                        item: item
+                    )
+                )
+            }
+
+            entries.sort { a, b in
+                if a.ts != b.ts { return a.ts > b.ts }
+                if a.orderIdx != b.orderIdx { return a.orderIdx < b.orderIdx }
+                if a.kindRank != b.kindRank { return a.kindRank < b.kindRank }
+                if !Self.scalarEqual(a.nameLower, b.nameLower) {
+                    return Self.scalarLess(a.nameLower, b.nameLower)
+                }
+                return Self.scalarLess(a.id, b.id)
+            }
+            return entries.map(\.item)
+        }
+
+        public func botSidebarOrder() -> BotSidebarOrder {
+            let activityMap = descendantActivityMap()
+            let pinnedBotIds = orderedPinnedBots(activityMap: activityMap).map(\.id)
+            let pinnedItems = orderedBotItems(pinned: true, activityMap: activityMap)
+            let unpinnedItems = orderedBotItems(pinned: false, activityMap: activityMap)
+            var groupMemberIds: [String: [String]] = Dictionary(minimumCapacity: botGroups.count)
+            var groupActivityById: [String: Int] = Dictionary(minimumCapacity: botGroups.count)
+            for group in botGroups {
+                groupMemberIds[group.id] = orderedGroupMemberBots(
+                    group, activityMap: activityMap
+                ).map(\.id)
+                groupActivityById[group.id] = groupActivityAt(group, activityMap: activityMap)
+            }
+            var botActivityById: [String: Int] = Dictionary(minimumCapacity: bots.count)
+            for bot in bots {
+                botActivityById[bot.id] = activityMap[bot.id] ?? bot.ownActivityAt
+            }
+            return BotSidebarOrder(
+                pinnedBotIds: pinnedBotIds,
+                pinnedItems: pinnedItems,
+                unpinnedItems: unpinnedItems,
+                groupMemberIds: groupMemberIds,
+                botActivityById: botActivityById,
+                groupActivityById: groupActivityById
+            )
         }
 
         public func taskAppliesToBot(_ task: ScheduledTask, _ bot: Agent) -> Bool {

@@ -812,6 +812,20 @@ pub struct Group {
 }
 
 impl Group {
+    pub fn own_activity_at(&self) -> UnixMs {
+        let mut msg_max = 0;
+        for msg in &self.messages {
+            if msg.at > msg_max {
+                msg_max = msg.at;
+            }
+        }
+        if msg_max > 0 {
+            msg_max
+        } else {
+            self.updated_at.max(self.created_at).max(0)
+        }
+    }
+
     pub fn effective_total_messages(&self) -> usize {
         (self.total_messages as usize).max(self.messages.len())
     }
@@ -993,6 +1007,19 @@ fn default_true() -> bool {
 }
 
 impl Agent {
+    pub fn own_activity_at(&self) -> UnixMs {
+        let mut max_ts = self.started_at.max(0);
+        if let Some(fin) = self.finished_at {
+            max_ts = max_ts.max(fin);
+        }
+        for msg in &self.messages {
+            if msg.at > max_ts {
+                max_ts = msg.at;
+            }
+        }
+        max_ts
+    }
+
     pub fn effective_total_messages(&self) -> usize {
         (self.total_messages as usize).max(self.messages.len())
     }
@@ -1070,6 +1097,14 @@ impl Agent {
 pub enum BotListItem {
     Bot { id: AgentId },
     Group { id: GroupId },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BotSidebarOrder {
+    pub pinned_bots: Vec<AgentId>,
+    pub pinned_items: Vec<BotListItem>,
+    pub unpinned_items: Vec<BotListItem>,
+    pub group_members: std::collections::HashMap<GroupId, Vec<AgentId>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1162,33 +1197,256 @@ impl State {
         out
     }
 
+    fn descendant_activity_map(&self) -> std::collections::HashMap<&str, UnixMs> {
+        let mut parent_by_id: std::collections::HashMap<&str, Option<&str>> =
+            std::collections::HashMap::with_capacity(self.agents.len());
+        let mut max_ts: std::collections::HashMap<&str, UnixMs> =
+            std::collections::HashMap::with_capacity(self.agents.len());
+        for agent in &self.agents {
+            let id = agent.id.as_str();
+            parent_by_id.insert(id, agent.parent.as_deref());
+            let own = agent.own_activity_at();
+            let entry = max_ts.entry(id).or_insert(0);
+            if own > *entry {
+                *entry = own;
+            }
+        }
+        let max_depth = self.agents.len();
+        for agent in &self.agents {
+            let ts = agent.own_activity_at();
+            if ts <= 0 {
+                continue;
+            }
+            let mut cur = agent.parent.as_deref();
+            for _ in 0..max_depth {
+                let Some(parent_id) = cur else {
+                    break;
+                };
+                let entry = max_ts.entry(parent_id).or_insert(0);
+                if ts > *entry {
+                    *entry = ts;
+                }
+                cur = parent_by_id.get(parent_id).copied().flatten();
+            }
+        }
+        max_ts
+    }
+
+    fn group_activity_at_with_map(
+        &self,
+        group: &Group,
+        activity_map: &std::collections::HashMap<&str, UnixMs>,
+    ) -> UnixMs {
+        let mut max_ts = group.own_activity_at();
+        for member in self.group_member_bots(group) {
+            let ts = activity_map
+                .get(member.id.as_str())
+                .copied()
+                .unwrap_or_else(|| member.own_activity_at());
+            if ts > max_ts {
+                max_ts = ts;
+            }
+        }
+        max_ts
+    }
+
+    pub fn bot_activity_at(&self, bot: &Agent) -> UnixMs {
+        let activity_map = self.descendant_activity_map();
+        activity_map
+            .get(bot.id.as_str())
+            .copied()
+            .unwrap_or_else(|| bot.own_activity_at())
+    }
+
+    pub fn group_activity_at(&self, group: &Group) -> UnixMs {
+        let activity_map = self.descendant_activity_map();
+        self.group_activity_at_with_map(group, &activity_map)
+    }
+
+    pub fn bot_item_activity_at(&self, item: &BotListItem) -> UnixMs {
+        match item {
+            BotListItem::Bot { id } => self
+                .bots()
+                .find(|b| b.id == *id)
+                .map(|b| self.bot_activity_at(b))
+                .unwrap_or(0),
+            BotListItem::Group { id } => self
+                .bot_groups()
+                .find(|g| g.id == *id)
+                .map(|g| self.group_activity_at(g))
+                .unwrap_or(0),
+        }
+    }
+
+    pub fn ordered_pinned_bots(&self) -> Vec<&Agent> {
+        let activity_map = self.descendant_activity_map();
+        self.ordered_pinned_bots_with_map(&activity_map)
+    }
+
+    fn ordered_pinned_bots_with_map(
+        &self,
+        activity_map: &std::collections::HashMap<&str, UnixMs>,
+    ) -> Vec<&Agent> {
+        let mut saved_idx: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(self.pinned_bots_order.len());
+        for (idx, item) in self.pinned_bots_order.iter().enumerate() {
+            if let BotListItem::Bot { id } = item {
+                saved_idx.entry(id.as_str()).or_insert(idx);
+            }
+        }
+        let mut entries: Vec<_> = self
+            .bots()
+            .filter(|b| b.is_bot_pinned())
+            .map(|bot| {
+                let ts = activity_map
+                    .get(bot.id.as_str())
+                    .copied()
+                    .unwrap_or_else(|| bot.own_activity_at());
+                let order_idx = saved_idx
+                    .get(bot.id.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                (
+                    (
+                        std::cmp::Reverse(ts),
+                        order_idx,
+                        bot.name.to_ascii_lowercase(),
+                        bot.id.as_str(),
+                    ),
+                    bot,
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.into_iter().map(|(_, bot)| bot).collect()
+    }
+
+    pub fn ordered_group_member_bots<'a>(&'a self, group: &'a Group) -> Vec<&'a Agent> {
+        let activity_map = self.descendant_activity_map();
+        self.ordered_group_member_bots_with_map(group, &activity_map)
+    }
+
+    fn ordered_group_member_bots_with_map<'a>(
+        &'a self,
+        group: &'a Group,
+        activity_map: &std::collections::HashMap<&str, UnixMs>,
+    ) -> Vec<&'a Agent> {
+        let mut entries: Vec<_> = self
+            .group_member_bots(group)
+            .into_iter()
+            .enumerate()
+            .map(|(member_idx, bot)| {
+                let ts = activity_map
+                    .get(bot.id.as_str())
+                    .copied()
+                    .unwrap_or_else(|| bot.own_activity_at());
+                (
+                    (
+                        !group.matches_chief(bot),
+                        std::cmp::Reverse(ts),
+                        member_idx,
+                        bot.name.to_ascii_lowercase(),
+                        bot.id.as_str(),
+                    ),
+                    bot,
+                )
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.into_iter().map(|(_, bot)| bot).collect()
+    }
+
     pub fn ordered_bot_items(&self, pinned: bool) -> Vec<BotListItem> {
-        let mut available: Vec<BotListItem> = Vec::new();
-        for group in self.bot_groups().filter(|g| g.pinned == pinned) {
-            available.push(BotListItem::Group {
-                id: group.id.clone(),
-            });
-        }
-        for bot in self.loose_bots().filter(|b| b.is_bot_pinned() == pinned) {
-            available.push(BotListItem::Bot { id: bot.id.clone() });
-        }
+        let activity_map = self.descendant_activity_map();
+        self.ordered_bot_items_with_map(pinned, &activity_map)
+    }
+
+    fn ordered_bot_items_with_map(
+        &self,
+        pinned: bool,
+        activity_map: &std::collections::HashMap<&str, UnixMs>,
+    ) -> Vec<BotListItem> {
         let saved = if pinned {
             &self.pinned_bots_order
         } else {
             &self.unpinned_bots_order
         };
-        let mut ordered: Vec<BotListItem> = Vec::with_capacity(available.len());
-        for item in saved {
-            if available.contains(item) && !ordered.contains(item) {
-                ordered.push(item.clone());
-            }
+        let mut saved_idx: std::collections::HashMap<&BotListItem, usize> =
+            std::collections::HashMap::with_capacity(saved.len());
+        for (idx, item) in saved.iter().enumerate() {
+            saved_idx.entry(item).or_insert(idx);
         }
-        for item in available {
-            if !ordered.contains(&item) {
-                ordered.push(item);
-            }
+
+        let bot_groups: Vec<&Group> = self.bot_groups().collect();
+        let mut entries = Vec::new();
+
+        for group in bot_groups.iter().copied().filter(|g| g.pinned == pinned) {
+            let item = BotListItem::Group {
+                id: group.id.clone(),
+            };
+            let ts = self.group_activity_at_with_map(group, activity_map);
+            let order_idx = saved_idx.get(&item).copied().unwrap_or(usize::MAX);
+            entries.push((
+                (
+                    std::cmp::Reverse(ts),
+                    order_idx,
+                    0,
+                    group.name.to_ascii_lowercase(),
+                    group.id.clone(),
+                ),
+                item,
+            ));
         }
-        ordered
+
+        for bot in self.bots().filter(|b| {
+            b.is_bot_pinned() == pinned && !bot_groups.iter().any(|g| g.matches_member(b))
+        }) {
+            let item = BotListItem::Bot { id: bot.id.clone() };
+            let ts = activity_map
+                .get(bot.id.as_str())
+                .copied()
+                .unwrap_or_else(|| bot.own_activity_at());
+            let order_idx = saved_idx.get(&item).copied().unwrap_or(usize::MAX);
+            entries.push((
+                (
+                    std::cmp::Reverse(ts),
+                    order_idx,
+                    1,
+                    bot.name.to_ascii_lowercase(),
+                    bot.id.clone(),
+                ),
+                item,
+            ));
+        }
+
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.into_iter().map(|(_, item)| item).collect()
+    }
+
+    pub fn bot_sidebar_order(&self) -> BotSidebarOrder {
+        let activity_map = self.descendant_activity_map();
+        let pinned_bots = self
+            .ordered_pinned_bots_with_map(&activity_map)
+            .into_iter()
+            .map(|b| b.id.clone())
+            .collect();
+        let pinned_items = self.ordered_bot_items_with_map(true, &activity_map);
+        let unpinned_items = self.ordered_bot_items_with_map(false, &activity_map);
+        let mut group_members = std::collections::HashMap::new();
+        for group in self.bot_groups() {
+            let members = self
+                .ordered_group_member_bots_with_map(group, &activity_map)
+                .into_iter()
+                .map(|b| b.id.clone())
+                .collect();
+            group_members.insert(group.id.clone(), members);
+        }
+        BotSidebarOrder {
+            pinned_bots,
+            pinned_items,
+            unpinned_items,
+            group_members,
+        }
     }
 
     pub fn task_applies_to_bot(&self, task: &ScheduledTask, bot: &Agent) -> bool {
@@ -2358,7 +2616,9 @@ mod tests {
             ]
         );
 
-        // Reordering unpinned does NOT change pinned order
+        // Reordering unpinned persists unpinned_bots_order without touching pinned.
+        // Activity recency takes precedence (grp-product at t=2 > bot-kira at t=1),
+        // while saved order acts as the deterministic tie-breaker when timestamps match.
         state.apply(&Event::BotsOrderUpdated {
             pinned: false,
             items: vec![
@@ -2369,6 +2629,43 @@ mod tests {
                     id: "grp-product".into(),
                 },
             ],
+        });
+        assert_eq!(
+            state.unpinned_bots_order,
+            vec![
+                BotListItem::Bot {
+                    id: "bot-kira".into()
+                },
+                BotListItem::Group {
+                    id: "grp-product".into()
+                },
+            ]
+        );
+        assert_eq!(
+            state.ordered_bot_items(false),
+            vec![
+                BotListItem::Group {
+                    id: "grp-product".into()
+                },
+                BotListItem::Bot {
+                    id: "bot-kira".into()
+                },
+            ]
+        );
+        // Once bot-kira matches grp-product's activity timestamp (t=2), saved order breaks the tie.
+        state.apply(&Event::AgentMessageUpserted {
+            agent: "bot-kira".into(),
+            message: Box::new(AgentMessage {
+                id: "m-kira-tie".into(),
+                sender: AgentMessageSender::Owner,
+                text: "hi".into(),
+                at: 2,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+                agent_completion: None,
+                reply_to: None,
+            }),
         });
         assert_eq!(
             state.ordered_bot_items(false),
@@ -3026,6 +3323,309 @@ mod tests {
         assert_eq!(
             state.groups[0].messages[0].reply_to.as_deref(),
             Some("gm-0")
+        );
+    }
+
+    #[test]
+    fn auto_sort_bots_and_groups_by_activity_parity_vectors() {
+        let mk_bot = |id: &str, name: &str, pinned: bool, started: i64, finished: Option<i64>| {
+            let Event::AgentUpserted(mut a) = agent(id, None) else {
+                unreachable!()
+            };
+            a.name = name.into();
+            a.status = Status::Done;
+            a.started_at = started;
+            a.finished_at = finished;
+            a.bot = Some(BotConfig {
+                pinned,
+                ..BotConfig::default()
+            });
+            *a
+        };
+        let mk_msg = |id: &str, at: i64, text: &str| AgentMessage {
+            id: id.into(),
+            sender: AgentMessageSender::Agent,
+            text: text.into(),
+            at,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: None,
+            reply_to: None,
+        };
+        let mk_gmsg = |id: &str, at: i64, text: &str| GroupMessage {
+            id: id.into(),
+            sender: GroupSender::Owner,
+            text: text.into(),
+            at,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            reply_to: None,
+        };
+        let mk_group = |id: &str,
+                        name: &str,
+                        pinned: bool,
+                        members: &[&str],
+                        chief: Option<&str>,
+                        created_at: i64,
+                        updated_at: i64| Group {
+            id: id.into(),
+            name: name.into(),
+            members: members.iter().map(|s| (*s).into()).collect(),
+            chief: chief.map(str::to_owned),
+            rules: String::new(),
+            project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned,
+            created_at,
+            updated_at,
+            messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
+        };
+
+        // 1. Pinned vs unpinned isolation + recency descending + member/chief/child bubbling
+        let mut state = State::default();
+        let mut pin_old = mk_bot("pin-old", "Alpha", true, 100, None);
+        pin_old.messages.push(mk_msg("m1", 100, "old"));
+        let mut pin_new = mk_bot("pin-new", "Beta", true, 50, Some(300));
+        pin_new.messages.push(mk_msg("m2", 250, "mid"));
+        let mut loose_mid = mk_bot("loose-mid", "Mid", false, 500, None);
+        loose_mid.messages.push(mk_msg("m3", 500, "mid"));
+        let loose_zero = mk_bot("loose-zero", "Zero", false, 0, None);
+        let loose_neg = mk_bot("loose-neg", "Neg", false, -50, Some(-10));
+        let mut member_active = mk_bot("member-active", "Active", false, 10, None);
+        member_active.messages.push(mk_msg("m4", 900, "dm"));
+        let chief_omitted = mk_bot("chief-omitted", "Supervisor", false, 10, Some(950));
+        let mut child_agent = match agent("child-1", Some("pin-old")) {
+            Event::AgentUpserted(a) => *a,
+            _ => unreachable!(),
+        };
+        child_agent.started_at = 400;
+        let mut grandchild = match agent("grandchild-1", Some("child-1")) {
+            Event::AgentUpserted(a) => *a,
+            _ => unreachable!(),
+        };
+        grandchild.started_at = 450;
+
+        for a in [
+            pin_old,
+            pin_new,
+            loose_mid,
+            loose_zero,
+            loose_neg,
+            member_active,
+            chief_omitted,
+            child_agent,
+            grandchild,
+        ] {
+            state.apply(&Event::AgentUpserted(Box::new(a)));
+        }
+
+        // Group with messages ignores later updated_at metadata bump (e.g. SetGroupPinned/rename)
+        let mut grp_pinned = mk_group("grp-pin", "Pinned Team", true, &[], None, 10, 9999);
+        grp_pinned.messages.push(mk_gmsg("gm1", 200, "hello"));
+        // Group with no messages bubbles from member-active (900)
+        let grp_member = mk_group(
+            "grp-member",
+            "Member Team",
+            false,
+            &["member-active"],
+            None,
+            10,
+            100,
+        );
+        // Group with omitted chief bubbles from chief-omitted (950)
+        let grp_chief = mk_group(
+            "grp-chief",
+            "Chief Team",
+            false,
+            &["member-active"],
+            Some("chief-omitted"),
+            10,
+            100,
+        );
+        // Empty group falls back to updated_at/created_at (600)
+        let grp_empty = mk_group("grp-empty", "Empty Team", false, &[], None, 600, 0);
+
+        for g in [grp_pinned, grp_member, grp_chief, grp_empty] {
+            state.apply(&Event::GroupUpserted(Box::new(g)));
+        }
+
+        // Pinned: pin-old (450 via grandchild) > pin-new (300 via finished_at) > grp-pin (200 msg, ignoring updated_at=9999)
+        assert_eq!(
+            state.ordered_bot_items(true),
+            vec![
+                BotListItem::Bot {
+                    id: "pin-old".into()
+                },
+                BotListItem::Bot {
+                    id: "pin-new".into()
+                },
+                BotListItem::Group {
+                    id: "grp-pin".into()
+                },
+            ]
+        );
+        // Top pinned bots helper mirrors exact same order
+        assert_eq!(
+            state
+                .ordered_pinned_bots()
+                .into_iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pin-old", "pin-new"]
+        );
+
+        // Unpinned: grp-chief (950 omitted chief) > grp-member (900 multi-group member) > grp-empty (600 created_at) > loose-mid (500) > loose-neg (0) > loose-zero (0)
+        assert_eq!(
+            state.ordered_bot_items(false),
+            vec![
+                BotListItem::Group {
+                    id: "grp-chief".into()
+                },
+                BotListItem::Group {
+                    id: "grp-member".into()
+                },
+                BotListItem::Group {
+                    id: "grp-empty".into()
+                },
+                BotListItem::Bot {
+                    id: "loose-mid".into()
+                },
+                BotListItem::Bot {
+                    id: "loose-neg".into()
+                },
+                BotListItem::Bot {
+                    id: "loose-zero".into()
+                },
+            ]
+        );
+
+        // 2. Streaming text append does NOT mutate timestamps or reorder; new message DOES bubble up;
+        //    older history-window message does NOT pull down.
+        let before = state.ordered_bot_items(false);
+        state.apply(&Event::AgentTextAppended {
+            agent: "loose-mid".into(),
+            id: "m3".into(),
+            text: " streaming token".into(),
+        });
+        state.apply(&Event::GroupTextAppended {
+            group: "grp-pin".into(),
+            id: "gm1".into(),
+            text: " delta".into(),
+        });
+        assert_eq!(state.ordered_bot_items(false), before);
+
+        state.apply(&Event::AgentMessageUpserted {
+            agent: "loose-mid".into(),
+            message: Box::new(mk_msg("m-older", 50, "history")),
+        });
+        assert_eq!(state.ordered_bot_items(false), before);
+
+        state.apply(&Event::AgentMessageUpserted {
+            agent: "loose-mid".into(),
+            message: Box::new(mk_msg("m-new", 2000, "fresh")),
+        });
+        assert_eq!(
+            state.ordered_bot_items(false)[0],
+            BotListItem::Bot {
+                id: "loose-mid".into()
+            }
+        );
+
+        // 3. Deterministic tie-breakers: saved_order -> kind (Group < Bot) -> ascii_lower(name) -> id
+        let mut ties = State::default();
+        for (id, name) in [
+            ("bot-b", "Helper"),
+            ("bot-a", "Helper"),
+            ("bot-z", "zeta"),
+            ("bot-alpha", "Alpha"),
+            ("bot-saved", "Zzz"),
+        ] {
+            ties.apply(&Event::AgentUpserted(Box::new(mk_bot(
+                id, name, false, 100, None,
+            ))));
+        }
+        ties.apply(&Event::GroupUpserted(Box::new(mk_group(
+            "grp-z",
+            "Zeta Group",
+            false,
+            &[],
+            None,
+            100,
+            100,
+        ))));
+        ties.apply(&Event::BotsOrderUpdated {
+            pinned: false,
+            items: vec![BotListItem::Bot {
+                id: "bot-saved".into(),
+            }],
+        });
+        assert_eq!(
+            ties.ordered_bot_items(false),
+            vec![
+                BotListItem::Bot {
+                    id: "bot-saved".into()
+                },
+                BotListItem::Group { id: "grp-z".into() },
+                BotListItem::Bot {
+                    id: "bot-alpha".into()
+                },
+                BotListItem::Bot { id: "bot-a".into() },
+                BotListItem::Bot { id: "bot-b".into() },
+                BotListItem::Bot { id: "bot-z".into() },
+            ]
+        );
+
+        // 4. Nested group members: supervisor first, then activity DESC, then member_idx, then name/id
+        let mut nested = State::default();
+        for (id, name, ts) in [
+            ("b-chief", "Chief", 10),
+            ("b-old", "Old", 50),
+            ("b-tie-1", "TieSecond", 200),
+            ("b-tie-2", "TieFirst", 200),
+            ("b-hot", "Hot", 500),
+        ] {
+            nested.apply(&Event::AgentUpserted(Box::new(mk_bot(
+                id, name, false, ts, None,
+            ))));
+        }
+        nested.apply(&Event::GroupUpserted(Box::new(mk_group(
+            "g-team",
+            "Team",
+            false,
+            &["b-old", "b-tie-1", "b-tie-2", "b-hot"],
+            Some("b-chief"),
+            10,
+            10,
+        ))));
+        let team = &nested.groups[0];
+        assert_eq!(
+            nested
+                .ordered_group_member_bots(team)
+                .into_iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b-chief", "b-hot", "b-tie-1", "b-tie-2", "b-old"]
+        );
+
+        // 5. Extreme timestamps & parent cycle guard never overflow or hang
+        let mut extreme = State::default();
+        let mut cyc_a = mk_bot("cyc-a", "A", false, i64::MAX, None);
+        cyc_a.parent = Some("cyc-b".into());
+        let mut cyc_b = mk_bot("cyc-b", "B", false, i64::MIN, None);
+        cyc_b.parent = Some("cyc-a".into());
+        extreme.apply(&Event::AgentUpserted(Box::new(cyc_a)));
+        extreme.apply(&Event::AgentUpserted(Box::new(cyc_b)));
+        assert_eq!(
+            extreme.ordered_bot_items(false),
+            vec![
+                BotListItem::Bot { id: "cyc-a".into() },
+                BotListItem::Bot { id: "cyc-b".into() },
+            ]
         );
     }
 }

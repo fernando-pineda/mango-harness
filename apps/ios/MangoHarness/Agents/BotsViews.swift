@@ -32,7 +32,6 @@ private struct PendingLeaveBotGroup: Identifiable, Equatable {
 }
 
 private enum BotDragPayload: Codable {
-    case topGroup(id: String, pinned: Bool)
     case looseBot(id: String, pinned: Bool)
     case groupBot(botId: String, groupId: String)
 
@@ -53,6 +52,60 @@ private enum BotDragPayload: Codable {
     }
 }
 
+private struct BotsOrderKey: Equatable {
+    struct AgentStamp: Equatable {
+        let id: String
+        let name: String
+        let profileId: String?
+        let parent: String?
+        let isBot: Bool
+        let isBotPinned: Bool
+        let ownActivityAt: Int
+    }
+
+    struct GroupStamp: Equatable {
+        let id: String
+        let name: String
+        let members: [String]
+        let chief: String?
+        let isBotGroup: Bool
+        let pinned: Bool
+        let ownActivityAt: Int
+    }
+
+    let pinnedBotsOrder: [Agents.BotListItem]
+    let unpinnedBotsOrder: [Agents.BotListItem]
+    let agents: [AgentStamp]
+    let groups: [GroupStamp]
+
+    init(state: Agents.State) {
+        self.pinnedBotsOrder = state.pinnedBotsOrder
+        self.unpinnedBotsOrder = state.unpinnedBotsOrder
+        self.agents = state.agents.map {
+            AgentStamp(
+                id: $0.id,
+                name: $0.name,
+                profileId: $0.profileId,
+                parent: $0.parent,
+                isBot: $0.isBot,
+                isBotPinned: $0.isBotPinned,
+                ownActivityAt: $0.ownActivityAt
+            )
+        }
+        self.groups = state.groups.map {
+            GroupStamp(
+                id: $0.id,
+                name: $0.name,
+                members: $0.members,
+                chief: $0.chief,
+                isBotGroup: $0.isBotGroup,
+                pinned: $0.pinned,
+                ownActivityAt: $0.ownActivityAt
+            )
+        }
+    }
+}
+
 // MARK: - Bots Home View
 
 struct BotsHomeView: View {
@@ -70,6 +123,8 @@ struct BotsHomeView: View {
     @State private var pendingDeleteBot: Agents.Agent?
     @State private var dropHighlightGroupId: String?
     @State private var dropHighlightLeave = false
+    @State private var cachedOrderKey: BotsOrderKey?
+    @State private var cachedOrder: Agents.BotSidebarOrder?
 
     private var lang: String {
         let synced = client.workspace.settings.general.language
@@ -83,16 +138,27 @@ struct BotsHomeView: View {
     var body: some View {
         let state = client.workspace.agents
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let topPinnedBots = q.isEmpty ? Array(state.bots.filter(\.isBotPinned).prefix(3)) : []
+        let orderKey = BotsOrderKey(state: state)
+        let order =
+            (cachedOrderKey == orderKey ? cachedOrder : nil)
+            ?? state.botSidebarOrder()
+        let botsById: [String: Agents.Agent] = Dictionary(
+            state.bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let groupsById: [String: Agents.Group] = Dictionary(
+            state.botGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let topPinnedBots: [Agents.Agent] =
+            q.isEmpty ? order.pinnedBotIds.prefix(3).compactMap { botsById[$0] } : []
         let topPinnedIds = Set(topPinnedBots.map(\.id))
-        let pinnedItems = filteredItems(state.orderedBotItems(pinned: true), state: state, query: q)
-            .filter { item in
-                guard q.isEmpty else { return true }
-                if case .bot(let id) = item, topPinnedIds.contains(id) { return false }
-                return true
-            }
+        let pinnedItems = filteredItems(
+            order.pinnedItems, botsById: botsById, groupsById: groupsById, order: order, query: q
+        )
+        .filter { item in
+            guard q.isEmpty else { return true }
+            if case .bot(let id) = item, topPinnedIds.contains(id) { return false }
+            return true
+        }
         let unpinnedItems = filteredItems(
-            state.orderedBotItems(pinned: false), state: state, query: q)
+            order.unpinnedItems, botsById: botsById, groupsById: groupsById, order: order, query: q)
         let isEmpty = topPinnedBots.isEmpty && pinnedItems.isEmpty && unpinnedItems.isEmpty
 
         VStack(spacing: 0) {
@@ -213,11 +279,15 @@ struct BotsHomeView: View {
                             .padding(.top, 4)
                             .padding(.bottom, 14)
                         }
-                        sectionRows(pinnedItems, pinned: true, state: state, query: q)
+                        sectionRows(
+                            pinnedItems, state: state, botsById: botsById, groupsById: groupsById,
+                            order: order, query: q)
                         if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
                             Hairline().padding(.horizontal, 16).padding(.vertical, 6)
                         }
-                        sectionRows(unpinnedItems, pinned: false, state: state, query: q)
+                        sectionRows(
+                            unpinnedItems, state: state, botsById: botsById, groupsById: groupsById,
+                            order: order, query: q)
 
                         if !state.botGroups.isEmpty {
                             leaveDropFooter
@@ -240,6 +310,14 @@ struct BotsHomeView: View {
         .animation(.easeOut(duration: 0.16), value: app.chat.isUsageOpen)
         .animation(.easeOut(duration: 0.16), value: isSearchOpen)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .onChange(of: orderKey, initial: true) { _, _ in
+            let latestState = client.workspace.agents
+            let latestKey = BotsOrderKey(state: latestState)
+            if cachedOrderKey != latestKey {
+                cachedOrderKey = latestKey
+                cachedOrder = latestState.botSidebarOrder()
+            }
+        }
         .onChange(of: app.isCreateBotOpen, initial: true) { _, shouldOpen in
             if shouldOpen && botEditor == nil {
                 botEditor = BotEditorPresentation(bot: nil)
@@ -541,13 +619,20 @@ struct BotsHomeView: View {
 
     @ViewBuilder
     private func sectionRows(
-        _ items: [Agents.BotListItem], pinned: Bool, state: Agents.State, query q: String
+        _ items: [Agents.BotListItem],
+        state: Agents.State,
+        botsById: [String: Agents.Agent],
+        groupsById: [String: Agents.Group],
+        order: Agents.BotSidebarOrder,
+        query q: String
     ) -> some View {
-        ForEach(Array(items.enumerated()), id: \.element) { index, item in
+        ForEach(items, id: \.self) { item in
             switch item {
             case .group(let groupId):
-                if let group = state.botGroups.first(where: { $0.id == groupId }) {
-                    let allMembers = state.groupMemberBots(group)
+                if let group = groupsById[groupId] {
+                    let allMembers = (order.groupMemberIds[group.id] ?? []).compactMap {
+                        botsById[$0]
+                    }
                     let isCollapsed = collapsedGroups.contains(group.id)
                     let groupMatched = q.isEmpty || groupMatchesQuery(group, query: q)
                     let matchingMembers =
@@ -559,13 +644,13 @@ struct BotsHomeView: View {
                     let expanded = forceSearchExpand ? true : !isCollapsed
                     let members = forceSearchExpand ? matchingMembers : allMembers
                     let allowToggle = q.isEmpty || matchingMembers.isEmpty
+                    let groupActivity = order.groupActivityById[group.id] ?? 0
                     BotGroupRow(
                         group: group,
                         members: members,
+                        activityAt: groupActivity > 0 ? groupActivity : nil,
                         expanded: expanded,
                         showToggle: !members.isEmpty && allowToggle,
-                        canMoveUp: index > 0,
-                        canMoveDown: index + 1 < items.count,
                         isDropHighlighted: dropHighlightGroupId == group.id,
                         onToggleExpand: {
                             if collapsedGroups.remove(group.id) == nil {
@@ -573,8 +658,6 @@ struct BotsHomeView: View {
                             }
                         },
                         onEdit: { groupEditor = BotGroupEditorPresentation(group: group) },
-                        onMoveUp: { moveTopItem(item, pinned: pinned, delta: -1) },
-                        onMoveDown: { moveTopItem(item, pinned: pinned, delta: 1) },
                         onDropPayload: { payload in
                             handleDropOnGroup(payload: payload, group: group)
                         },
@@ -589,22 +672,14 @@ struct BotsHomeView: View {
                     if expanded && !members.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(Array(members.enumerated()), id: \.element.id) { mIdx, bot in
+                                let botActivity = order.botActivityById[bot.id] ?? 0
                                 NestedBotRow(
                                     bot: bot,
                                     group: group,
-                                    canMoveUp: mIdx > 0,
-                                    canMoveDown: mIdx + 1 < members.count,
+                                    activityAt: botActivity > 0 ? botActivity : nil,
                                     otherGroups: state.botGroups.filter { $0.id != group.id },
                                     onEdit: { botEditor = BotEditorPresentation(bot: bot) },
                                     onDelete: { pendingDeleteBot = bot },
-                                    onMoveUp: {
-                                        moveGroupMember(
-                                            groupId: group.id, botId: bot.id, delta: -1)
-                                    },
-                                    onMoveDown: {
-                                        moveGroupMember(
-                                            groupId: group.id, botId: bot.id, delta: 1)
-                                    },
                                     onLeaveGroup: {
                                         requestLeaveOrMove(
                                             botId: bot.id, groupId: group.id,
@@ -618,7 +693,7 @@ struct BotsHomeView: View {
                                     onDropPayload: { payload in
                                         handleDropOnNestedBot(
                                             payload: payload, targetGroup: group,
-                                            targetBot: bot, targetIndex: mIdx)
+                                            targetIndex: mIdx)
                                     }
                                 )
                             }
@@ -636,16 +711,14 @@ struct BotsHomeView: View {
                     }
                 }
             case .bot(let botId):
-                if let bot = state.bots.first(where: { $0.id == botId }) {
+                if let bot = botsById[botId] {
+                    let botActivity = order.botActivityById[bot.id] ?? 0
                     BotRow(
                         bot: bot,
-                        canMoveUp: index > 0,
-                        canMoveDown: index + 1 < items.count,
+                        activityAt: botActivity > 0 ? botActivity : nil,
                         availableGroups: state.botGroups,
                         onEdit: { botEditor = BotEditorPresentation(bot: bot) },
                         onDelete: { pendingDeleteBot = bot },
-                        onMoveUp: { moveTopItem(item, pinned: pinned, delta: -1) },
-                        onMoveDown: { moveTopItem(item, pinned: pinned, delta: 1) },
                         onAssignToGroup: { groupId in
                             collapsedGroups.remove(groupId)
                             app.perform(
@@ -653,7 +726,7 @@ struct BotsHomeView: View {
                                     .assignBotToGroup(bot: bot.id, group: groupId, position: nil)))
                         },
                         onDropPayload: { payload in
-                            handleDropOnLooseBot(payload: payload, targetBot: bot)
+                            handleDropOnLooseBot(payload: payload)
                         }
                     )
                 }
@@ -673,68 +746,31 @@ struct BotsHomeView: View {
     }
 
     private func filteredItems(
-        _ items: [Agents.BotListItem], state: Agents.State, query q: String
+        _ items: [Agents.BotListItem],
+        botsById: [String: Agents.Agent],
+        groupsById: [String: Agents.Group],
+        order: Agents.BotSidebarOrder,
+        query q: String
     ) -> [Agents.BotListItem] {
         guard !q.isEmpty else { return items }
         return items.filter { item in
             switch item {
             case .group(let id):
-                guard let group = state.botGroups.first(where: { $0.id == id }) else {
-                    return false
-                }
+                guard let group = groupsById[id] else { return false }
                 if groupMatchesQuery(group, query: q) { return true }
-                return state.groupMemberBots(group).contains { botMatchesQuery($0, query: q) }
+                return (order.groupMemberIds[id] ?? []).contains { mid in
+                    guard let member = botsById[mid] else { return false }
+                    return botMatchesQuery(member, query: q)
+                }
             case .bot(let id):
-                guard let bot = state.bots.first(where: { $0.id == id }) else { return false }
+                guard let bot = botsById[id] else { return false }
                 return botMatchesQuery(bot, query: q)
             }
         }
     }
 
-    private func moveTopItem(_ item: Agents.BotListItem, pinned: Bool, delta: Int) {
-        var order = client.workspace.agents.orderedBotItems(pinned: pinned)
-        guard let idx = order.firstIndex(of: item) else { return }
-        let target = idx + delta
-        guard target >= 0 && target < order.count else { return }
-        order.swapAt(idx, target)
-        app.perform(.agents(.reorderBots(pinned: pinned, items: order)))
-    }
-
-    private func reorderTopItem(
-        pinned: Bool, dragged: Agents.BotListItem, onto target: Agents.BotListItem
-    ) -> Bool {
-        guard dragged != target else { return false }
-        var order = client.workspace.agents.orderedBotItems(pinned: pinned)
-        guard let fromIdx = order.firstIndex(of: dragged),
-            let origToIdx = order.firstIndex(of: target)
-        else { return false }
-        order.remove(at: fromIdx)
-        guard let toIdx = order.firstIndex(of: target) else { return false }
-        let insertIdx = fromIdx < origToIdx ? toIdx + 1 : toIdx
-        order.insert(dragged, at: min(insertIdx, order.count))
-        app.perform(.agents(.reorderBots(pinned: pinned, items: order)))
-        return true
-    }
-
-    private func moveGroupMember(groupId: String, botId: String, delta: Int) {
-        let state = client.workspace.agents
-        guard let group = state.botGroups.first(where: { $0.id == groupId }) else { return }
-        var members = state.groupMemberBots(group).map(\.id)
-        guard let idx = members.firstIndex(of: botId) else { return }
-        let target = idx + delta
-        guard target >= 0 && target < members.count else { return }
-        members.swapAt(idx, target)
-        app.perform(.agents(.reorderGroupMembers(group: groupId, members: members)))
-    }
-
     private func handleDropOnGroup(payload: BotDragPayload, group: Agents.Group) -> Bool {
         switch payload {
-        case .topGroup(let draggedId, let draggedPinned):
-            guard draggedPinned == group.pinned && draggedId != group.id else { return false }
-            return reorderTopItem(
-                pinned: group.pinned,
-                dragged: .group(id: draggedId),
-                onto: .group(id: group.id))
         case .looseBot(let botId, _):
             collapsedGroups.remove(group.id)
             app.perform(.agents(.assignBotToGroup(bot: botId, group: group.id, position: nil)))
@@ -747,21 +783,10 @@ struct BotsHomeView: View {
         }
     }
 
-    private func handleDropOnLooseBot(payload: BotDragPayload, targetBot: Agents.Agent) -> Bool {
-        let pinned = targetBot.isBotPinned
+    private func handleDropOnLooseBot(payload: BotDragPayload) -> Bool {
         switch payload {
-        case .topGroup(let draggedId, let draggedPinned):
-            guard draggedPinned == pinned else { return false }
-            return reorderTopItem(
-                pinned: pinned,
-                dragged: .group(id: draggedId),
-                onto: .bot(id: targetBot.id))
-        case .looseBot(let draggedId, let draggedPinned):
-            guard draggedPinned == pinned && draggedId != targetBot.id else { return false }
-            return reorderTopItem(
-                pinned: pinned,
-                dragged: .bot(id: draggedId),
-                onto: .bot(id: targetBot.id))
+        case .looseBot:
+            return false
         case .groupBot(let botId, let srcGroupId):
             requestLeaveOrMove(
                 botId: botId, groupId: srcGroupId, targetGroupId: nil, targetPosition: nil)
@@ -772,22 +797,11 @@ struct BotsHomeView: View {
     private func handleDropOnNestedBot(
         payload: BotDragPayload,
         targetGroup: Agents.Group,
-        targetBot: Agents.Agent,
         targetIndex: Int
     ) -> Bool {
         switch payload {
-        case .groupBot(let draggedId, let srcGroupId) where srcGroupId == targetGroup.id:
-            guard draggedId != targetBot.id else { return false }
-            var members = client.workspace.agents.groupMemberBots(targetGroup).map(\.id)
-            guard let fromIdx = members.firstIndex(of: draggedId),
-                let origToIdx = members.firstIndex(of: targetBot.id)
-            else { return false }
-            members.remove(at: fromIdx)
-            guard let toIdx = members.firstIndex(of: targetBot.id) else { return false }
-            let insertIdx = fromIdx < origToIdx ? toIdx + 1 : toIdx
-            members.insert(draggedId, at: min(insertIdx, members.count))
-            app.perform(.agents(.reorderGroupMembers(group: targetGroup.id, members: members)))
-            return true
+        case .groupBot(_, let srcGroupId) where srcGroupId == targetGroup.id:
+            return false
         case .groupBot(let draggedId, let srcGroupId):
             requestLeaveOrMove(
                 botId: draggedId, groupId: srcGroupId, targetGroupId: targetGroup.id,
@@ -799,8 +813,6 @@ struct BotsHomeView: View {
                 .agents(
                     .assignBotToGroup(bot: botId, group: targetGroup.id, position: targetIndex)))
             return true
-        case .topGroup:
-            return false
         }
     }
 
@@ -918,24 +930,7 @@ private struct BotNextTaskLine: View {
     }
 }
 
-private extension Agents.Agent {
-    var lastActivityAt: Int? {
-        if let msgAt = messages.last(where: { $0.at > 0 })?.at {
-            return msgAt
-        }
-        if let fin = finishedAt, fin > 0 { return fin }
-        return startedAt > 0 ? startedAt : nil
-    }
-}
-
 private extension Agents.Group {
-    var lastActivityAt: Int? {
-        if let msgAt = messages.last(where: { $0.at > 0 })?.at {
-            return msgAt
-        }
-        return updatedAt > 0 ? updatedAt : nil
-    }
-
     func lastPreview(attachmentHint: String) -> String {
         for msg in messages.reversed() {
             let formatted = MessagePreview.format(msg.text, attachmentHint: attachmentHint)
@@ -956,13 +951,10 @@ private struct BotRow: View {
     @Environment(\.locale) private var locale
     @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
-    let canMoveUp: Bool
-    let canMoveDown: Bool
+    let activityAt: Int?
     let availableGroups: [Agents.Group]
     let onEdit: () -> Void
     let onDelete: () -> Void
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
     let onAssignToGroup: (String) -> Void
     let onDropPayload: (BotDragPayload) -> Bool
 
@@ -985,7 +977,7 @@ private struct BotRow: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let ts = bot.lastActivityAt {
+                    if let ts = activityAt {
                         Ticking(every: 60) { now in
                             Moment.listTimestamp(ts, now: now, calendar: .current, locale: locale)
                         }
@@ -1022,16 +1014,6 @@ private struct BotRow: View {
                 app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
             } label: {
                 Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-            }
-            if canMoveUp {
-                Button(action: onMoveUp) {
-                    Label("Move up", systemImage: "arrow.up")
-                }
-            }
-            if canMoveDown {
-                Button(action: onMoveDown) {
-                    Label("Move down", systemImage: "arrow.down")
-                }
             }
             if !availableGroups.isEmpty {
                 Menu {
@@ -1071,15 +1053,12 @@ private struct BotGroupRow: View {
     @Environment(\.locale) private var locale
     let group: Agents.Group
     let members: [Agents.Agent]
+    let activityAt: Int?
     let expanded: Bool
     let showToggle: Bool
-    let canMoveUp: Bool
-    let canMoveDown: Bool
     let isDropHighlighted: Bool
     let onToggleExpand: () -> Void
     let onEdit: () -> Void
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
     let onDropPayload: (BotDragPayload) -> Bool
     let onDropTargetChanged: (Bool) -> Void
 
@@ -1099,7 +1078,7 @@ private struct BotGroupRow: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let ts = group.lastActivityAt {
+                    if let ts = activityAt {
                         Ticking(every: 60) { now in
                             Moment.listTimestamp(ts, now: now, calendar: .current, locale: locale)
                         }
@@ -1151,7 +1130,6 @@ private struct BotGroupRow: View {
         )
         .contentShape(.rect)
         .onTapGesture { app.show(botGroup: group.id) }
-        .draggable(BotDragPayload.topGroup(id: group.id, pinned: pinned).encoded)
         .dropDestination(for: String.self) { items, _ in
             guard let raw = items.first, let payload = BotDragPayload.decode(raw) else {
                 return false
@@ -1163,16 +1141,6 @@ private struct BotGroupRow: View {
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin") {
                 app.perform(.agents(.setGroupPinned(id: group.id, pinned: !pinned)))
-            }
-            if canMoveUp {
-                Button(action: onMoveUp) {
-                    Label("Move up", systemImage: "arrow.up")
-                }
-            }
-            if canMoveDown {
-                Button(action: onMoveDown) {
-                    Label("Move down", systemImage: "arrow.down")
-                }
             }
             Button("Edit bot group", action: onEdit)
             Button("Delete group", role: .destructive) {
@@ -1188,13 +1156,10 @@ private struct NestedBotRow: View {
     @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let group: Agents.Group
-    let canMoveUp: Bool
-    let canMoveDown: Bool
+    let activityAt: Int?
     let otherGroups: [Agents.Group]
     let onEdit: () -> Void
     let onDelete: () -> Void
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
     let onLeaveGroup: () -> Void
     let onMoveToGroup: (String) -> Void
     let onDropPayload: (BotDragPayload) -> Bool
@@ -1225,7 +1190,7 @@ private struct NestedBotRow: View {
                             .fixedSize()
                     }
                     Spacer(minLength: 4)
-                    if let ts = bot.lastActivityAt {
+                    if let ts = activityAt {
                         Ticking(every: 60) { now in
                             Moment.listTimestamp(ts, now: now, calendar: .current, locale: locale)
                         }
@@ -1263,16 +1228,6 @@ private struct NestedBotRow: View {
                 app.perform(.agents(.setBotPinned(id: bot.id, pinned: !pinned)))
             } label: {
                 Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin")
-            }
-            if canMoveUp {
-                Button(action: onMoveUp) {
-                    Label("Move up", systemImage: "arrow.up")
-                }
-            }
-            if canMoveDown {
-                Button(action: onMoveDown) {
-                    Label("Move down", systemImage: "arrow.down")
-                }
             }
             if !otherGroups.isEmpty {
                 Menu {

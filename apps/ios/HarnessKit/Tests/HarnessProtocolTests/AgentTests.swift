@@ -316,4 +316,147 @@ struct AgentTests {
         #expect(milo.thinkingCount == 2)
         #expect(milo.activityRev == 6)
     }
+
+    @Test func autoSortBotsAndGroupsByActivityMatchesRustParityVectors() throws {
+        // 1. Pinned vs unpinned isolation + recency descending + member/omitted-chief/child bubbling
+        let json = ##"""
+        {
+            "agents": [
+                {"id":"pin-old","name":"Alpha","status":"done","started_at":100,"messages":[{"id":"m1","sender":"agent","text":"old","at":100}],"bot":{"pinned":true}},
+                {"id":"pin-new","name":"Beta","status":"done","started_at":50,"finished_at":300,"messages":[{"id":"m2","sender":"agent","text":"mid","at":250}],"bot":{"pinned":true}},
+                {"id":"loose-mid","name":"Mid","status":"done","started_at":500,"messages":[{"id":"m3","sender":"agent","text":"mid","at":500}],"bot":{"pinned":false}},
+                {"id":"loose-zero","name":"Zero","status":"done","started_at":0,"bot":{"pinned":false}},
+                {"id":"loose-neg","name":"Neg","status":"done","started_at":-50,"finished_at":-10,"bot":{"pinned":false}},
+                {"id":"member-active","name":"Active","status":"done","started_at":10,"messages":[{"id":"m4","sender":"agent","text":"dm","at":900}],"bot":{"pinned":false}},
+                {"id":"chief-omitted","name":"Supervisor","status":"done","started_at":10,"finished_at":950,"bot":{"pinned":false}},
+                {"id":"child-1","name":"Child","status":"running","started_at":400,"parent":"pin-old"},
+                {"id":"grandchild-1","name":"Grandchild","status":"running","started_at":450,"parent":"child-1"}
+            ],
+            "groups": [
+                {"id":"grp-pin","name":"Pinned Team","members":[],"is_bot_group":true,"pinned":true,"created_at":10,"updated_at":9999,"messages":[{"id":"gm1","sender":{"kind":"owner"},"text":"hello","at":200}]},
+                {"id":"grp-member","name":"Member Team","members":["member-active"],"is_bot_group":true,"pinned":false,"created_at":10,"updated_at":100,"messages":[]},
+                {"id":"grp-chief","name":"Chief Team","members":["member-active"],"chief":"chief-omitted","is_bot_group":true,"pinned":false,"created_at":10,"updated_at":100,"messages":[]},
+                {"id":"grp-empty","name":"Empty Team","members":[],"is_bot_group":true,"pinned":false,"created_at":600,"updated_at":0,"messages":[]}
+            ]
+        }
+        """##
+        var state = try Wire.decoder().decode(Agents.State.self, from: Data(json.utf8))
+
+        #expect(
+            state.orderedBotItems(pinned: true)
+                == [.bot(id: "pin-old"), .bot(id: "pin-new"), .group(id: "grp-pin")]
+        )
+        #expect(state.orderedPinnedBots().map(\.id) == ["pin-old", "pin-new"])
+        #expect(
+            state.orderedBotItems(pinned: false)
+                == [
+                    .group(id: "grp-chief"),
+                    .group(id: "grp-member"),
+                    .group(id: "grp-empty"),
+                    .bot(id: "loose-mid"),
+                    .bot(id: "loose-neg"),
+                    .bot(id: "loose-zero"),
+                ]
+        )
+
+        // 2. Streaming text append does NOT reorder; older message upsert does NOT pull down; newer message bubbles up
+        let before = state.orderedBotItems(pinned: false)
+        state.apply(
+            try Wire.decoder().decode(
+                Agents.Event.self,
+                from: Data(
+                    #"{"type":"agent_text_appended","data":{"agent":"loose-mid","id":"m3","text":" delta"}}"#
+                        .utf8)))
+        state.apply(
+            try Wire.decoder().decode(
+                Agents.Event.self,
+                from: Data(
+                    #"{"type":"group_text_appended","data":{"group":"grp-pin","id":"gm1","text":" delta"}}"#
+                        .utf8)))
+        #expect(state.orderedBotItems(pinned: false) == before)
+
+        let olderEv = try Wire.decoder().decode(
+            Agents.Event.self,
+            from: Data(
+                #"{"type":"agent_message_upserted","data":{"agent":"loose-mid","message":{"id":"m-older","sender":"agent","text":"history","at":50}}}"#
+                    .utf8))
+        state.apply(olderEv)
+        #expect(state.orderedBotItems(pinned: false) == before)
+
+        let newerEv = try Wire.decoder().decode(
+            Agents.Event.self,
+            from: Data(
+                #"{"type":"agent_message_upserted","data":{"agent":"loose-mid","message":{"id":"m-new","sender":"agent","text":"fresh","at":2000}}}"#
+                    .utf8))
+        state.apply(newerEv)
+        #expect(state.orderedBotItems(pinned: false).first == .bot(id: "loose-mid"))
+
+        // 3. Deterministic tie-breakers: saved_order -> kind (Group < Bot) -> ascii_lower(name) -> id
+        let tiesJson = ##"""
+        {
+            "agents": [
+                {"id":"bot-b","name":"Helper","status":"done","started_at":100,"bot":{"pinned":false}},
+                {"id":"bot-a","name":"Helper","status":"done","started_at":100,"bot":{"pinned":false}},
+                {"id":"bot-z","name":"zeta","status":"done","started_at":100,"bot":{"pinned":false}},
+                {"id":"bot-alpha","name":"Alpha","status":"done","started_at":100,"bot":{"pinned":false}},
+                {"id":"bot-saved","name":"Zzz","status":"done","started_at":100,"bot":{"pinned":false}}
+            ],
+            "groups": [
+                {"id":"grp-z","name":"Zeta Group","members":[],"is_bot_group":true,"pinned":false,"created_at":100,"updated_at":100,"messages":[]}
+            ],
+            "unpinned_bots_order": [
+                {"kind":"bot","id":"bot-saved"}
+            ]
+        }
+        """##
+        let ties = try Wire.decoder().decode(Agents.State.self, from: Data(tiesJson.utf8))
+        #expect(
+            ties.orderedBotItems(pinned: false)
+                == [
+                    .bot(id: "bot-saved"),
+                    .group(id: "grp-z"),
+                    .bot(id: "bot-alpha"),
+                    .bot(id: "bot-a"),
+                    .bot(id: "bot-b"),
+                    .bot(id: "bot-z"),
+                ]
+        )
+
+        // 4. Nested group members: supervisor first, then activity DESC, then member_idx, then name/id
+        let nestedJson = ##"""
+        {
+            "agents": [
+                {"id":"b-chief","name":"Chief","status":"done","started_at":10,"bot":{}},
+                {"id":"b-old","name":"Old","status":"done","started_at":50,"bot":{}},
+                {"id":"b-tie-1","name":"TieSecond","status":"done","started_at":200,"bot":{}},
+                {"id":"b-tie-2","name":"TieFirst","status":"done","started_at":200,"bot":{}},
+                {"id":"b-hot","name":"Hot","status":"done","started_at":500,"bot":{}}
+            ],
+            "groups": [
+                {"id":"g-team","name":"Team","members":["b-old","b-tie-1","b-tie-2","b-hot"],"chief":"b-chief","is_bot_group":true,"created_at":10,"updated_at":10,"messages":[]}
+            ]
+        }
+        """##
+        let nested = try Wire.decoder().decode(Agents.State.self, from: Data(nestedJson.utf8))
+        let team = try #require(nested.groups.first)
+        #expect(
+            nested.orderedGroupMemberBots(team).map(\.id)
+                == ["b-chief", "b-hot", "b-tie-1", "b-tie-2", "b-old"]
+        )
+
+        // 5. Extreme timestamps & parent cycle guard never overflow or hang
+        let extremeJson = ##"""
+        {
+            "agents": [
+                {"id":"cyc-a","name":"A","status":"done","started_at":9223372036854775807,"parent":"cyc-b","bot":{"pinned":false}},
+                {"id":"cyc-b","name":"B","status":"done","started_at":-9223372036854775808,"parent":"cyc-a","bot":{"pinned":false}}
+            ]
+        }
+        """##
+        let extreme = try Wire.decoder().decode(Agents.State.self, from: Data(extremeJson.utf8))
+        #expect(
+            extreme.orderedBotItems(pinned: false)
+                == [.bot(id: "cyc-a"), .bot(id: "cyc-b")]
+        )
+    }
 }

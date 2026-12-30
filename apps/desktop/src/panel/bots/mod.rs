@@ -4,15 +4,17 @@ pub(crate) mod panel;
 pub(crate) mod texts;
 pub(crate) mod workspace;
 
+use std::cell::{Ref, RefCell};
 use std::collections::HashSet;
 
 use mh_protocol::agents::{
-    Agent, BotListItem, Group, SchedulePreset, ScheduledTask, TaskSchedule, TaskTarget,
+    Agent, BotListItem, BotSidebarOrder, Event as AgentEvent, Group, SchedulePreset, ScheduledTask,
+    State as AgentsState, TaskSchedule, TaskTarget,
 };
 use mh_protocol::connectors::WatcherSource;
 use mh_protocol::learning::Category;
 use mh_protocol::settings::Avatar;
-use mh_protocol::{AgentId, GroupId};
+use mh_protocol::{AgentId, Event, GroupId};
 use rune::TextEdit;
 
 use crate::app::AppState;
@@ -399,6 +401,28 @@ impl BotWatcherEditorState {
     }
 }
 
+struct SidebarOrderCache {
+    client_rev: u64,
+    order_rev: u64,
+    data: BotSidebarOrder,
+    recomputes: u64,
+}
+
+fn event_affects_bot_order(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Agents(
+            AgentEvent::AgentUpserted(_)
+                | AgentEvent::AgentRemoved { .. }
+                | AgentEvent::AgentMessageUpserted { .. }
+                | AgentEvent::GroupUpserted(_)
+                | AgentEvent::GroupRemoved { .. }
+                | AgentEvent::GroupMessageUpserted { .. }
+                | AgentEvent::BotsOrderUpdated { .. }
+        )
+    )
+}
+
 #[derive(Default)]
 pub struct BotsState {
     pub tab: PanelTab,
@@ -441,9 +465,61 @@ pub struct BotsState {
     pub task_editor: TaskEditorState,
     pub task_history: Option<String>,
     pub tasks_overview: TasksOverviewState,
+    order_rev: u64,
+    non_order_client_rev: Option<u64>,
+    sidebar_order_cache: RefCell<Option<SidebarOrderCache>>,
 }
 
 impl BotsState {
+    pub fn invalidate_order_cache(&mut self) {
+        self.order_rev = self.order_rev.wrapping_add(1);
+        self.non_order_client_rev = None;
+    }
+
+    pub fn note_poll_events(&mut self, events: &[Event], client_rev: u64, saw_snapshot: bool) {
+        if saw_snapshot || events.is_empty() || events.iter().any(event_affects_bot_order) {
+            self.invalidate_order_cache();
+        } else {
+            self.non_order_client_rev = Some(client_rev);
+        }
+    }
+
+    pub(crate) fn sidebar_order(
+        &self,
+        agents: &AgentsState,
+        client_rev: u64,
+    ) -> Ref<'_, BotSidebarOrder> {
+        let hit = {
+            let cache = self.sidebar_order_cache.borrow();
+            cache.as_ref().is_some_and(|c| {
+                c.order_rev == self.order_rev
+                    && (c.client_rev == client_rev || self.non_order_client_rev == Some(client_rev))
+            })
+        };
+        if !hit {
+            let data = agents.bot_sidebar_order();
+            let mut cache = self.sidebar_order_cache.borrow_mut();
+            let recomputes = cache.as_ref().map_or(0, |c| c.recomputes).wrapping_add(1);
+            *cache = Some(SidebarOrderCache {
+                client_rev,
+                order_rev: self.order_rev,
+                data,
+                recomputes,
+            });
+        }
+        Ref::map(self.sidebar_order_cache.borrow(), |c| {
+            &c.as_ref().unwrap().data
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar_order_recomputes(&self) -> u64 {
+        self.sidebar_order_cache
+            .borrow()
+            .as_ref()
+            .map_or(0, |c| c.recomputes)
+    }
+
     pub fn close_joined(&mut self) {
         self.joined = None;
         self.joined_source_group = None;

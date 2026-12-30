@@ -4732,32 +4732,12 @@
         }
       }
     },
-    "Move down": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Bajar"
-          }
-        }
-      }
-    },
     "Move to group": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Mover al grupo"
-          }
-        }
-      }
-    },
-    "Move up": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Subir"
           }
         }
       }
