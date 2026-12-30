@@ -3,7 +3,7 @@ use std::rc::Rc;
 use mh_i18n::{Lang, reset_note, used, window};
 use mh_protocol::Command as WorkspaceCommand;
 use mh_protocol::providers::{
-    Command as ProviderCommand, Provider, RegistryEntry, Usage, UsageWindow,
+    Command as ProviderCommand, Provider, RegistryEntry, UnavailableCode, Usage, UsageWindow,
 };
 use mh_protocol::settings::{Chief, Command, General, ProviderConfig, Rules, Theme};
 use rune::{Align, Cx, El, Side, TextEdit, Tx, col, el, row};
@@ -495,7 +495,7 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     let status = if provider.available {
         texts::AVAILABLE.get(t.lang)
     } else {
-        texts::UNAVAILABLE.get(t.lang)
+        texts::provider_unavailable_status(t.lang, provider.unavailable_reason.as_deref())
     };
     let program = texts::provider_program(&provider.id);
     let mut parts = vec![format!("{program} · {status}")];
@@ -524,6 +524,23 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
     } else {
         provider_label(&provider.label)
     };
+    let reason = (!provider.available)
+        .then_some(provider.unavailable_reason.as_deref())
+        .flatten()
+        .map(|reason| {
+            let color = match &reason.code {
+                UnavailableCode::Disabled => t.board.text_secondary,
+                _ => t.board.status_yellow_text,
+            };
+            line(
+                texts::provider_unavailable_reason(t.lang, reason),
+                sans(12.5, 400.0, 17.0, 0.0),
+                color,
+            )
+            .key(format!("provider-unavailable-reason-{}", provider.id))
+            .min_w(0.0)
+            .wrap()
+        });
     let usage_bars = provider
         .usage
         .as_ref()
@@ -552,7 +569,8 @@ fn provider_row(t: &Tokens, provider: &Provider, now: i64) -> El {
                         .min_w(0.0)
                         .gap(2.0)
                         .child(line(title, body_regular(), t.board.text_primary))
-                        .child(help(parts.join(" · "), t)),
+                        .child(help(parts.join(" · "), t))
+                        .children(reason),
                 )
                 .child(badge),
         )

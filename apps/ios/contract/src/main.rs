@@ -547,7 +547,9 @@ fn chat_events() -> Vec<Event> {
 }
 
 fn provider_events() -> Vec<Event> {
-    let provider = |id: &str, usage: Option<providers::Usage>| {
+    let provider = |id: &str,
+                    usage: Option<providers::Usage>,
+                    unavailable_reason: Option<providers::UnavailableReason>| {
         Event::Providers(providers::Event::ProviderUpserted(providers::Provider {
             id: s(id),
             label: s(id),
@@ -561,6 +563,7 @@ fn provider_events() -> Vec<Event> {
                 input_hint: Some(s("[instructions]")),
             }],
             usage,
+            unavailable_reason: unavailable_reason.map(Box::new),
         }))
     };
     let usage = |used_pct, resets_at| {
@@ -572,9 +575,27 @@ fn provider_events() -> Vec<Event> {
         })
     };
     vec![
-        provider("anthropic", usage(68, Some(1_798_372_920_000))),
-        provider("google", None),
-        provider("anthropic", usage(69, None)),
+        provider("anthropic", usage(68, Some(1_798_372_920_000)), None),
+        provider(
+            "google",
+            None,
+            Some(providers::UnavailableReason::old_cli("1.0.0", "1.6.1")),
+        ),
+        provider(
+            "openai",
+            None,
+            Some(providers::UnavailableReason::new(
+                providers::UnavailableCode::NotSupported,
+            )),
+        ),
+        provider(
+            "openai",
+            usage(10, None),
+            Some(providers::UnavailableReason::new(
+                providers::UnavailableCode::NotSupported,
+            )),
+        ),
+        provider("anthropic", usage(69, None), None),
         Event::Providers(providers::Event::RegistrySynced {
             entries: vec![providers::RegistryEntry {
                 id: s("claude-code"),

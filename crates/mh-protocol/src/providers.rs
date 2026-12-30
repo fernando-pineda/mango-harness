@@ -30,6 +30,145 @@ pub struct ProviderCommand {
     pub input_hint: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableCode {
+    Disabled,
+    NotSupported,
+    NotInstalled,
+    InvalidCommand,
+    CustomCommand,
+    OldCli,
+    SignInRequired,
+    TimedOut,
+    NoModels,
+    StartFailed,
+    RulesFailed,
+    Refused,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnavailableReason {
+    pub code: UnavailableCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed: Option<String>,
+}
+
+fn contains_internal_jargon(text: &str) -> bool {
+    text.as_bytes()
+        .windows(3)
+        .any(|window| window.eq_ignore_ascii_case(b"acp"))
+}
+
+fn trim_opt(value: Option<String>) -> Option<String> {
+    let trimmed = value?.trim().to_owned();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn sanitize_message(value: Option<String>) -> Option<String> {
+    let trimmed = trim_opt(value)?;
+    (!contains_internal_jargon(&trimmed)).then_some(trimmed)
+}
+
+impl UnavailableReason {
+    pub fn new(code: UnavailableCode) -> Self {
+        Self {
+            code,
+            message: None,
+            reported: None,
+            needed: None,
+        }
+    }
+
+    pub fn old_cli(reported: impl Into<String>, needed: impl Into<String>) -> Self {
+        Self {
+            code: UnavailableCode::OldCli,
+            message: None,
+            reported: trim_opt(Some(reported.into())),
+            needed: trim_opt(Some(needed.into())),
+        }
+    }
+
+    pub fn with_message(code: UnavailableCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: sanitize_message(Some(message.into())),
+            reported: None,
+            needed: None,
+        }
+    }
+
+    pub fn sanitize(mut self) -> Self {
+        self.message = sanitize_message(self.message);
+        self.reported = trim_opt(self.reported);
+        self.needed = trim_opt(self.needed);
+        self
+    }
+
+    pub fn safe_message(&self) -> Option<&str> {
+        let trimmed = self.message.as_deref()?.trim();
+        if trimmed.is_empty() || contains_internal_jargon(trimmed) {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    pub fn cli_summary(&self) -> String {
+        match self.code {
+            UnavailableCode::Disabled => "turned off in Settings".into(),
+            UnavailableCode::NotSupported => {
+                "not yet supported (CLI cannot take session rules yet)".into()
+            }
+            UnavailableCode::NotInstalled => "CLI not installed".into(),
+            UnavailableCode::InvalidCommand => "command has an unclosed quote".into(),
+            UnavailableCode::CustomCommand => "only starts with its default command".into(),
+            UnavailableCode::OldCli => match (
+                self.reported
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                self.needed
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                (Some(r), Some(n)) => format!("CLI v{r} is too old (needs v{n}+)"),
+                _ => "CLI version is too old".into(),
+            },
+            UnavailableCode::SignInRequired => "sign in with its CLI".into(),
+            UnavailableCode::TimedOut => "did not respond in time; check CLI sign-in".into(),
+            UnavailableCode::NoModels => "no models available; check CLI key".into(),
+            UnavailableCode::StartFailed => "CLI failed to start".into(),
+            UnavailableCode::RulesFailed => "session rules could not be applied".into(),
+            UnavailableCode::Refused => {
+                if let Some(msg) = self.safe_message() {
+                    format!("provider refused request: {msg}")
+                } else {
+                    "provider refused the request".into()
+                }
+            }
+            UnavailableCode::Failed => self
+                .safe_message()
+                .map(str::to_owned)
+                .unwrap_or_else(|| "failed to respond".into()),
+            UnavailableCode::Unknown => self
+                .safe_message()
+                .map(str::to_owned)
+                .unwrap_or_else(|| "unavailable".into()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
@@ -43,6 +182,8 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<ProviderCommand>,
     pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<Box<UnavailableReason>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +248,11 @@ fn normalize_provider(mut provider: Provider) -> Provider {
         if provider.label.is_empty() || provider.label.eq_ignore_ascii_case("fireworks") {
             provider.label = "OpenCode".to_owned();
         }
+    }
+    if provider.available {
+        provider.unavailable_reason = None;
+    } else if let Some(reason) = provider.unavailable_reason {
+        provider.unavailable_reason = Some(Box::new(reason.sanitize()));
     }
     provider
 }
@@ -179,6 +325,7 @@ mod tests {
             efforts: Vec::new(),
             commands: Vec::new(),
             usage: None,
+            unavailable_reason: None,
         }
     }
 
@@ -258,5 +405,93 @@ mod tests {
         assert_eq!(state.providers.len(), 1);
         assert_eq!(state.providers[0].id, "opencode");
         assert!(state.providers[0].available);
+    }
+
+    #[test]
+    fn legacy_provider_without_unavailable_reason_decodes_as_none_and_omits_on_round_trip() {
+        let legacy = serde_json::json!({
+            "id": "anthropic",
+            "label": "Anthropic",
+            "available": true,
+            "models": ["claude-sonnet"],
+            "usage": null,
+        });
+        let parsed: Provider = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.unavailable_reason, None);
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert!(encoded.get("unavailable_reason").is_none());
+    }
+
+    #[test]
+    fn unknown_unavailable_code_decodes_to_unknown() {
+        let raw = serde_json::json!({
+            "code": "future_code",
+            "message": "rate limited",
+        });
+        let reason: UnavailableReason = serde_json::from_value(raw).unwrap();
+        assert_eq!(reason.code, UnavailableCode::Unknown);
+        assert_eq!(reason.safe_message(), Some("rate limited"));
+        assert_eq!(reason.cli_summary(), "rate limited");
+    }
+
+    #[test]
+    fn unavailable_reason_drops_internal_jargon_and_trims_versions() {
+        for bad in ["ACP failed", "acp: connection reset", "acpx exited 1"] {
+            let reason = UnavailableReason::with_message(UnavailableCode::Failed, bad);
+            assert_eq!(reason.message, None, "expected drop for {bad}");
+            assert_eq!(reason.safe_message(), None);
+            assert_eq!(reason.cli_summary(), "failed to respond");
+        }
+        let clean = UnavailableReason::with_message(UnavailableCode::Refused, "  quota exceeded  ");
+        assert_eq!(clean.message.as_deref(), Some("quota exceeded"));
+        assert_eq!(
+            clean.cli_summary(),
+            "provider refused request: quota exceeded"
+        );
+        let old = UnavailableReason::old_cli(" 1.0.0 ", " 1.6.1 ");
+        assert_eq!(old.reported.as_deref(), Some("1.0.0"));
+        assert_eq!(old.needed.as_deref(), Some("1.6.1"));
+        assert_eq!(old.cli_summary(), "CLI v1.0.0 is too old (needs v1.6.1+)");
+        let blank_old = UnavailableReason::old_cli("  ", "");
+        assert_eq!(blank_old.reported, None);
+        assert_eq!(blank_old.needed, None);
+        assert_eq!(blank_old.cli_summary(), "CLI version is too old");
+    }
+
+    #[test]
+    fn available_provider_clears_unavailable_reason_on_apply_and_normalize() {
+        let mut stale = provider("google", "Google", true, &["gemini-3-flash"]);
+        stale.unavailable_reason = Some(Box::new(UnavailableReason::new(
+            UnavailableCode::NotInstalled,
+        )));
+
+        let mut state = State::default();
+        state.apply(&Event::ProviderUpserted(stale.clone()));
+        assert_eq!(state.providers[0].unavailable_reason, None);
+
+        let mut dirty_state = State {
+            providers: vec![stale],
+            ..State::default()
+        };
+        dirty_state.normalize();
+        assert_eq!(dirty_state.providers[0].unavailable_reason, None);
+
+        let mut unavailable = provider("openai", "OpenAI", false, &[]);
+        unavailable.unavailable_reason =
+            Some(Box::new(UnavailableReason::new(UnavailableCode::Failed)));
+        unavailable
+            .unavailable_reason
+            .as_deref_mut()
+            .unwrap()
+            .message = Some("acp: crash".into());
+        let mut state2 = State {
+            providers: vec![unavailable],
+            ..State::default()
+        };
+        state2.normalize();
+        assert_eq!(
+            state2.providers[0].unavailable_reason.as_deref(),
+            Some(&UnavailableReason::new(UnavailableCode::Failed))
+        );
     }
 }

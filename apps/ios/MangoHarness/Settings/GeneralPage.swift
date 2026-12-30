@@ -369,12 +369,69 @@ private struct ProviderDetailRow: View {
         return extra > 0 ? "\(joined) +\(extra)" : joined
     }
 
+    private func unavailableStatusLabel(for provider: Providers.Provider) -> LocalizedStringKey {
+        switch provider.unavailableReason?.code {
+        case .disabled: return "Disabled"
+        case .notInstalled: return "Not installed"
+        default: return "Unavailable"
+        }
+    }
+
+    private func unavailableReasonText(for reason: Providers.UnavailableReason) -> Text {
+        switch reason.code {
+        case .disabled:
+            return Text("Turned off in Settings")
+        case .notSupported:
+            return Text("Not yet supported: its CLI cannot apply session rules yet")
+        case .notInstalled:
+            return Text("CLI is not installed on the daemon machine")
+        case .invalidCommand:
+            return Text("Configured command has an unclosed quote")
+        case .customCommand:
+            return Text("Only starts with its default command because of session rules")
+        case .oldCli:
+            if let reported = reason.reported, !reported.isEmpty,
+                let needed = reason.needed, !needed.isEmpty
+            {
+                return Text("CLI v\(reported) is too old; needs v\(needed) or newer")
+            }
+            return Text("CLI version is too old for session rules")
+        case .signInRequired:
+            return Text("Sign in with its CLI to use this provider")
+        case .timedOut:
+            return Text("Did not respond in time; check that its CLI is signed in")
+        case .noModels:
+            return Text("No models available; check its API key or CLI login")
+        case .startFailed:
+            return Text("CLI could not be started")
+        case .rulesFailed:
+            return Text("Session rules could not be applied; check the daemon log")
+        case .refused:
+            if let msg = reason.safeMessage {
+                return Text("Provider refused the request: \(msg)")
+            }
+            return Text("Provider refused the request")
+        case .failed:
+            if let msg = reason.safeMessage {
+                return Text(verbatim: msg)
+            }
+            return Text("Provider failed to respond; check the daemon log")
+        case .unknown:
+            if let msg = reason.safeMessage {
+                return Text(verbatim: msg)
+            }
+            return Text("Provider is currently unavailable; check the daemon log")
+        }
+    }
+
     var body: some View {
         let title =
             provider.label.isEmpty
             ? Providers.displayLabel(for: provider.id)
             : Providers.displayLabel(for: provider.label)
         let program = Providers.programName(for: provider.id)
+        let statusLabel: LocalizedStringKey =
+            provider.available ? "Available" : unavailableStatusLabel(for: provider)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 ProviderIconTile(providerId: provider.id)
@@ -385,7 +442,7 @@ private struct ProviderDetailRow: View {
                     HStack(spacing: 5) {
                         Text(verbatim: program).mono(12)
                         Text(verbatim: "·")
-                        Text(provider.available ? "Available" : "Not available")
+                        Text(statusLabel)
                     }
                     .boardFont(.body2Regular)
                     .foregroundStyle(Board.textSecondary)
@@ -402,10 +459,17 @@ private struct ProviderDetailRow: View {
                         .boardFont(.body2Medium)
                         .foregroundStyle(Board.textSecondary)
                 } else {
-                    Text(provider.available ? "Available" : "Not available")
+                    Text(statusLabel)
                         .boardFont(.body2Regular)
                         .foregroundStyle(Board.textSecondary)
                 }
+            }
+            if !provider.available, let reason = provider.unavailableReason {
+                unavailableReasonText(for: reason)
+                    .boardFont(.caption1Regular)
+                    .foregroundStyle(reason.code == .disabled ? Board.textTertiary : Theme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 46)
             }
             if let usage = provider.usage {
                 Ticking(every: 60) { now in

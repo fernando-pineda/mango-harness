@@ -462,6 +462,7 @@ fn populate_320_opencode_models(state: &mut mh_protocol::WorkspaceState) {
                 efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
                 commands: Vec::new(),
                 usage: None,
+                unavailable_reason: None,
             });
     }
     if let Some(cfg) = state

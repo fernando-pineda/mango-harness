@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mh_protocol::providers::{Event, Provider, ProviderCommand, Usage};
+use mh_i18n::Lang;
+use mh_protocol::providers::{
+    Event, Provider, ProviderCommand, UnavailableCode, UnavailableReason, Usage,
+};
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, UnixMs};
 use serde_json::Value;
@@ -186,6 +189,7 @@ impl Runtime {
             id: id.to_owned(),
             label: kind(id).map_or(id, |kind| kind.label).to_owned(),
             available: command.is_ok(),
+            unavailable_reason: None,
             models: shown.as_ref().map(|p| p.models.clone()).unwrap_or_default(),
             model_names: shown
                 .as_ref()
@@ -201,12 +205,37 @@ impl Runtime {
                 .unwrap_or_default(),
             usage: shown.and_then(|p| p.usage),
         };
-        self.show_provider(provider.clone());
-        let Ok(command) = command else {
-            return;
+        let command = match command {
+            Ok(command) => command,
+            Err(error) => {
+                let reason = unavailable_reason(&error);
+                if matches!(error, ProviderError::Disabled(_)) {
+                    tracing::info!(
+                        %error,
+                        provider = id,
+                        code = ?reason.code,
+                        "provider is disabled"
+                    );
+                } else {
+                    tracing::warn!(
+                        %error,
+                        provider = id,
+                        code = ?reason.code,
+                        "provider is unavailable"
+                    );
+                }
+                self.forget_hearing(id);
+                provider.unavailable_reason = Some(Box::new(reason));
+                provider.usage = None;
+                self.show_provider(provider);
+                return;
+            }
         };
+        self.show_provider(provider.clone());
         match self.read_provider(id, &command).await {
             Ok(reading) => {
+                provider.available = true;
+                provider.unavailable_reason = None;
                 provider.models = reading.models;
                 provider.model_names = reading.model_names;
                 provider.efforts = reading.efforts;
@@ -214,9 +243,16 @@ impl Runtime {
                 provider.usage = reading.usage;
             }
             Err(error) => {
-                tracing::warn!(%error, provider = id, "a provider does not answer");
+                let reason = unavailable_reason(&error);
+                tracing::warn!(
+                    %error,
+                    provider = id,
+                    code = ?reason.code,
+                    "a provider does not answer"
+                );
                 self.forget_hearing(id);
                 provider.available = false;
+                provider.unavailable_reason = Some(Box::new(reason));
                 provider.usage = None;
             }
         }
@@ -377,6 +413,29 @@ impl Runtime {
     }
 }
 
+pub(crate) fn unavailable_reason(error: &ProviderError) -> UnavailableReason {
+    match error {
+        ProviderError::Disabled(_) => UnavailableReason::new(UnavailableCode::Disabled),
+        ProviderError::Off(_) => UnavailableReason::new(UnavailableCode::NotSupported),
+        ProviderError::NotInstalled(_) => UnavailableReason::new(UnavailableCode::NotInstalled),
+        ProviderError::OpenQuote(_) => UnavailableReason::new(UnavailableCode::InvalidCommand),
+        ProviderError::CustomCommand(_) => UnavailableReason::new(UnavailableCode::CustomCommand),
+        ProviderError::OldCli {
+            reported, needed, ..
+        } => UnavailableReason::old_cli(reported.clone(), needed.clone()),
+        ProviderError::SignIn => UnavailableReason::new(UnavailableCode::SignInRequired),
+        ProviderError::SlowToOpen(_) => UnavailableReason::new(UnavailableCode::TimedOut),
+        ProviderError::NoModels(_) => UnavailableReason::new(UnavailableCode::NoModels),
+        ProviderError::Spawn(_) => UnavailableReason::new(UnavailableCode::StartFailed),
+        ProviderError::NoRules => UnavailableReason::new(UnavailableCode::RulesFailed),
+        ProviderError::Refused { message, .. } => {
+            UnavailableReason::with_message(UnavailableCode::Refused, message.clone())
+        }
+        ProviderError::Unknown => UnavailableReason::new(UnavailableCode::Unknown),
+        other => UnavailableReason::with_message(UnavailableCode::Failed, other.say(Lang::En)),
+    }
+}
+
 fn is_valid_registry_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -399,5 +458,125 @@ mod registry_id_tests {
         assert!(!is_valid_registry_id("-f"));
         assert!(!is_valid_registry_id("foo bar"));
         assert!(!is_valid_registry_id("../etc/passwd"));
+    }
+}
+
+#[cfg(test)]
+mod unavailable_reason_tests {
+    use mh_i18n::Lang;
+    use mh_protocol::providers::{UnavailableCode, UnavailableReason};
+
+    use super::unavailable_reason;
+    use crate::error::{Early, ProviderError};
+
+    fn assert_no_acp(reason: &UnavailableReason) {
+        assert!(
+            reason
+                .message
+                .as_deref()
+                .is_none_or(|message| !message.to_ascii_lowercase().contains("acp")),
+            "message leaked internal wording: {:?}",
+            reason.message
+        );
+        let summary = reason.cli_summary();
+        assert!(
+            !summary.to_ascii_lowercase().contains("acp"),
+            "cli_summary leaked internal wording: {summary}"
+        );
+    }
+
+    #[test]
+    fn maps_every_provider_error_variant_without_internal_wording() {
+        const LABEL: &str = "OpenAI";
+
+        let exact = [
+            (ProviderError::Disabled(LABEL), UnavailableCode::Disabled),
+            (ProviderError::Off(LABEL), UnavailableCode::NotSupported),
+            (
+                ProviderError::NotInstalled(LABEL),
+                UnavailableCode::NotInstalled,
+            ),
+            (
+                ProviderError::OpenQuote(LABEL),
+                UnavailableCode::InvalidCommand,
+            ),
+            (
+                ProviderError::CustomCommand(LABEL),
+                UnavailableCode::CustomCommand,
+            ),
+            (ProviderError::SignIn, UnavailableCode::SignInRequired),
+            (ProviderError::SlowToOpen(LABEL), UnavailableCode::TimedOut),
+            (ProviderError::NoModels(LABEL), UnavailableCode::NoModels),
+            (ProviderError::Spawn(LABEL), UnavailableCode::StartFailed),
+            (ProviderError::NoRules, UnavailableCode::RulesFailed),
+            (ProviderError::Unknown, UnavailableCode::Unknown),
+        ];
+        for (error, expected_code) in exact {
+            let reason = unavailable_reason(&error);
+            assert_eq!(reason.code, expected_code, "for {error:?}");
+            assert_eq!(reason.message, None, "for {error:?}");
+            assert_eq!(reason.reported, None, "for {error:?}");
+            assert_eq!(reason.needed, None, "for {error:?}");
+            assert_no_acp(&reason);
+        }
+
+        let old_cli = unavailable_reason(&ProviderError::OldCli {
+            label: LABEL,
+            reported: "0.170.0".to_owned(),
+            needed: "0.180.0".to_owned(),
+        });
+        assert_eq!(old_cli.code, UnavailableCode::OldCli);
+        assert_eq!(old_cli.message, None);
+        assert_eq!(old_cli.reported.as_deref(), Some("0.170.0"));
+        assert_eq!(old_cli.needed.as_deref(), Some("0.180.0"));
+        assert_no_acp(&old_cli);
+
+        let refused = unavailable_reason(&ProviderError::Refused {
+            code: -32000,
+            message: "rate limited".to_owned(),
+        });
+        assert_eq!(refused.code, UnavailableCode::Refused);
+        assert_eq!(refused.message.as_deref(), Some("rate limited"));
+        assert_no_acp(&refused);
+
+        for leaked in ["ACP session failed", "acpx binary missing", ""] {
+            let reason = unavailable_reason(&ProviderError::Refused {
+                code: -32001,
+                message: leaked.to_owned(),
+            });
+            assert_eq!(reason.code, UnavailableCode::Refused);
+            assert_no_acp(&reason);
+        }
+
+        let fallback = [
+            ProviderError::NoToken,
+            ProviderError::Stopped,
+            ProviderError::EndedEarly(Early::Silent),
+            ProviderError::EndedEarly(Early::Background),
+            ProviderError::EndedEarly(Early::Refused),
+            ProviderError::EndedEarly(Early::Requests),
+            ProviderError::EndedEarly(Early::Cancelled),
+            ProviderError::Rejected("slack_send_message".to_owned()),
+            ProviderError::Rejected("acp_internal_tool".to_owned()),
+            ProviderError::NoAnswer,
+            ProviderError::NotSaved,
+            ProviderError::NoRepository,
+            ProviderError::NoWorktree,
+            ProviderError::NoMessage,
+            ProviderError::NoTranscript,
+            ProviderError::UnclearVoice,
+            ProviderError::LongVoice,
+            ProviderError::NoListener,
+        ];
+        for error in fallback {
+            let reason = unavailable_reason(&error);
+            assert_eq!(reason.code, UnavailableCode::Failed, "for {error:?}");
+            assert_eq!(
+                reason.message.as_deref(),
+                Some(error.say(Lang::En).as_str()),
+                "for {error:?}"
+            );
+            assert_no_acp(&reason);
+        }
     }
 }

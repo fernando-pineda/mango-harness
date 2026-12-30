@@ -1903,6 +1903,17 @@ fn format_providers(state: &WorkspaceState) -> String {
                 }
                 .to_owned(),
             ];
+            if !available {
+                let reason = info
+                    .and_then(|p| p.unavailable_reason.as_deref())
+                    .map(providers::UnavailableReason::cli_summary)
+                    .or_else(|| {
+                        (info.is_none() && !enabled).then(|| "turned off in Settings".to_owned())
+                    });
+                if let Some(summary) = reason.filter(|s| !s.is_empty()) {
+                    parts.push(format!("({summary})"));
+                }
+            }
             if let Some(model) = cfg
                 .map(|c| c.default_model.trim())
                 .filter(|m| !m.is_empty())
@@ -6562,6 +6573,7 @@ mod tests {
                 resets_at: None,
                 windows: Vec::new(),
             }),
+            unavailable_reason: None,
         });
 
         let listed = run_connector(&state, Some("chief"), &["provider", "list"], &[], "").unwrap();
@@ -6593,6 +6605,7 @@ mod tests {
             efforts: Vec::new(),
             commands: Vec::new(),
             usage: None,
+            unavailable_reason: None,
         });
         let models_out = run_connector(
             &state,
@@ -6713,6 +6726,158 @@ mod tests {
             );
         }
         assert!(run_connector(&state, None, &["provider", "set", "zcode"], &[], "").is_err());
+    }
+
+    #[test]
+    fn provider_list_formats_unavailable_reasons_and_sanitizes_output() {
+        let mk = |id: &str,
+                  available: bool,
+                  unavailable_reason: Option<providers::UnavailableReason>| {
+            providers::Provider {
+                id: id.into(),
+                label: id.into(),
+                available,
+                models: Vec::new(),
+                model_names: BTreeMap::new(),
+                efforts: Vec::new(),
+                commands: Vec::new(),
+                usage: None,
+                unavailable_reason: unavailable_reason.map(Box::new),
+            }
+        };
+
+        let mut state = WorkspaceState::default();
+        state.providers.providers = vec![
+            mk(
+                "ready",
+                true,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::NotInstalled,
+                )),
+            ),
+            mk(
+                "openai",
+                false,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::NotSupported,
+                )),
+            ),
+            mk(
+                "opencode",
+                false,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::NotInstalled,
+                )),
+            ),
+            mk(
+                "google",
+                false,
+                Some(providers::UnavailableReason::old_cli("1.0.0", "1.6.1")),
+            ),
+            mk(
+                "off",
+                false,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::Disabled,
+                )),
+            ),
+            mk(
+                "signin",
+                false,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::SignInRequired,
+                )),
+            ),
+            mk(
+                "slow",
+                false,
+                Some(providers::UnavailableReason::new(
+                    providers::UnavailableCode::TimedOut,
+                )),
+            ),
+            mk(
+                "refused-clean",
+                false,
+                Some(providers::UnavailableReason::with_message(
+                    providers::UnavailableCode::Refused,
+                    "account quota reached",
+                )),
+            ),
+            mk(
+                "refused-dirty",
+                false,
+                Some(providers::UnavailableReason::with_message(
+                    providers::UnavailableCode::Refused,
+                    "acpx rejected ACP handshake",
+                )),
+            ),
+            mk("legacy", false, None),
+        ];
+        state.settings.providers.push(ProviderConfig {
+            id: "off".into(),
+            enabled: false,
+            command: String::new(),
+            default_model: String::new(),
+            default_effort: String::new(),
+        });
+        state.settings.providers.push(ProviderConfig {
+            id: "zcode".into(),
+            enabled: false,
+            command: String::new(),
+            default_model: String::new(),
+            default_effort: String::new(),
+        });
+
+        let listed = run_connector(&state, Some("chief"), &["provider", "list"], &[], "").unwrap();
+        let Plan::Print(text) = listed else {
+            panic!("expected print");
+        };
+
+        let lower = text.to_ascii_lowercase();
+        assert!(!lower.contains("acp"), "{text}");
+        assert!(!lower.contains("acpx"), "{text}");
+
+        let line = |id: &str| -> &str {
+            text.lines()
+                .find(|l| l.starts_with(&format!("{id}  ")))
+                .unwrap_or_else(|| panic!("missing line for {id} in:\n{text}"))
+        };
+
+        assert_eq!(line("ready"), "ready  enabled  available");
+        assert_eq!(line("legacy"), "legacy  enabled  unavailable");
+        assert_eq!(
+            line("zcode"),
+            "zcode  disabled  unavailable  (turned off in Settings)"
+        );
+
+        for (id, enabled, expected_summary) in [
+            (
+                "openai",
+                "enabled",
+                "not yet supported (CLI cannot take session rules yet)",
+            ),
+            ("opencode", "enabled", "CLI not installed"),
+            ("google", "enabled", "CLI v1.0.0 is too old (needs v1.6.1+)"),
+            ("off", "disabled", "turned off in Settings"),
+            ("signin", "enabled", "sign in with its CLI"),
+            (
+                "slow",
+                "enabled",
+                "did not respond in time; check CLI sign-in",
+            ),
+            (
+                "refused-clean",
+                "enabled",
+                "provider refused request: account quota reached",
+            ),
+            ("refused-dirty", "enabled", "provider refused the request"),
+        ] {
+            assert_eq!(
+                line(id),
+                format!("{id}  {enabled}  unavailable  ({expected_summary})"),
+                "{id}"
+            );
+        }
     }
 
     #[test]
