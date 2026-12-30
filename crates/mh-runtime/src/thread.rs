@@ -29,6 +29,8 @@ pub(crate) struct TurnProgress {
     pub heard_ids: Vec<String>,
     pub reply_group: Option<String>,
     pub streaming_msg_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_streamed_msg_id: Option<String>,
     pub chief_msg_id: Option<String>,
 }
 

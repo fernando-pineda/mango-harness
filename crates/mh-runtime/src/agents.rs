@@ -2975,6 +2975,11 @@ struct TurnPlan {
     task_run: Option<TaskRunContext>,
 }
 
+struct RunOutcome {
+    turn: Turn,
+    streamed_msg_id: Option<String>,
+}
+
 enum Next {
     Turn(Box<TurnPlan>),
     Rest { checks: bool },
@@ -3359,16 +3364,16 @@ impl Worker {
 
     async fn finish_worker_turn(
         &mut self,
-        result: Result<Turn, ProviderError>,
+        result: Result<RunOutcome, ProviderError>,
         heard: Vec<String>,
         reply_group: Option<String>,
         group_batch: Option<String>,
         task_run: Option<TaskRunContext>,
     ) {
-        if matches!(&result, Ok(turn) if matches!(turn.end, End::Detached { .. })) {
+        if matches!(&result, Ok(out) if matches!(out.turn.end, End::Detached { .. })) {
             return;
         }
-        let ended = |end| matches!(&result, Ok(turn) if turn.end == end);
+        let ended = |end| matches!(&result, Ok(out) if out.turn.end == end);
         let (done, open, steered) = (ended(End::Done), ended(End::Open), ended(End::Steered));
         let pre_stop = self.stop.has_changed().unwrap_or(true);
         let interrupted_for_steer = steered || (!pre_stop && ended(End::Cancelled));
@@ -3446,15 +3451,29 @@ impl Worker {
                     }
                     return;
                 }
-                Ok(turn) => {
+                Ok(RunOutcome {
+                    turn,
+                    streamed_msg_id,
+                }) => {
                     let trimmed = turn.text.trim().to_owned();
                     let suppressed = reply_group.is_some() && is_no_reply(&trimmed);
                     let mut posted_msg_id = None;
                     if !trimmed.is_empty() && !suppressed {
-                        let already_logged = desk.agent.messages.last().is_some_and(|m| {
-                            m.sender == AgentMessageSender::Agent && m.text.trim() == trimmed
+                        // Reuse the exact AgentMessage streamed during this turn (if any) so
+                        // multi-segment turns (pre-tool text + tool + final answer) or turns
+                        // interleaved with queued notices never clone `turn.text` as a second
+                        // assistant message.
+                        let existing_id = streamed_msg_id.as_deref().and_then(|mid| {
+                            desk.agent
+                                .messages
+                                .iter()
+                                .rev()
+                                .find(|m| m.id == mid && m.sender == AgentMessageSender::Agent)
+                                .map(|m| m.id.clone())
                         });
-                        if !already_logged {
+                        if let Some(id) = existing_id {
+                            posted_msg_id = Some(id);
+                        } else {
                             let msg = AgentMessage {
                                 id: unique("am"),
                                 sender: AgentMessageSender::Agent,
@@ -3472,8 +3491,6 @@ impl Worker {
                                 agent: agent_id.clone(),
                                 message: Box::new(msg),
                             });
-                        } else {
-                            posted_msg_id = desk.agent.messages.last().map(|m| m.id.clone());
                         }
                         if let Some(group_id) = reply_group.as_ref() {
                             let gmsg = GroupMessage {
@@ -3580,7 +3597,7 @@ impl Worker {
         asked: Option<(Need, Input)>,
         heard: &[String],
         reply_group: Option<&str>,
-    ) -> Result<Turn, ProviderError> {
+    ) -> Result<RunOutcome, ProviderError> {
         self.run_inner(asked, None, heard, reply_group).await
     }
 
@@ -3590,7 +3607,7 @@ impl Worker {
         progress: TurnProgress,
         heard: &[String],
         reply_group: Option<&str>,
-    ) -> Result<Turn, ProviderError> {
+    ) -> Result<RunOutcome, ProviderError> {
         self.run_inner(None, Some((prompt, progress)), heard, reply_group)
             .await
     }
@@ -3601,7 +3618,7 @@ impl Worker {
         resuming: Option<(Option<(u64, AcpResponse)>, TurnProgress)>,
         heard: &[String],
         reply_group: Option<&str>,
-    ) -> Result<Turn, ProviderError> {
+    ) -> Result<RunOutcome, ProviderError> {
         let runtime = self.runtime.clone();
         let desk = self.desk.clone();
         let children = &mut self.children;
@@ -3620,12 +3637,15 @@ impl Worker {
         };
         let undecided = undecided.filter(|_| asked.is_some());
         let notice = undecided.as_ref().map(Asked::notice);
+        let stream_to_agent_chat = reply_group.is_none();
         let mut last_activity: Option<ChiefActivity> = None;
-        let mut streaming_msg_id: Option<String> = resuming
+        let mut active_msg_id: Option<String> = resuming
             .as_ref()
             .and_then(|(_, progress)| progress.streaming_msg_id.clone());
-        let streaming_ref = Arc::new(Mutex::new(streaming_msg_id.clone()));
-        let streaming_cb = streaming_ref.clone();
+        let mut last_streamed_msg_id: Option<String> = resuming
+            .as_ref()
+            .and_then(|(_, progress)| progress.last_streamed_msg_id.clone())
+            .or_else(|| active_msg_id.clone());
         let mut set_activity = |activity: ChiefActivity| {
             if last_activity.as_ref() != Some(&activity) {
                 last_activity = Some(activity.clone());
@@ -3636,150 +3656,163 @@ impl Worker {
                 });
             }
         };
-        let mut on = |step: Step<'_>| match step {
-            Step::Acted => {
-                if let Some(gate) = &decision {
-                    runtime.update(&desk, |desk| desk.papers.forget(gate));
-                }
-            }
-            _ if stop.has_changed().unwrap_or(true) => {}
-            Step::Thinking { text } => {
-                set_activity(ChiefActivity {
-                    kind: ActivityKind::Thinking,
-                    target: None,
-                });
-                runtime.record_thinking_chunk(&desk, text);
-            }
-            Step::Text { text, .. } if !text.is_empty() => {
-                runtime.finish_active_thinking(&desk);
-                set_activity(ChiefActivity {
-                    kind: ActivityKind::Replying,
-                    target: None,
-                });
-                if let Some(mid) = &streaming_msg_id {
-                    let mut locked = lock(&desk);
-                    if let Some(m) = locked
-                        .agent
-                        .messages
-                        .iter_mut()
-                        .rev()
-                        .find(|m| &m.id == mid)
-                    {
-                        m.text.push_str(text);
+        let turn = {
+            let mut on = |step: Step<'_>| match step {
+                Step::Acted => {
+                    if let Some(gate) = &decision {
+                        runtime.update(&desk, |desk| desk.papers.forget(gate));
                     }
-                    runtime.emit_agent(Event::AgentTextAppended {
-                        agent: agent_id.clone(),
-                        id: mid.clone(),
-                        text: text.to_owned(),
+                }
+                _ if stop.has_changed().unwrap_or(true) => {}
+                Step::Thinking { text } => {
+                    set_activity(ChiefActivity {
+                        kind: ActivityKind::Thinking,
+                        target: None,
                     });
-                } else {
-                    let mid = unique("am");
-                    let msg = AgentMessage {
-                        id: mid.clone(),
-                        sender: AgentMessageSender::Agent,
-                        text: text.to_owned(),
-                        at: now_ms(),
-                        attachments: Vec::new(),
-                        error: None,
-                        scheduled_run: None,
-                        agent_completion: None,
-                        reply_to: None,
-                    };
-                    lock(&desk).agent.messages.push(msg.clone());
-                    runtime.emit_agent(Event::AgentMessageUpserted {
-                        agent: agent_id.clone(),
-                        message: Box::new(msg),
-                    });
-                    streaming_msg_id = Some(mid.clone());
-                    *lock(&streaming_cb) = Some(mid);
+                    runtime.record_thinking_chunk(&desk, text);
                 }
-            }
-            Step::Tool {
-                kind,
-                activity,
-                call,
-            } => {
-                if starts_work(kind) {
-                    runtime.advance(&desk, Status::Running, None);
-                }
-                if let Some(activity) = activity {
-                    set_activity(activity);
-                }
-                if let Some(call) = call {
-                    runtime.record_tool_call(&desk, call);
-                } else {
+                Step::Text { text, .. } if !text.is_empty() => {
                     runtime.finish_active_thinking(&desk);
+                    set_activity(ChiefActivity {
+                        kind: ActivityKind::Replying,
+                        target: None,
+                    });
+                    if !stream_to_agent_chat {
+                        return;
+                    }
+                    if let Some(mid) = &active_msg_id {
+                        let mut locked = lock(&desk);
+                        if let Some(m) = locked
+                            .agent
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| &m.id == mid)
+                        {
+                            m.text.push_str(text);
+                        }
+                        runtime.emit_agent(Event::AgentTextAppended {
+                            agent: agent_id.clone(),
+                            id: mid.clone(),
+                            text: text.to_owned(),
+                        });
+                        last_streamed_msg_id = Some(mid.clone());
+                    } else {
+                        let mid = unique("am");
+                        let msg = AgentMessage {
+                            id: mid.clone(),
+                            sender: AgentMessageSender::Agent,
+                            text: text.to_owned(),
+                            at: now_ms(),
+                            attachments: Vec::new(),
+                            error: None,
+                            scheduled_run: None,
+                            agent_completion: None,
+                            reply_to: None,
+                        };
+                        lock(&desk).agent.messages.push(msg.clone());
+                        runtime.emit_agent(Event::AgentMessageUpserted {
+                            agent: agent_id.clone(),
+                            message: Box::new(msg),
+                        });
+                        active_msg_id = Some(mid.clone());
+                        last_streamed_msg_id = Some(mid);
+                    }
                 }
-            }
-            Step::ToolFailed {
-                call: Some(call), ..
-            } => {
-                runtime.record_tool_call(&desk, call);
-            }
-            Step::Plan {
-                steps,
-                done,
-                active,
-                total,
-            } if total > 0 => {
-                let status = if active || done > 0 {
-                    Status::Running
-                } else {
-                    lock(&desk).agent.status
-                };
-                let percent = (done * 100 / total) as u8;
-                runtime.advance_plan(&desk, status, (done > 0).then_some(percent), steps);
-            }
-            Step::Subagent { id, title, state } => {
-                runtime.follow(&desk, children, id, title, state);
-            }
-            Step::SubagentActivity { id, activity } => {
-                runtime.follow_activity(&desk, children, id, activity);
-            }
-            Step::Background(true) => runtime.advance(&desk, Status::Running, None),
-            Step::Said(text) if !text.is_empty() => {
-                runtime.update(&desk, |desk| runtime.hear_answer(desk, text));
-            }
-            Step::Quota(status) => runtime.observe_quota(&provider, status),
-            _ => {}
-        };
-        let mut stop = self.stop.clone();
-        let mut steer = self.steer.clone();
-        let turn = match resuming {
-            Some((prompt, progress)) => {
-                self.conversation
-                    .resume_turn(
-                        prompt,
-                        progress,
-                        &mut stop,
-                        Some(&mut steer),
-                        &self.wake,
-                        &mut on,
-                    )
-                    .await?
-            }
-            None => {
-                self.conversation
-                    .turn(
-                        asked,
-                        notice.as_deref(),
-                        &mut stop,
-                        Some(&mut steer),
-                        &self.wake,
-                        &mut on,
-                    )
-                    .await?
+                Step::Tool {
+                    kind,
+                    activity,
+                    call,
+                } => {
+                    if starts_work(kind) {
+                        runtime.advance(&desk, Status::Running, None);
+                    }
+                    if let Some(activity) = activity {
+                        set_activity(activity);
+                    }
+                    if let Some(call) = call {
+                        runtime.record_tool_call(&desk, call);
+                    } else {
+                        runtime.finish_active_thinking(&desk);
+                    }
+                }
+                Step::ToolFailed {
+                    call: Some(call), ..
+                } => {
+                    runtime.record_tool_call(&desk, call);
+                }
+                Step::Plan {
+                    steps,
+                    done,
+                    active,
+                    total,
+                } if total > 0 => {
+                    let status = if active || done > 0 {
+                        Status::Running
+                    } else {
+                        lock(&desk).agent.status
+                    };
+                    let percent = (done * 100 / total) as u8;
+                    runtime.advance_plan(&desk, status, (done > 0).then_some(percent), steps);
+                }
+                Step::Subagent { id, title, state } => {
+                    runtime.follow(&desk, children, id, title, state);
+                }
+                Step::SubagentActivity { id, activity } => {
+                    runtime.follow_activity(&desk, children, id, activity);
+                }
+                Step::Background(true) => runtime.advance(&desk, Status::Running, None),
+                Step::Said(text) if !text.is_empty() => {
+                    // Close the active streaming bubble on segment completion so subsequent
+                    // background-work turns start a distinct AgentMessage, while preserving
+                    // `last_streamed_msg_id` so turn settlement does not clone it.
+                    active_msg_id = None;
+                    runtime.update(&desk, |desk| runtime.hear_answer(desk, text));
+                }
+                Step::Quota(status) => runtime.observe_quota(&provider, status),
+                _ => {}
+            };
+            let mut stop = self.stop.clone();
+            let mut steer = self.steer.clone();
+            match resuming {
+                Some((prompt, progress)) => {
+                    self.conversation
+                        .resume_turn(
+                            prompt,
+                            progress,
+                            &mut stop,
+                            Some(&mut steer),
+                            &self.wake,
+                            &mut on,
+                        )
+                        .await?
+                }
+                None => {
+                    self.conversation
+                        .turn(
+                            asked,
+                            notice.as_deref(),
+                            &mut stop,
+                            Some(&mut steer),
+                            &self.wake,
+                            &mut on,
+                        )
+                        .await?
+                }
             }
         };
         if matches!(turn.end, End::Detached { .. }) {
-            let final_streaming = lock(&streaming_ref).clone();
             self.conversation.record_detach_meta(
                 heard.to_vec(),
                 reply_group.map(str::to_owned),
-                final_streaming,
+                active_msg_id,
+                last_streamed_msg_id.clone(),
                 None,
             );
-            return Ok(turn);
+            return Ok(RunOutcome {
+                turn,
+                streamed_msg_id: last_streamed_msg_id,
+            });
         }
         if let Some(told) = undecided.filter(|_| turn.end != End::Cancelled) {
             lock(&self.desk).papers.forget(&told.gate);
@@ -3790,7 +3823,10 @@ impl Worker {
         if let Some(effort) = self.conversation.effort() {
             lock(&self.desk).agent.effort = Some(effort);
         }
-        Ok(turn)
+        Ok(RunOutcome {
+            turn,
+            streamed_msg_id: last_streamed_msg_id,
+        })
     }
 
     fn handle_rest_event(&mut self, event: RestEvent, opencode_live: &mut bool) {

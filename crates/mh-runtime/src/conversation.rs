@@ -506,12 +506,14 @@ impl Conversation {
         heard_ids: Vec<String>,
         reply_group: Option<String>,
         streaming_msg_id: Option<String>,
+        last_streamed_msg_id: Option<String>,
         chief_msg_id: Option<String>,
     ) {
         if let Some(progress) = self.thread.record.in_flight_turn.as_mut() {
             progress.heard_ids = heard_ids;
             progress.reply_group = reply_group;
             progress.streaming_msg_id = streaming_msg_id;
+            progress.last_streamed_msg_id = last_streamed_msg_id;
             progress.chief_msg_id = chief_msg_id;
             if let Err(error) = self.thread.save() {
                 tracing::error!(%error, key = self.key, "cannot store detach UI metadata");
@@ -857,6 +859,7 @@ impl Conversation {
                 heard_ids: Vec::new(),
                 reply_group: None,
                 streaming_msg_id: None,
+                last_streamed_msg_id: None,
                 chief_msg_id: None,
             };
             let seq = if let Some(live) = self.live.take() {

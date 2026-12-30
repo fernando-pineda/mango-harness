@@ -202,9 +202,9 @@ pub(crate) fn advance_after_acp_turn(
             }
             if kind == "assistant" {
                 let text = read_assistant_text(&conn, session_id, id);
-                if text.trim() == expected {
+                let trimmed = text.trim();
+                if trimmed == expected || trimmed.ends_with(expected) {
                     matched_idx = Some(idx);
-                    break;
                 }
             }
         }
@@ -1317,5 +1317,50 @@ mod tests {
         assert!(has_pending_background_work(&db, "ses_root", Some(0)));
         let poll = poll_session(&db, "ses_root", 0, &HashSet::new()).unwrap();
         assert_eq!(poll.children[0].state, SubagentState::Running);
+    }
+
+    #[test]
+    fn advance_after_acp_turn_matches_pre_tool_plus_closing_assistant_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        let conn = create_test_db(&db);
+        insert_session(&conn, "ses_root", None, None, Some(100), None, None);
+        insert_msg(&conn, "m_u1", "ses_root", "user", 1, json!({}));
+        insert_msg(
+            &conn,
+            "m_a1",
+            "ses_root",
+            "assistant",
+            2,
+            json!({"time": {"completed": 110}}),
+        );
+        insert_part(
+            &conn,
+            "m_a1",
+            "ses_root",
+            0,
+            "text",
+            json!({"type": "text", "text": "Checking repo..."}),
+        );
+        insert_part(
+            &conn,
+            "m_a1",
+            "ses_root",
+            1,
+            "text",
+            json!({"type": "text", "text": "PR #2 is ready."}),
+        );
+        insert_msg(
+            &conn,
+            "m_i1",
+            "ses_root",
+            "idle",
+            3,
+            json!({"outcome": "succeeded"}),
+        );
+
+        let advanced =
+            advance_after_acp_turn(&db, "ses_root", 0, &[], Some("PR #2 is ready.")).unwrap();
+        assert_eq!(advanced, 3);
     }
 }

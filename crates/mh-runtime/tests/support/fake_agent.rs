@@ -429,6 +429,11 @@ impl Fake {
                     self.say(&session, &rest.replace("\\n", "\n"));
                     spoke = true;
                 }
+                "say_id" => {
+                    let (id, body) = rest.split_once(' ').unwrap_or((rest, ""));
+                    say(&session, id, &body.replace("\\n", "\n"));
+                    spoke = true;
+                }
                 "notice" => update(
                     &session,
                     json!({
