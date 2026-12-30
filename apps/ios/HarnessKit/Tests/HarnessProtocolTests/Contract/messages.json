@@ -1895,7 +1895,37 @@
                   "input_hint": "[instructions]"
                 }
               ],
-              "usage": null
+              "usage": null,
+              "unavailable_reason": {
+                "code": "old_cli",
+                "reported": "1.0.0",
+                "needed": "1.6.1"
+              }
+            },
+            {
+              "id": "openai",
+              "label": "openai",
+              "available": true,
+              "models": [
+                "claude-haiku-4.5"
+              ],
+              "model_names": {
+                "claude-haiku-4.5": "Claude Haiku 4.5"
+              },
+              "efforts": [],
+              "commands": [
+                {
+                  "name": "compact",
+                  "description": "Compact the conversation",
+                  "input_hint": "[instructions]"
+                }
+              ],
+              "usage": {
+                "used_pct": 10,
+                "window": "5 h",
+                "resets_at": null,
+                "windows": []
+              }
             }
           ],
           "registry": [

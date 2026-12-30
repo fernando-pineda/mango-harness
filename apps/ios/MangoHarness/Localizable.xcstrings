@@ -2010,6 +2010,46 @@
         }
       }
     },
+    "CLI could not be started": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo iniciar la CLI"
+          }
+        }
+      }
+    },
+    "CLI is not installed on the daemon machine": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La CLI no está instalada en la máquina del daemon"
+          }
+        }
+      }
+    },
+    "CLI v%@ is too old; needs v%@ or newer": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La CLI v%1$@ es muy antigua; requiere v%2$@ o superior"
+          }
+        }
+      }
+    },
+    "CLI version is too old for session rules": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La versión de la CLI es muy antigua para las reglas de sesión"
+          }
+        }
+      }
+    },
     "Calm": {
       "localizations": {
         "es": {
@@ -2422,6 +2462,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Configurar"
+          }
+        }
+      }
+    },
+    "Configured command has an unclosed quote": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando configurado tiene una comilla sin cerrar"
           }
         }
       }
@@ -3182,6 +3232,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Diamante"
+          }
+        }
+      }
+    },
+    "Did not respond in time; check that its CLI is signed in": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No respondió a tiempo; revisa que su CLI tenga la sesión iniciada"
+          }
+        }
+      }
+    },
+    "Disabled": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivado"
           }
         }
       }
@@ -5022,6 +5092,16 @@
         }
       }
     },
+    "No models available; check its API key or CLI login": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay modelos disponibles; revisa su clave o inicio de sesión en la CLI"
+          }
+        }
+      }
+    },
     "No open comments": {
       "localizations": {
         "es": {
@@ -5128,6 +5208,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "No disponible"
+          }
+        }
+      }
+    },
+    "Not installed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No instalado"
+          }
+        }
+      }
+    },
+    "Not yet supported: its CLI cannot apply session rules yet": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aún no compatible: su CLI todavía no acepta las reglas de sesión"
           }
         }
       }
@@ -5288,6 +5388,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Solo responden los bots mencionados. El supervisor despierta una vez al terminar todos."
+          }
+        }
+      }
+    },
+    "Only starts with its default command because of session rules": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo inicia con su comando predeterminado por las reglas de sesión"
           }
         }
       }
@@ -5868,6 +5978,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "Comandos del proveedor"
+          }
+        }
+      }
+    },
+    "Provider failed to respond; check the daemon log": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor no respondió; revisa el registro del daemon"
+          }
+        }
+      }
+    },
+    "Provider is currently unavailable; check the daemon log": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor no está disponible; revisa el registro del daemon"
+          }
+        }
+      }
+    },
+    "Provider refused the request": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor rechazó la petición"
+          }
+        }
+      }
+    },
+    "Provider refused the request: %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El proveedor rechazó la petición: %@"
           }
         }
       }
@@ -7032,6 +7182,16 @@
         }
       }
     },
+    "Session rules could not be applied; check the daemon log": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron aplicar las reglas de sesión; revisa el registro del daemon"
+          }
+        }
+      }
+    },
     "Settings": {
       "localizations": {
         "es": {
@@ -7118,6 +7278,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tímido"
+          }
+        }
+      }
+    },
+    "Sign in with its CLI to use this provider": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia sesión en su CLI para usar este proveedor"
           }
         }
       }
@@ -7932,12 +8102,32 @@
         }
       }
     },
+    "Turned off in Settings": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desactivado en Configuración"
+          }
+        }
+      }
+    },
     "URL or command": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "URL o comando"
+          }
+        }
+      }
+    },
+    "Unavailable": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disponible"
           }
         }
       }

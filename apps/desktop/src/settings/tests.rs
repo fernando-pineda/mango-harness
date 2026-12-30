@@ -842,6 +842,204 @@ fn providers_screen_explains_without_selections() {
 }
 
 #[test]
+fn providers_screen_shows_localized_unavailable_reasons() {
+    use mh_protocol::providers::{Provider, UnavailableCode, UnavailableReason};
+
+    let test_provider = |id: &str, label: &str, reason: UnavailableReason| Provider {
+        id: id.into(),
+        label: label.into(),
+        available: false,
+        models: Vec::new(),
+        model_names: Default::default(),
+        efforts: Vec::new(),
+        commands: Vec::new(),
+        usage: None,
+        unavailable_reason: Some(Box::new(reason)),
+    };
+
+    for (lang, expected, statuses) in [
+        (
+            Lang::En,
+            [
+                (
+                    "provider-unavailable-reason-openai",
+                    "Not yet supported: its CLI cannot apply session rules yet",
+                ),
+                (
+                    "provider-unavailable-reason-opencode",
+                    "CLI is not installed on the daemon machine",
+                ),
+                (
+                    "provider-unavailable-reason-zcode",
+                    "CLI v0.115.0 is too old; needs v0.118.5 or newer",
+                ),
+                (
+                    "provider-unavailable-reason-disabled-test",
+                    "Turned off in Settings",
+                ),
+                (
+                    "provider-unavailable-reason-signin-test",
+                    "Sign in with its CLI to use this provider",
+                ),
+                (
+                    "provider-unavailable-reason-refused-test",
+                    "Provider refused the request: quota exceeded",
+                ),
+            ],
+            ["Disabled", "Not installed", "Unavailable"],
+        ),
+        (
+            Lang::Es,
+            [
+                (
+                    "provider-unavailable-reason-openai",
+                    "Aún no compatible: su CLI todavía no acepta las reglas de sesión",
+                ),
+                (
+                    "provider-unavailable-reason-opencode",
+                    "La CLI no está instalada en la máquina del daemon",
+                ),
+                (
+                    "provider-unavailable-reason-zcode",
+                    "La CLI v0.115.0 es muy antigua; requiere v0.118.5 o superior",
+                ),
+                (
+                    "provider-unavailable-reason-disabled-test",
+                    "Desactivado en Configuración",
+                ),
+                (
+                    "provider-unavailable-reason-signin-test",
+                    "Inicia sesión en su CLI para usar este proveedor",
+                ),
+                (
+                    "provider-unavailable-reason-refused-test",
+                    "El proveedor rechazó la petición: quota exceeded",
+                ),
+            ],
+            ["Desactivado", "No instalado", "No disponible"],
+        ),
+    ] {
+        let mut state = AppState::demo_in(lang);
+        state.edit_offline(|ws| {
+            for p in &mut ws.providers.providers {
+                match p.id.as_str() {
+                    "anthropic" => {
+                        // Even if a stale reason is present, an available provider must not show it.
+                        p.available = true;
+                        p.unavailable_reason =
+                            Some(Box::new(UnavailableReason::new(UnavailableCode::Failed)));
+                    }
+                    "openai" => {
+                        p.available = false;
+                        p.models.clear();
+                        p.usage = None;
+                        p.unavailable_reason = Some(Box::new(UnavailableReason::new(
+                            UnavailableCode::NotSupported,
+                        )));
+                    }
+                    "opencode" => {
+                        p.available = false;
+                        p.models.clear();
+                        p.usage = None;
+                        p.unavailable_reason = Some(Box::new(UnavailableReason::new(
+                            UnavailableCode::NotInstalled,
+                        )));
+                    }
+                    "zcode" => {
+                        p.available = false;
+                        p.models.clear();
+                        p.usage = None;
+                        p.unavailable_reason =
+                            Some(Box::new(UnavailableReason::old_cli("0.115.0", "0.118.5")));
+                    }
+                    _ => {}
+                }
+            }
+            ws.providers.providers.push(test_provider(
+                "disabled-test",
+                "Disabled Provider",
+                UnavailableReason::new(UnavailableCode::Disabled),
+            ));
+            ws.providers.providers.push(test_provider(
+                "signin-test",
+                "SignIn Provider",
+                UnavailableReason::new(UnavailableCode::SignInRequired),
+            ));
+            ws.providers.providers.push(test_provider(
+                "refused-test",
+                "Refused Provider",
+                UnavailableReason::with_message(UnavailableCode::Refused, "quota exceeded"),
+            ));
+        });
+        open(&mut state, SettingsSection::Providers);
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.exiting
+                    || e.key.as_deref() != Some("provider-unavailable-reason-anthropic")),
+            "available provider should not render unavailable reason ({lang:?})"
+        );
+        for status in statuses {
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| !e.exiting && e.text.as_deref() == Some(status)),
+                "missing status {status:?} ({lang:?})"
+            );
+        }
+        for (key, want) in expected {
+            let shown = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .and_then(|e| e.text.as_deref());
+            assert_eq!(shown, Some(want), "{key} ({lang:?})");
+            assert!(
+                !want.to_lowercase().contains("acp"),
+                "reason must not mention ACP: {want:?}"
+            );
+        }
+    }
+
+    let all_reasons = [
+        UnavailableReason::new(UnavailableCode::Disabled),
+        UnavailableReason::new(UnavailableCode::NotSupported),
+        UnavailableReason::new(UnavailableCode::NotInstalled),
+        UnavailableReason::new(UnavailableCode::InvalidCommand),
+        UnavailableReason::new(UnavailableCode::CustomCommand),
+        UnavailableReason::new(UnavailableCode::OldCli),
+        UnavailableReason::old_cli("0.115.0", "0.118.5"),
+        UnavailableReason::new(UnavailableCode::SignInRequired),
+        UnavailableReason::new(UnavailableCode::TimedOut),
+        UnavailableReason::new(UnavailableCode::NoModels),
+        UnavailableReason::new(UnavailableCode::StartFailed),
+        UnavailableReason::new(UnavailableCode::RulesFailed),
+        UnavailableReason::new(UnavailableCode::Refused),
+        UnavailableReason::with_message(UnavailableCode::Refused, "rate limited"),
+        UnavailableReason::new(UnavailableCode::Failed),
+        UnavailableReason::with_message(UnavailableCode::Failed, "unexpected exit"),
+        UnavailableReason::new(UnavailableCode::Unknown),
+        UnavailableReason::with_message(UnavailableCode::Unknown, "temporary issue"),
+    ];
+    for lang in Lang::ALL {
+        for reason in &all_reasons {
+            let status = texts::provider_unavailable_status(lang, Some(reason));
+            let text = texts::provider_unavailable_reason(lang, reason);
+            assert!(!status.to_lowercase().contains("acp"), "{status:?}");
+            assert!(!text.to_lowercase().contains("acp"), "{text:?}");
+        }
+        let fallback_status = texts::provider_unavailable_status(lang, None);
+        assert!(
+            !fallback_status.to_lowercase().contains("acp"),
+            "{fallback_status:?}"
+        );
+    }
+}
+
+#[test]
 fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
     let mut state = AppState::demo();
     state.edit_offline(|ws| {
@@ -856,6 +1054,7 @@ fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
                 efforts: Vec::new(),
                 commands: Vec::new(),
                 usage: None,
+                unavailable_reason: None,
             });
     });
     open(&mut state, SettingsSection::Providers);

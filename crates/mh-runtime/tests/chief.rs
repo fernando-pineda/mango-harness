@@ -594,3 +594,108 @@ async fn chief_tracks_active_subagents_and_clears_them_when_idle() {
         "chief subagents must clear once Chief finishes and goes idle"
     );
 }
+
+#[tokio::test]
+async fn provider_refresh_records_unavailable_reasons_and_clears_on_recovery() {
+    use mh_core::Hub;
+    use mh_protocol::providers::UnavailableCode;
+    use mh_protocol::settings::Event as SettingsEvent;
+
+    let world = World::with("resume", options(), |state| {
+        for cfg in &mut state.settings.providers {
+            match cfg.id.as_str() {
+                "openai" => {
+                    cfg.enabled = true;
+                }
+                "google" => {
+                    cfg.enabled = false;
+                }
+                "opencode" => {
+                    cfg.enabled = true;
+                    cfg.command = "/nonexistent/opencode".to_owned();
+                }
+                "zcode" => {
+                    cfg.enabled = true;
+                    cfg.command = "zcode 'unclosed".to_owned();
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+
+    Providers(world.runtime.clone())
+        .handle(providers::Command::RefreshUsage)
+        .await
+        .unwrap();
+
+    world
+        .until("all providers checked with unavailable reasons", |state| {
+            let find = |id: &str| state.providers.providers.iter().find(|p| p.id == id);
+            let anthropic = find("anthropic")?;
+            let openai = find("openai")?;
+            let google = find("google")?;
+            let opencode = find("opencode")?;
+            let zcode = find("zcode")?;
+            (anthropic.available
+                && anthropic.unavailable_reason.is_none()
+                && !openai.available
+                && openai.unavailable_reason.as_deref().map(|r| r.code)
+                    == Some(UnavailableCode::NotSupported)
+                && !google.available
+                && google.unavailable_reason.as_deref().map(|r| r.code)
+                    == Some(UnavailableCode::Disabled)
+                && !opencode.available
+                && opencode.unavailable_reason.as_deref().map(|r| r.code)
+                    == Some(UnavailableCode::NotInstalled)
+                && !zcode.available
+                && zcode.unavailable_reason.as_deref().map(|r| r.code)
+                    == Some(UnavailableCode::InvalidCommand))
+            .then_some(())
+        })
+        .await;
+
+    // Re-enabling google preserves its fake command and clears unavailable_reason on recovery.
+    let mut google_cfg = world
+        .state()
+        .settings
+        .providers
+        .into_iter()
+        .find(|p| p.id == "google")
+        .unwrap();
+    google_cfg.enabled = true;
+    world
+        .hub
+        .emit(mh_protocol::Event::Settings(SettingsEvent::Provider(
+            google_cfg,
+        )));
+    world
+        .until("google recovers and clears unavailable_reason", |state| {
+            state
+                .providers
+                .providers
+                .iter()
+                .find(|p| p.id == "google")
+                .filter(|p| p.available && p.unavailable_reason.is_none())
+                .map(|_| ())
+        })
+        .await;
+
+    // Breaking a previously available provider marks it unavailable with a reason.
+    world.reach("broken");
+    Providers(world.runtime.clone())
+        .handle(providers::Command::RefreshUsage)
+        .await
+        .unwrap();
+    world
+        .until("anthropic failure records unavailable_reason", |state| {
+            state
+                .providers
+                .providers
+                .iter()
+                .find(|p| p.id == "anthropic")
+                .filter(|p| !p.available && p.unavailable_reason.is_some())
+                .map(|_| ())
+        })
+        .await;
+}

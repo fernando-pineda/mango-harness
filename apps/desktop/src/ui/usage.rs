@@ -506,6 +506,7 @@ mod tests {
             efforts: Vec::new(),
             commands: Vec::new(),
             usage: None,
+            unavailable_reason: None,
         };
 
         let sonnet = model_display(

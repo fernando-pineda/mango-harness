@@ -129,6 +129,43 @@ fn settings_provider_registry(s: &mut AppState) {
     s.settings.providers_tab = 1;
 }
 
+fn settings_providers_unavailable(s: &mut AppState) {
+    use mh_protocol::providers::{UnavailableCode, UnavailableReason};
+    bots_v2_home(s);
+    settings::scenes::settings_providers(s);
+    s.settings.providers_tab = 0;
+    s.edit_offline(|state| {
+        for p in &mut state.providers.providers {
+            match p.id.as_str() {
+                "openai" => {
+                    p.available = false;
+                    p.models.clear();
+                    p.usage = None;
+                    p.unavailable_reason = Some(Box::new(UnavailableReason::new(
+                        UnavailableCode::NotSupported,
+                    )));
+                }
+                "opencode" => {
+                    p.available = false;
+                    p.models.clear();
+                    p.usage = None;
+                    p.unavailable_reason = Some(Box::new(UnavailableReason::new(
+                        UnavailableCode::NotInstalled,
+                    )));
+                }
+                "zcode" => {
+                    p.available = false;
+                    p.models.clear();
+                    p.usage = None;
+                    p.unavailable_reason =
+                        Some(Box::new(UnavailableReason::old_cli("0.115.0", "0.118.5")));
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
 fn bots_v2_paused(s: &mut AppState) {
     bots_v2_home(s);
     s.edit_offline(|state| {
@@ -339,6 +376,7 @@ pub const SCENES: &[Scene] = scenes! {
     "settings-general" => settings::scenes::settings_general,
     "settings-projects" => settings::scenes::settings_projects,
     "settings-providers" => settings::scenes::settings_providers,
+    "settings-providers-unavailable" => settings_providers_unavailable,
     "settings-connectors" => settings::scenes::settings_connectors,
     "settings-connector-tools" => settings::scenes::settings_connector_tools,
     "settings-connector-asks" => settings::scenes::settings_connector_asks,

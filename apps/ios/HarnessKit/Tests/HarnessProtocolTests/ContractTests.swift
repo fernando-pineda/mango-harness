@@ -628,4 +628,48 @@ struct LeniencyTests {
                     group: "grp-1", mime: "audio/mp4", dataB64: "AAECAw==", replyTo: "gm-1")))
         #expect(groupAudioWith["reply_to"] as? String == "gm-1")
     }
+
+    @Test func providerUnavailableReasonDecodesLenientlyAndClearsWhenAvailable() throws {
+        let legacy = try Wire.decoder().decode(
+            Providers.Provider.self,
+            from: Data(
+                #"{"id":"anthropic","label":"Anthropic","available":true,"models":["claude-sonnet"]}"#
+                    .utf8))
+        #expect(legacy.unavailableReason == nil)
+
+        let oldCliJSON =
+            #"{"id":"google","label":"Google","available":false,"models":[],"unavailable_reason":{"code":"old_cli","reported":"1.0.0","needed":"1.6.1"}}"#
+        let oldCli = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(oldCliJSON.utf8))
+        #expect(
+            oldCli.unavailableReason
+                == Providers.UnavailableReason(
+                    code: .oldCli, message: nil, reported: "1.0.0", needed: "1.6.1"))
+        let encoded = try Wire.encoder().encode(oldCli)
+        let roundtrip = try Wire.decoder().decode(Providers.Provider.self, from: encoded)
+        #expect(roundtrip == oldCli)
+
+        let unknown = try Wire.decoder().decode(
+            Providers.UnavailableReason.self,
+            from: Data(#"{"code":"future_reason","message":"  rate limited  "}"#.utf8))
+        #expect(unknown.code == .unknown)
+        #expect(unknown.message == "  rate limited  ")
+        #expect(unknown.safeMessage == "rate limited")
+
+        let nullCode = try Wire.decoder().decode(
+            Providers.UnavailableReason.self,
+            from: Data(#"{"code":null,"message":"acp: reset"}"#.utf8))
+        #expect(nullCode.code == .unknown)
+        #expect(nullCode.safeMessage == nil)
+
+        var state = Providers.State()
+        let stale = try Wire.decoder().decode(
+            Providers.Provider.self,
+            from: Data(
+                #"{"id":"openai","label":"OpenAI","available":true,"models":["gpt-5"],"unavailable_reason":{"code":"not_supported"}}"#
+                    .utf8))
+        state.apply(.providerUpserted(stale))
+        #expect(state.providers.count == 1)
+        #expect(state.providers[0].unavailableReason == nil)
+    }
 }

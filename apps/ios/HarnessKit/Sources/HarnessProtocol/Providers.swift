@@ -52,6 +52,64 @@ public enum Providers {
         }
     }
 
+    public enum UnavailableCode: String, Model, Hashable, DefaultValue {
+        case disabled
+        case notSupported = "not_supported"
+        case notInstalled = "not_installed"
+        case invalidCommand = "invalid_command"
+        case customCommand = "custom_command"
+        case oldCli = "old_cli"
+        case signInRequired = "sign_in_required"
+        case timedOut = "timed_out"
+        case noModels = "no_models"
+        case startFailed = "start_failed"
+        case rulesFailed = "rules_failed"
+        case refused
+        case failed
+        case unknown
+
+        public static let defaultValue = UnavailableCode.unknown
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if container.decodeNil() {
+                self = .unknown
+                return
+            }
+            let raw = try container.decode(String.self)
+            self = Self(rawValue: raw) ?? .unknown
+        }
+    }
+
+    public struct UnavailableReason: Model {
+        @Default public var code: UnavailableCode
+        public var message: String?
+        public var reported: String?
+        public var needed: String?
+
+        public init(
+            code: UnavailableCode = .unknown,
+            message: String? = nil,
+            reported: String? = nil,
+            needed: String? = nil
+        ) {
+            self.code = code
+            self.message = message
+            self.reported = reported
+            self.needed = needed
+        }
+
+        public var safeMessage: String? {
+            guard let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !trimmed.isEmpty,
+                !trimmed.lowercased().contains("acp")
+            else {
+                return nil
+            }
+            return trimmed
+        }
+    }
+
     public struct Provider: Model, Identifiable {
         public var id: String
         @Default public var label: String
@@ -61,6 +119,7 @@ public enum Providers {
         @Default public var efforts: [String]
         @Default public var commands: [ProviderCommand]
         public var usage: Usage?
+        public var unavailableReason: UnavailableReason?
 
         public func modelDisplay(for model: String) -> ModelDisplay {
             Providers.modelDisplay(for: model, provider: self)
@@ -496,6 +555,9 @@ extension Providers.State {
         case .providerUpserted(let provider):
             var normalized = provider
             normalized.id = Providers.canonicalId(provider.id)
+            if normalized.available {
+                normalized.unavailableReason = nil
+            }
             var replaced = false
             var next: [Providers.Provider] = []
             for existing in providers {

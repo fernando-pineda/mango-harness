@@ -52,6 +52,7 @@ fn provider(
             resets_at: first.resets_at,
             windows,
         }),
+        unavailable_reason: None,
     }
 }
 

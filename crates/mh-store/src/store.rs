@@ -941,6 +941,7 @@ mod tests {
                 efforts: Vec::new(),
                 commands: Vec::new(),
                 usage: None,
+                unavailable_reason: None,
             });
         legacy
             .providers
@@ -954,6 +955,7 @@ mod tests {
                 efforts: Vec::new(),
                 commands: Vec::new(),
                 usage: None,
+                unavailable_reason: None,
             });
         legacy.settings.providers.push(settings::ProviderConfig {
             id: "fireworks".into(),

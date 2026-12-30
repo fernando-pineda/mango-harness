@@ -1,6 +1,7 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
 use mh_protocol::connectors::Credential;
+use mh_protocol::providers::{UnavailableCode, UnavailableReason};
 
 pub const SETTINGS: Text = Text::new("Settings", "Configuración");
 pub const CLOSE: Text = Text::new("Close Settings", "Cerrar Configuración");
@@ -239,6 +240,109 @@ pub const PROVIDERS_HOW: Text = Text::new(
 );
 pub const AVAILABLE: Text = Text::new("Ready", "Disponible");
 pub const UNAVAILABLE: Text = Text::new("Not installed", "No instalado");
+pub const STATUS_UNAVAILABLE: Text = Text::new("Unavailable", "No disponible");
+pub const STATUS_DISABLED: Text = Text::new("Disabled", "Desactivado");
+const REASON_DISABLED: Text = Text::new("Turned off in Settings", "Desactivado en Configuración");
+const REASON_NOT_SUPPORTED: Text = Text::new(
+    "Not yet supported: its CLI cannot apply session rules yet",
+    "Aún no compatible: su CLI todavía no acepta las reglas de sesión",
+);
+const REASON_NOT_INSTALLED: Text = Text::new(
+    "CLI is not installed on the daemon machine",
+    "La CLI no está instalada en la máquina del daemon",
+);
+const REASON_INVALID_COMMAND: Text = Text::new(
+    "Configured command has an unclosed quote",
+    "El comando configurado tiene una comilla sin cerrar",
+);
+const REASON_CUSTOM_COMMAND: Text = Text::new(
+    "Only starts with its default command because of session rules",
+    "Solo inicia con su comando predeterminado por las reglas de sesión",
+);
+const REASON_OLD_CLI_FALLBACK: Text = Text::new(
+    "CLI version is too old for session rules",
+    "La versión de la CLI es muy antigua para las reglas de sesión",
+);
+const REASON_SIGN_IN_REQUIRED: Text = Text::new(
+    "Sign in with its CLI to use this provider",
+    "Inicia sesión en su CLI para usar este proveedor",
+);
+const REASON_TIMED_OUT: Text = Text::new(
+    "Did not respond in time; check that its CLI is signed in",
+    "No respondió a tiempo; revisa que su CLI tenga la sesión iniciada",
+);
+const REASON_NO_MODELS: Text = Text::new(
+    "No models available; check its API key or CLI login",
+    "No hay modelos disponibles; revisa su clave o inicio de sesión en la CLI",
+);
+const REASON_START_FAILED: Text =
+    Text::new("CLI could not be started", "No se pudo iniciar la CLI");
+const REASON_RULES_FAILED: Text = Text::new(
+    "Session rules could not be applied; check the daemon log",
+    "No se pudieron aplicar las reglas de sesión; revisa el registro del daemon",
+);
+const REASON_REFUSED: Text = Text::new(
+    "Provider refused the request",
+    "El proveedor rechazó la petición",
+);
+const REASON_FAILED: Text = Text::new(
+    "Provider failed to respond; check the daemon log",
+    "El proveedor no respondió; revisa el registro del daemon",
+);
+const REASON_UNKNOWN: Text = Text::new(
+    "Provider is currently unavailable; check the daemon log",
+    "El proveedor no está disponible; revisa el registro del daemon",
+);
+
+pub fn provider_unavailable_status(lang: Lang, reason: Option<&UnavailableReason>) -> &'static str {
+    match reason.map(|r| &r.code) {
+        Some(UnavailableCode::Disabled) => STATUS_DISABLED.get(lang),
+        Some(UnavailableCode::NotInstalled) => UNAVAILABLE.get(lang),
+        _ => STATUS_UNAVAILABLE.get(lang),
+    }
+}
+
+pub fn provider_unavailable_reason(lang: Lang, reason: &UnavailableReason) -> String {
+    match &reason.code {
+        UnavailableCode::Disabled => REASON_DISABLED.get(lang).into(),
+        UnavailableCode::NotSupported => REASON_NOT_SUPPORTED.get(lang).into(),
+        UnavailableCode::NotInstalled => REASON_NOT_INSTALLED.get(lang).into(),
+        UnavailableCode::InvalidCommand => REASON_INVALID_COMMAND.get(lang).into(),
+        UnavailableCode::CustomCommand => REASON_CUSTOM_COMMAND.get(lang).into(),
+        UnavailableCode::OldCli => match (reason.reported.as_deref(), reason.needed.as_deref()) {
+            (Some(reported), Some(needed)) if !reported.is_empty() && !needed.is_empty() => {
+                match lang {
+                    En => format!("CLI v{reported} is too old; needs v{needed} or newer"),
+                    Es => {
+                        format!("La CLI v{reported} es muy antigua; requiere v{needed} o superior")
+                    }
+                }
+            }
+            _ => REASON_OLD_CLI_FALLBACK.get(lang).into(),
+        },
+        UnavailableCode::SignInRequired => REASON_SIGN_IN_REQUIRED.get(lang).into(),
+        UnavailableCode::TimedOut => REASON_TIMED_OUT.get(lang).into(),
+        UnavailableCode::NoModels => REASON_NO_MODELS.get(lang).into(),
+        UnavailableCode::StartFailed => REASON_START_FAILED.get(lang).into(),
+        UnavailableCode::RulesFailed => REASON_RULES_FAILED.get(lang).into(),
+        UnavailableCode::Refused => match reason.safe_message() {
+            Some(msg) => match lang {
+                En => format!("Provider refused the request: {msg}"),
+                Es => format!("El proveedor rechazó la petición: {msg}"),
+            },
+            None => REASON_REFUSED.get(lang).into(),
+        },
+        UnavailableCode::Failed => match reason.safe_message() {
+            Some(msg) => msg.to_owned(),
+            None => REASON_FAILED.get(lang).into(),
+        },
+        UnavailableCode::Unknown => match reason.safe_message() {
+            Some(msg) => msg.to_owned(),
+            None => REASON_UNKNOWN.get(lang).into(),
+        },
+    }
+}
+
 pub const OWN_MODEL: Text = Text::new("Provider's default", "El del proveedor");
 pub const NO_USAGE: Text = Text::new("No usage data", "Sin datos de consumo");
 pub const NO_DATA: Text = Text::new("No data", "Sin datos");
