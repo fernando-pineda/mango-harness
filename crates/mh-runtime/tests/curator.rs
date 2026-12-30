@@ -344,6 +344,8 @@ async fn global_learning_toggle_governs_bot_child_reviews_exclusively() {
         avatar: AgentAvatar {
             shape: "tito".into(),
             color: "#f2a18f".into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -359,6 +361,10 @@ async fn global_learning_toggle_governs_bot_child_reviews_exclusively() {
             self_learning: true,
             ..BotConfig::default()
         }),
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     };
 
     // 1. Global self-learning OFF blocks review even when legacy bot.self_learning is true.
@@ -389,6 +395,9 @@ async fn global_learning_toggle_governs_bot_child_reviews_exclusively() {
             effort: None,
             agent_profile: None,
             parent: Some("bot-sol".to_owned()),
+
+            avatar: None,
+            name: None,
         })
         .await
         .unwrap();
@@ -431,6 +440,9 @@ async fn global_learning_toggle_governs_bot_child_reviews_exclusively() {
             effort: None,
             agent_profile: None,
             parent: Some("bot-sol".to_owned()),
+
+            avatar: None,
+            name: None,
         })
         .await
         .unwrap();

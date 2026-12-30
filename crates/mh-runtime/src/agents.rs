@@ -10,17 +10,16 @@ use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
 use mh_protocol::AgentId;
 use mh_protocol::agents::{
-    AGENT_SHAPES, Agent, AgentAvatar, AgentCompletionNotice, AgentMessage, AgentMessageSender,
-    BotConfig, BotListItem, BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender,
-    Inspector, MemorySource, PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot,
-    ShotFile, Status, TaskRun, TaskTarget, VisualEvidence,
+    Agent, AgentAvatar, AgentCompletionNotice, AgentMessage, AgentMessageSender, BotConfig,
+    BotListItem, BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector,
+    MemorySource, PullRequest, RunStatus, ScheduledRunNotice, ScheduledTask, Shot, ShotFile,
+    Status, TaskRun, TaskTarget, VisualEvidence,
 };
 use mh_protocol::chat::{ActivityKind, Attachment, ChiefActivity};
 use mh_protocol::history::{
     AgentActivityResponse, AgentThinkingSegment, AgentToolCall, MAX_THINKING_CHARS, ToolCallStatus,
     bound_activity,
 };
-use mh_protocol::settings::Project;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
@@ -690,8 +689,17 @@ impl Runtime {
                     _ => None,
                 });
                 let task = Note::new(&sender, task);
-                self.dispatch(&project, task, provider, model, effort, name, avatar.map(|a| *a), effective_parent)
-                    .await
+                self.dispatch(
+                    &project,
+                    task,
+                    provider,
+                    model,
+                    effort,
+                    name,
+                    avatar.map(|a| *a),
+                    effective_parent,
+                )
+                .await
             }
             Command::SetEffort { agent, effort } => {
                 let handle = self.handle(&agent)?;
@@ -1711,7 +1719,11 @@ impl Runtime {
                     messages: vec![initial_msg],
                     total_messages: 0,
                     has_more_messages: false,
+                    tool_count: 0,
+                    thinking_count: 0,
+                    activity_rev: 0,
                     bot: None,
+                }
             },
         )?;
         if by_chief {
@@ -5094,6 +5106,11 @@ mod tests {
             agent: ag,
             papers,
             file: PathBuf::from("/tmp/agent.json"),
+            activity: ActivityLog {
+                file: PathBuf::from("/tmp/activity.json"),
+                data: Default::default(),
+                last_emitted_ms: 0,
+            },
             dismissed: false,
         };
         let long_text = format!("Summary: {}", "x".repeat(500));

@@ -141,7 +141,7 @@ fn local_fs_list(path: Option<&str>) -> Result<FsListResponse, String> {
 }
 
 pub fn open_folder_browser(s: &mut AppState) {
-    let current = drafts::typed(s, Field::ProjectPath);
+    let current = drafts::typed(s, Field::Path);
     let start = (!current.trim().is_empty()).then_some(current);
     browse_dir(s, start);
 }
@@ -224,12 +224,12 @@ fn pick_current_folder(s: &mut AppState) {
         return;
     }
     let display = with_tilde(&chosen, &home);
-    drafts::set_field(s, Field::ProjectPath, display);
-    if drafts::typed(s, Field::ProjectName).trim().is_empty()
+    drafts::set_field(s, Field::Path, display);
+    if drafts::typed(s, Field::Name).trim().is_empty()
         && let Some(base) = chosen.trim_end_matches('/').rsplit('/').next()
         && !base.is_empty()
     {
-        drafts::set_field(s, Field::ProjectName, base.to_owned());
+        drafts::set_field(s, Field::Name, base.to_owned());
     }
 }
 
@@ -524,11 +524,11 @@ fn create(s: &mut AppState, tx: &mut Tx) {
     if let Some(problem) = drafts::problem(s, drafts::PROJECT) {
         return s.notify(problem.get(s.lang()), tx);
     }
-    let path = drafts::typed(s, Field::ProjectPath);
+    let path = drafts::typed(s, Field::Path);
     let project = Project {
         id: free_tag(&s.client.state().settings.projects, &path),
-        name: drafts::typed(s, Field::ProjectName),
-        instructions: drafts::typed(s, Field::ProjectInstructions),
+        name: drafts::typed(s, Field::Name),
+        instructions: drafts::typed(s, Field::Instructions),
         path,
     };
     close_form(s);
@@ -600,7 +600,7 @@ fn folders(s: &AppState, t: &Tokens, selected: Option<&str>) -> El {
 fn folder(s: &AppState, t: &Tokens, project: &Project, active: bool) -> El {
     let b = t.board;
     let name = if active {
-        drafts::shown(s, Field::ProjectName, &project.id)
+        drafts::shown(s, Field::Name, &project.id)
     } else {
         project.name.clone()
     };
@@ -700,12 +700,12 @@ fn removal(s: &AppState, t: &Tokens, project: &Project) -> El {
 
 fn name(s: &AppState, t: &Tokens) -> El {
     let label = texts::NAME.get(t.lang);
-    input(s, t, Field::ProjectName, NAME, label, false)
+    input(s, t, Field::Name, NAME, label, false)
 }
 
 fn path_control(s: &AppState, t: &Tokens, submit_on_enter: bool) -> El {
     let label = texts::PATH.get(t.lang);
-    let mut field_el = input(s, t, Field::ProjectPath, "project-path", label, true);
+    let mut field_el = input(s, t, Field::Path, "project-path", label, true);
     if submit_on_enter {
         field_el = field_el.on_submit(create);
     }
@@ -715,7 +715,7 @@ fn path_control(s: &AppState, t: &Tokens, submit_on_enter: bool) -> El {
         .leading_icon(&icons::FOLDER)
         .build(t)
         .on_press(|s: &mut AppState| {
-            let current = drafts::typed(s, Field::ProjectPath);
+            let current = drafts::typed(s, Field::Path);
             let start = (!current.trim().is_empty()).then_some(current);
             browse_dir(s, start);
         });
@@ -731,7 +731,7 @@ fn sheet(s: &AppState, t: &Tokens, [name, path]: [El; 2], about: Text, actions: 
     let instructions = area(
         s,
         t,
-        Field::ProjectInstructions,
+        Field::Instructions,
         "project-instructions",
         texts::PROJECT_INSTRUCTIONS.get(t.lang),
         code(),

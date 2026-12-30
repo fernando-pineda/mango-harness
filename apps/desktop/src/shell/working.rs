@@ -111,7 +111,6 @@ pub fn is_bot_working(agents: &mh_protocol::agents::State, bot: &Agent) -> bool 
     is_agent_working(bot) || has_working_subagent(agents, &bot.id)
 }
 
-
 pub fn has_visible_running_watcher(s: &AppState) -> bool {
     if s.frozen_now.is_some()
         || !s.visible

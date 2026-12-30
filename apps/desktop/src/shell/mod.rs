@@ -704,6 +704,8 @@ pub mod scenes {
                     ],
                     error: None,
                     scheduled_run: None,
+
+                    agent_completion: None,
                 });
             }
         });

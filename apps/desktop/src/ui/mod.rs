@@ -75,8 +75,8 @@ pub use modal::{
 pub use popover::{MENU_GAP, POPOVER_GAP, POPOVERS, attach, dismissable, menu, popover};
 pub use progress::{
     ProgressPopoverSpec, ProgressStep, StepState, SubagentItem, SubagentItemState,
-    SubagentsPopoverSpec, agent_progress_popover, progress_pill, stars_indicator_live,
-    subagents_pill, subagents_popover, using_browser_pill,
+    SubagentsPopoverSpec, agent_progress_popover, progress_pill, spinner_ring_live,
+    stars_indicator_live, subagents_pill, subagents_popover, using_browser_pill,
 };
 pub use segmented::{segment, segmented_control};
 pub use select::Select;

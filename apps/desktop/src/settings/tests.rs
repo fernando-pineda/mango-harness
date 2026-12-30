@@ -135,7 +135,7 @@ fn at_legacy(section: SettingsSection) -> Runtime<AppState> {
 
 #[test]
 fn one_click_on_journeys_closes_settings_and_opens_them() {
-    let mut rt = at(SettingsSection::Projects);
+    let mut rt = at_legacy(SettingsSection::Projects);
     click(&mut rt, "topbar-journeys");
     assert_eq!(rt.state.nav.settings, None);
     assert_eq!(rt.state.nav.journeys, Some(JourneysView::List));
@@ -433,6 +433,8 @@ fn revoking_a_phone_removes_only_that_phone() {
     let mut rt = at(SettingsSection::General);
     assert!(shows(&rt, "Paired 12d ago"));
     assert!(rt.find_by_role("button", "Revoke iPhone de Fer").is_ok());
+    rt.update(|_, tx| tx.scroll_into_view("revoke-iphone"));
+    rt.frame(1.0);
     click(&mut rt, "revoke-iphone");
     let revoke = settings::Command::RevokeDevice {
         id: "iphone".into(),
@@ -518,7 +520,7 @@ fn learning_model_follows_its_provider_and_the_switch_disables_both() {
             "Se aplica globalmente a todos los bots.",
         ),
     ] {
-        let rt = at_in(SettingsSection::Chief, lang);
+        let rt = at_in(SettingsSection::General, lang);
         let toggle = rt
             .elements()
             .into_iter()
@@ -557,7 +559,7 @@ fn typed_text_is_kept_until_saved_and_blank_names_are_ignored() {
     click(&mut rt, "project-name");
     press(&mut rt, Key::Text("X".into()));
     assert!(
-        rt.state.settings.drafts[&Field::ProjectName]
+        rt.state.settings.drafts[&Field::Name]
             .edit
             .text
             .contains('X')
@@ -566,7 +568,7 @@ fn typed_text_is_kept_until_saved_and_blank_names_are_ignored() {
     click(&mut rt, "project-save");
     assert!(settings(&rt).projects[0].name.contains('X'));
 
-    replace(&mut rt, Field::ProjectName, " ");
+    replace(&mut rt, Field::Name, " ");
     click(&mut rt, "settings-nav-general");
     assert!(settings(&rt).projects[0].name.contains('X'));
     assert_eq!(sent(&rt).len(), 1);
@@ -585,29 +587,19 @@ fn leaving_from_the_topbar_saves_the_typed_name() {
         };
         assert!(project.name.contains("Nova"), "{button}: {}", project.name);
     }
-
-    let mut rt = at(SettingsSection::Chief);
-    click(&mut rt, "chief-name");
-    press(&mut rt, Key::Text("Nova".into()));
-    press(&mut rt, Key::Escape);
-    assert_eq!(rt.state.nav.settings, None);
-    let [Command::Settings(settings::Command::SetChief(chief))] = sent(&rt) else {
-        panic!("escape: {:?}", sent(&rt));
-    };
-    assert!(chief.name.contains("Nova"), "escape: {}", chief.name);
 }
 
 #[test]
 fn project_edits_are_saved_and_a_bad_path_is_refused() {
     let mut rt = at(SettingsSection::Projects);
     click(&mut rt, "project-row-shield");
-    replace(&mut rt, Field::ProjectInstructions, "Nuevas reglas");
-    replace(&mut rt, Field::ProjectPath, "shield");
+    replace(&mut rt, Field::Instructions, "Nuevas reglas");
+    replace(&mut rt, Field::Path, "shield");
     click(&mut rt, "project-save");
     assert!(sent(&rt).is_empty());
     assert!(shows(&rt, "The path must start with / or ~/"));
 
-    replace(&mut rt, Field::ProjectPath, "~/src/shield");
+    replace(&mut rt, Field::Path, "~/src/shield");
     click(&mut rt, "project-save");
     let settings = settings(&rt).clone();
     let project = settings.projects.iter().find(|p| p.id == "shield").unwrap();
@@ -619,7 +611,7 @@ fn project_edits_are_saved_and_a_bad_path_is_refused() {
 fn fill_project(rt: &mut Runtime<AppState>, path: &str) {
     click(rt, "project-add");
     press(rt, Key::Text("Tienda".into()));
-    replace(rt, Field::ProjectPath, path);
+    replace(rt, Field::Path, path);
 }
 
 #[test]
@@ -635,7 +627,7 @@ fn a_project_exists_only_with_a_name_and_a_folder() {
     assert!(shows(&rt, "The path must start with / or ~/"));
     assert!(sent(&rt).is_empty() && rt.find("project-form").is_some());
 
-    replace(&mut rt, Field::ProjectPath, " ~/code/tienda/ ");
+    replace(&mut rt, Field::Path, " ~/code/tienda/ ");
     click(&mut rt, "project-create");
     let project = settings::Project {
         id: "tienda".into(),
@@ -673,8 +665,8 @@ fn leaving_a_new_project_leaves_nothing_behind() {
         rt.update(|s, _| open(s, SettingsSection::Projects));
         rt.frame(STEP.into());
         click(&mut rt, "project-add");
-        assert_eq!(edit(&rt.state, Field::ProjectName).text, "", "{way}");
-        assert_eq!(edit(&rt.state, Field::ProjectPath).text, "", "{way}");
+        assert_eq!(edit(&rt.state, Field::Name).text, "", "{way}");
+        assert_eq!(edit(&rt.state, Field::Path).text, "", "{way}");
         assert!(sent(&rt).is_empty(), "{way}");
         assert_eq!(settings(&rt).projects.len(), 10);
     }
@@ -730,7 +722,7 @@ fn refuse_project(rt: &mut Runtime<AppState>, refused: Command) {
 }
 
 fn project_fields(rt: &Runtime<AppState>) -> [String; 2] {
-    [Field::ProjectName, Field::ProjectPath].map(|field| edit(&rt.state, field).text.clone())
+    [Field::Name, Field::Path].map(|field| edit(&rt.state, field).text.clone())
 }
 
 #[test]
@@ -798,7 +790,7 @@ fn removing_a_project_asks_first_and_says_what_stays() {
     let mut rt = at(SettingsSection::Projects);
     let first = settings(&rt).projects[0].clone();
     click(&mut rt, "project-row-shield");
-    replace(&mut rt, Field::ProjectInstructions, "Solo para Shield");
+    replace(&mut rt, Field::Instructions, "Solo para Shield");
     let folder = "Its instructions are deleted here. The folder on disk is not touched.";
     let agents = "Its agents stay in the panel and can finish, without these instructions.";
     for outcome in [format!("{folder} {agents}"), folder.into()] {
@@ -1241,15 +1233,6 @@ fn a_rejected_change_gives_the_typed_text_back() {
     assert_eq!(rt.state.settings.server_target.text, "npx un-servidor");
     assert!(rt.find("server-form").is_some());
     assert!(shows(&rt, "10 servers"));
-
-    let mut chief = settings(&rt).chief.clone();
-    chief.instructions = "Instrucciones largas".into();
-    reject(
-        &mut rt,
-        Command::Settings(settings::Command::SetChief(chief)),
-    );
-    let draft = &rt.state.settings.drafts[&Field::ChiefInstructions];
-    assert_eq!(draft.edit.text, "Instrucciones largas");
 }
 
 #[test]
@@ -1257,7 +1240,7 @@ fn edits_to_a_project_removed_elsewhere_do_not_reach_another_one() {
     let mut rt = at(SettingsSection::Projects);
     let first = settings(&rt).projects[0].clone();
     click(&mut rt, "project-row-shield");
-    replace(&mut rt, Field::ProjectInstructions, "Solo para Shield");
+    replace(&mut rt, Field::Instructions, "Solo para Shield");
     receive(&mut rt, |state| {
         state.settings.projects.retain(|p| p.id != "shield");
     });
@@ -1269,19 +1252,19 @@ fn edits_to_a_project_removed_elsewhere_do_not_reach_another_one() {
 #[test]
 fn focusing_a_field_does_not_undo_a_change_from_another_device() {
     let mut state = AppState::demo();
-    edit_mut(Field::ProjectName)(&mut state);
+    edit_mut(Field::Name)(&mut state);
     let mut changed = state.client.state().clone();
     changed.settings.projects[0].name = "Renombrado".into();
     state.client = Client::offline(changed);
     commit(&mut state);
     assert!(state.client.sent().is_empty());
-    assert_eq!(edit(&state, Field::ProjectName).text, "Renombrado");
+    assert_eq!(edit(&state, Field::Name).text, "Renombrado");
 }
 
 #[test]
 fn a_blank_name_is_not_reported_as_saved() {
     let mut rt = at(SettingsSection::Projects);
-    replace(&mut rt, Field::ProjectName, "  ");
+    replace(&mut rt, Field::Name, "  ");
     click(&mut rt, "project-save");
     assert!(shows(&rt, "Enter a name"));
     assert!(sent(&rt).is_empty());
@@ -2017,7 +2000,7 @@ fn settings_navigation_omits_saved_agents_section() {
     let rt = at(SettingsSection::General);
     let has_key = |key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
     assert!(has_key("settings-nav-general"));
-    assert!(has_key("settings-nav-chief"));
+    assert!(!has_key("settings-nav-chief"));
     assert!(has_key("settings-nav-projects"));
     assert!(!has_key("settings-nav-agents"));
 }

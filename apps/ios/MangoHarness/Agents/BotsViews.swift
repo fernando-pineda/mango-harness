@@ -2654,7 +2654,7 @@ struct AgentCompletionNoticePill: View {
             if showFolder && !folderClean.isEmpty {
                 dot
                 Text(verbatim: "#\(folderClean)")
-                    .mono(11)
+                    .type(11)
                     .foregroundStyle(Theme.text2)
                     .lineLimit(1)
                     .layoutPriority(1)
@@ -2669,14 +2669,14 @@ struct AgentCompletionNoticePill: View {
             if let pr = notice.prNumber {
                 dot
                 Text(verbatim: "PR #\(pr)")
-                    .mono(11)
+                    .type(11, .medium)
                     .foregroundStyle(Theme.text)
                     .fixedSize()
             }
             if let ms = notice.durationMs {
                 dot
                 Text(verbatim: Self.formatDuration(ms))
-                    .mono(11)
+                    .type(11)
                     .foregroundStyle(Theme.text2)
                     .fixedSize()
             }

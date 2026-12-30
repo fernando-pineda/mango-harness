@@ -266,6 +266,7 @@ mod tests {
             avatar: crate::agents::AgentAvatar {
                 shape: "flower".into(),
                 color: "#b494f0".into(),
+                expression: None,
             },
             inspector: None,
             profile_id: None,
@@ -277,6 +278,9 @@ mod tests {
             messages: Vec::new(),
             total_messages: 0,
             has_more_messages: false,
+            tool_count: 0,
+            thinking_count: 0,
+            activity_rev: 0,
             bot: Some(crate::agents::BotConfig::default()),
         };
         let mut vera = sol.clone();

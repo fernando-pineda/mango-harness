@@ -636,6 +636,8 @@ async fn agent_activity_endpoint_serves_deployed_agents_only_and_keeps_bots_empt
         avatar: AgentAvatar {
             shape: "milo".into(),
             color: "mint".into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,

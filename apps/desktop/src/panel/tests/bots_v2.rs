@@ -321,7 +321,7 @@ fn paused_empty_bot_and_empty_workspace_states_render_cleanly() {
 }
 
 #[test]
-fn left_sidebar_list_fills_full_height_without_footer_in_en_and_es() {
+fn left_sidebar_list_fills_height_above_footer_in_en_and_es() {
     for lang in Lang::ALL {
         let rt = v2_runtime(|s| {
             s.edit_offline(|w| {
@@ -344,9 +344,11 @@ fn left_sidebar_list_fills_full_height_without_footer_in_en_and_es() {
 
         assert!(shows(&rt, "bots-v2-sidebar"), "{lang:?}");
         assert!(shows(&rt, "bots-v2-list"), "{lang:?}");
+        assert!(shows(&rt, "bots-v2-sidebar-footer"), "{lang:?}");
         assert!(!shows(&rt, "bots-v2-profile-footer"), "{lang:?}");
         assert!(!shows(&rt, "bots-v2-footer-settings"), "{lang:?}");
         assert!(!shows(&rt, "command-palette-trigger"), "{lang:?}");
+        assert!(shows(&rt, "topbar-journeys"), "{lang:?}");
         assert!(shows(&rt, "topbar-settings"), "{lang:?}");
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
 
@@ -360,11 +362,22 @@ fn left_sidebar_list_fills_full_height_without_footer_in_en_and_es() {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("bots-v2-list"))
             .expect("bots-v2-list present");
+        let footer = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-sidebar-footer"))
+            .expect("bots-v2-sidebar-footer present");
         let sidebar_bottom = sidebar.rect[1] + sidebar.rect[3];
         let list_bottom = list.rect[1] + list.rect[3];
+        let footer_bottom = footer.rect[1] + footer.rect[3];
         assert!(
-            (sidebar_bottom - list_bottom).abs() <= 1.0,
-            "expected list to reach sidebar bottom without footer gap in {lang:?}: sidebar_bottom={sidebar_bottom}, list_bottom={list_bottom}"
+            (footer.rect[1] - list_bottom).abs() <= 1.0,
+            "expected list to reach footer top without a gap in {lang:?}: footer_top={}, list_bottom={list_bottom}",
+            footer.rect[1]
+        );
+        assert!(
+            (sidebar_bottom - footer_bottom).abs() <= 2.0,
+            "expected footer to reach sidebar bottom in {lang:?}: sidebar_bottom={sidebar_bottom}, footer_bottom={footer_bottom}"
         );
     }
 }
@@ -539,6 +552,8 @@ fn bot_chats_and_bot_groups_never_show_subagents_or_steps_left_composer_pills() 
                         avatar: AgentAvatar {
                             shape: "duna".into(),
                             color: "#7dd3fc".into(),
+
+                            expression: None,
                         },
                         inspector: None,
                         profile_id: None,
@@ -554,6 +569,10 @@ fn bot_chats_and_bot_groups_never_show_subagents_or_steps_left_composer_pills() 
                         total_messages: 0,
                         has_more_messages: false,
                         bot: None,
+
+                        activity_rev: 0,
+                        thinking_count: 0,
+                        tool_count: 0,
                     });
                 }
             });
@@ -1057,13 +1076,13 @@ fn sidebar_nests_group_bots_without_flat_duplicates_or_bot_count() {
             "{lang:?}"
         );
 
-        // Both running-ring keys render for Sol across Growth and Product without collision.
+        // Both scoped status-dot keys render for Sol across Growth and Product without collision.
         assert!(
-            shows(&rt, "bots-v2-status-ring-bot-group-growth-bot-sol"),
+            shows(&rt, "bot-status-dot-bot-group-growth-bot-sol"),
             "{lang:?}"
         );
         assert!(
-            shows(&rt, "bots-v2-status-ring-bot-group-product-bot-sol"),
+            shows(&rt, "bot-status-dot-bot-group-product-bot-sol"),
             "{lang:?}"
         );
 
@@ -1453,6 +1472,8 @@ fn bot_dot_state_covers_active_paused_working_and_subagents() {
         avatar: AgentAvatar {
             shape: "flower".into(),
             color: "#b494f0".into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -1468,6 +1489,10 @@ fn bot_dot_state_covers_active_paused_working_and_subagents() {
             paused,
             ..BotConfig::default()
         }),
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     };
     let make_child = |id: &str, parent: &str, status: Status, archived: bool| Agent {
         id: id.into(),
@@ -1488,6 +1513,8 @@ fn bot_dot_state_covers_active_paused_working_and_subagents() {
         avatar: AgentAvatar {
             shape: "tito".into(),
             color: "#86c6e8".into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -1500,6 +1527,10 @@ fn bot_dot_state_covers_active_paused_working_and_subagents() {
         total_messages: 0,
         has_more_messages: false,
         bot: None,
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     };
 
     let active_bot = make_bot("bot-active", Status::Done, false);
@@ -1626,10 +1657,11 @@ fn sidebar_bot_avatars_render_status_dots_without_spinner_ring_in_en_and_es() {
             .filter(|e| e.role == "status" && e.label.as_deref() == Some(inactive_label))
             .collect();
 
-        // Demo bots: Sol (idle w/ running subagents -> working in pinned tile & header),
-        // Mateo (working), Vera & Luma (active), Kira (paused -> inactive).
-        assert_eq!(working_dots.len(), 3, "expected 3 working dots in {lang:?}");
-        assert_eq!(active_dots.len(), 2, "expected 2 active dots in {lang:?}");
+        // Demo bots render in the pinned grid, header, grouped rows and loose row:
+        // Sol (working: pinned + header + growth + product = 4) and Mateo (pinned + growth = 2),
+        // Vera (active: pinned + growth = 2), Luma (active: product = 1), Kira (inactive = 1).
+        assert_eq!(working_dots.len(), 6, "expected 6 working dots in {lang:?}");
+        assert_eq!(active_dots.len(), 3, "expected 3 active dots in {lang:?}");
         assert_eq!(
             inactive_dots.len(),
             1,
@@ -1800,6 +1832,8 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
         avatar: AgentAvatar {
             shape: "flower".into(),
             color: "#b494f0".into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -1815,6 +1849,10 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
             role: role.into(),
             ..BotConfig::default()
         }),
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     };
 
     // Skips trailing empty scheduled-run notice and formats prior message
@@ -1828,6 +1866,8 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+
+                agent_completion: None,
             },
             AgentMessage {
                 id: "m2".into(),
@@ -1843,6 +1883,8 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
                     at: 2,
                     status: RunStatus::Running,
                 }),
+
+                agent_completion: None,
             },
         ],
         "Growth analyst",
@@ -1870,6 +1912,8 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
             }],
             error: None,
             scheduled_run: None,
+
+            agent_completion: None,
         }],
         "Growth analyst",
         "sonata",
@@ -1886,6 +1930,8 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+
+            agent_completion: None,
         }],
         "Growth analyst",
         "sonata",
@@ -1907,7 +1953,13 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
         let rt = v2_runtime(|s| {
             s.edit_offline(|w| {
                 w.settings.general.language = lang.code().into();
-                // Unpin Sol so it renders as a sidebar_bot_row with rich Markdown + next task.
+                // Unpin Sol and detach it from groups so it renders as a loose sidebar row.
+                for group in &mut w.agents.groups {
+                    group.members.retain(|member| member != "bot-sol");
+                    if group.chief.as_deref() == Some("bot-sol") {
+                        group.chief = None;
+                    }
+                }
                 if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
                     if let Some(cfg) = &mut sol.bot {
                         cfg.pinned = false;
@@ -1920,6 +1972,22 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+
+                        agent_completion: None,
+                    });
+                }
+                // Luma stays nested under Product and has a group scheduled task.
+                if let Some(luma) = w.agents.agents.iter_mut().find(|a| a.id == "bot-luma") {
+                    luma.messages.push(AgentMessage {
+                        id: "luma-md-preview".into(),
+                        sender: AgentMessageSender::Agent,
+                        text: "## Product Update\n- Shipped **v2**".into(),
+                        at: 100,
+                        attachments: Vec::new(),
+                        error: None,
+                        scheduled_run: None,
+
+                        agent_completion: None,
                     });
                 }
             });
@@ -1928,8 +1996,15 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
         assert!(shows(&rt, "bots-v2-row-bot-sol"), "{lang:?}");
         assert!(shows(&rt, "bots-v2-row-preview-bot-sol"), "{lang:?}");
         assert!(shows(&rt, "bots-v2-row-next-task-bot-sol"), "{lang:?}");
-        // Luma has a group scheduled task -> next task line appears
-        assert!(shows(&rt, "bots-v2-row-next-task-bot-luma"), "{lang:?}");
+        // Luma is nested under Product: its preview and next task use scoped keys.
+        assert!(
+            shows(&rt, "bots-v2-group-preview-bot-group-product-bot-luma"),
+            "{lang:?}"
+        );
+        assert!(
+            shows(&rt, "bots-v2-group-next-task-bot-group-product-bot-luma"),
+            "{lang:?}"
+        );
         // Kira has no scheduled tasks -> next task line omitted
         assert!(!shows(&rt, "bots-v2-row-next-task-bot-kira"), "{lang:?}");
         assert!(rt.duplicate_keys().is_empty(), "{lang:?}");
@@ -1980,11 +2055,16 @@ fn bot_presence_dots_and_bounded_working_vs_sleeping_animations() {
     // Kira is paused -> Paused (gray dot + sleeping avatar).
     assert_eq!(bot_presence(agents, kira), BotPresence::Paused);
 
-    for id in ["bot-sol", "bot-vera", "bot-mateo", "bot-luma", "bot-kira"] {
-        assert!(
-            shows(&rt, &format!("bot-status-dot-{id}")),
-            "missing dot for {id}"
-        );
+    for key in [
+        "bot-status-dot-bot-sol".to_owned(),
+        "bot-status-dot-bot-vera".to_owned(),
+        "bot-status-dot-bot-mateo".to_owned(),
+        "bot-status-dot-bot-group-product-bot-luma".to_owned(),
+        "bot-status-dot-bot-kira".to_owned(),
+    ] {
+        assert!(shows(&rt, &key), "missing dot {key}");
+    }
+    for id in ["bot-sol", "bot-vera", "bot-mateo", "bot-kira"] {
         assert!(
             !shows(&rt, &format!("bot-status-ring-{id}")),
             "unexpected orange spinner ring for {id}"
@@ -2088,6 +2168,8 @@ fn make_deployed_child(spec: DeployedChild<'_>) -> mh_protocol::agents::Agent {
         avatar: mh_protocol::agents::AgentAvatar {
             shape: spec.shape.into(),
             color: spec.color.into(),
+
+            expression: None,
         },
         inspector: None,
         profile_id: None,
@@ -2100,6 +2182,10 @@ fn make_deployed_child(spec: DeployedChild<'_>) -> mh_protocol::agents::Agent {
         total_messages: 0,
         has_more_messages: false,
         bot: None,
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     }
 }
 
@@ -2565,8 +2651,8 @@ fn floating_agents_gate_stopped_failed_singular_spanish_and_drawer_isolation() {
     rt_anim.update(|s, _| {
         s.edit_offline(|w| {
             for a in &mut w.agents.agents {
+                a.status = Status::Done;
                 if !a.is_bot() {
-                    a.status = Status::Done;
                     a.finished_at = Some(mh_fixtures::NOW_MS);
                 }
             }

@@ -30,7 +30,6 @@ use crate::panel::actions;
 use crate::panel::drawer::{self, ChatOptions};
 use crate::panel::texts as panel_texts;
 use crate::panel::time;
-use crate::settings;
 use crate::settings::avatar_creator::{self, AvatarTarget};
 use crate::shell::group_chat::{self, GroupChatOptions};
 use crate::shell::{texts as shell_texts, topbar, working};
@@ -151,7 +150,7 @@ pub fn close_bot_modal(s: &mut AppState) {
     s.panel.bots.confirm_delete_bot = None;
     s.panel.bots.learning_popover = None;
     s.panel.bots.group_tasks_modal = false;
-    chief::reset_creator_interaction(s);
+    avatar_creator::reset_creator_interaction(s);
 }
 
 pub fn open_group_tasks_modal(s: &mut AppState, group_id: &str) {
@@ -470,6 +469,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                     )
                     .on_press(move |s: &mut AppState| {
                         s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+                        s.panel.bots.joined_source_group = None;
                         close_bot_modal(s);
                     })
                     .on_secondary_press(move |s: &mut AppState, press, tx| {
@@ -559,6 +559,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                         active,
                         &pinned_ids,
                         searching,
+                        now,
                     ));
                 }
             }
@@ -1350,12 +1351,6 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: U
     };
 
     let ring_bg = if selected {
-        blend_over(t.selected, t.rail)
-    } else {
-        t.rail
-    };
-
-    let ring_bg = if selected {
         opaque_over(t.selected, t.rail)
     } else {
         t.rail
@@ -1442,6 +1437,7 @@ fn sidebar_bot_row(s: &AppState, t: &Tokens, bot: &Agent, selected: bool, now: U
         )
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
+            s.panel.bots.joined_source_group = None;
             close_bot_modal(s);
         })
         .on_secondary_press(move |s: &mut AppState, press, tx| {
@@ -1767,10 +1763,12 @@ fn sidebar_group_row(
         .children(show_toggle.then(|| sidebar_group_toggle(t, group, expanded)))
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::BotGroup(gid.clone()));
+            s.panel.bots.joined_source_group = None;
             close_bot_modal(s);
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sidebar_nested_group_bots(
     s: &AppState,
     t: &Tokens,
@@ -1779,6 +1777,7 @@ fn sidebar_nested_group_bots(
     active: Option<&ActiveTarget<'_>>,
     pinned_ids: &[&str],
     searching: bool,
+    now: UnixMs,
 ) -> El {
     let rows = members.iter().map(|bot| {
         let is_active_bot = matches!(active, Some(ActiveTarget::Bot(cur)) if cur.id == bot.id);
@@ -1788,7 +1787,7 @@ fn sidebar_nested_group_bots(
                 Some(src) => src == group.id.as_str(),
                 None => !in_visible_pinned_grid,
             };
-        sidebar_nested_bot_row(s, t, group, bot, selected)
+        sidebar_nested_bot_row(s, t, group, bot, selected, now)
     });
     el().key(format!("bots-v2-group-members-{}", group.id))
         .role("list")
@@ -1810,23 +1809,19 @@ fn sidebar_nested_bot_row(
     group: &Group,
     bot: &Agent,
     selected: bool,
+    now: UnixMs,
 ) -> El {
     let bid = bot.id.clone();
     let gid = group.id.clone();
     let is_supervisor = group.matches_chief(bot);
     let paused = bot.is_bot_paused();
-    let preview = bot
-        .messages
-        .last()
-        .map(|m| m.text.trim())
-        .filter(|m| !m.is_empty())
-        .or_else(|| {
-            bot.bot
-                .as_ref()
-                .map(|c| c.role.as_str())
-                .filter(|r| !r.is_empty())
-        })
-        .unwrap_or(&bot.folder);
+    let preview = bot_sidebar_preview(bot, t.lang);
+    let next_task = s
+        .client
+        .state()
+        .agents
+        .next_task_for_bot(&bot.id)
+        .map(|task| texts::format_next_task_compact(t.lang, task, now));
 
     let mut name_row = row().w_full().min_w(0.0).gap(6.0).center_y().child(
         text(bot.name.clone())
@@ -1882,12 +1877,38 @@ fn sidebar_nested_bot_row(
             Some(&group.id),
         ))
         .child(
-            col().grow(1.0).min_w(0.0).gap(1.0).child(name_row).child(
-                text(preview.to_owned())
-                    .font(sans(11.5, 400.0, 15.0, 0.0))
-                    .color(t.text_3)
-                    .truncate(),
-            ),
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(name_row)
+                .children((!preview.is_empty()).then(|| {
+                    text(preview)
+                        .key(format!("bots-v2-group-preview-{}-{}", group.id, bot.id))
+                        .font(sans(11.0, 400.0, 15.0, 0.0))
+                        .color(t.text_2)
+                        .truncate()
+                }))
+                .children(next_task.map(|next| {
+                    row()
+                        .key(format!("bots-v2-group-next-task-{}-{}", group.id, bot.id))
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .center_y()
+                        .child(
+                            icon(&icons::CLOCK, 10.0)
+                                .color(t.text_3)
+                                .shrink()
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            text(next)
+                                .font(sans(10.5, 400.0, 14.0, 0.0))
+                                .color(t.text_3)
+                                .truncate(),
+                        )
+                })),
         )
         .on_press(move |s: &mut AppState| {
             s.panel.bots.joined = Some(JoinedSelection::Bot(bid.clone()));
@@ -2288,15 +2309,6 @@ pub fn has_floating_deployed_agents(s: &AppState) -> bool {
             && !a.is_bot()
             && a.parent.as_ref().is_some_and(|pid| parents.contains(pid))
     })
-}
-
-fn opaque_over(fg: Color, bg: Color) -> Color {
-    let fg = fg.premul_srgb(1.0);
-    let bg = bg.premul_srgb(1.0);
-    let inv_a = 1.0 - fg[3];
-    let [r, g, b] =
-        std::array::from_fn(|i| ((fg[i] + bg[i] * inv_a).clamp(0.0, 1.0) * 255.0).round() as u8);
-    Color::srgb_u8(r, g, b)
 }
 
 fn deployed_fold_avatar<'a>(

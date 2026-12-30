@@ -10,15 +10,15 @@ use crate::app::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
-    ProjectName,
-    ProjectPath,
-    ProjectInstructions,
+    Name,
+    Path,
+    Instructions,
 }
 
 impl Field {
     fn typed(self, text: &str) -> &str {
         match self {
-            Self::ProjectPath => text.trim(),
+            Self::Path => text.trim(),
             _ => text,
         }
     }
@@ -27,8 +27,8 @@ impl Field {
         let text = self.typed(text);
         let blank = text.trim().is_empty();
         match self {
-            Self::ProjectName if blank => Some(texts::NEEDS_NAME),
-            Self::ProjectPath if !text.starts_with('/') && !text.starts_with("~/") => {
+            Self::Name if blank => Some(texts::NEEDS_NAME),
+            Self::Path if !text.starts_with('/') && !text.starts_with("~/") => {
                 Some(texts::NEEDS_FULL_PATH)
             }
             _ => None,
@@ -36,11 +36,7 @@ impl Field {
     }
 }
 
-pub const PROJECT: &[Field] = &[
-    Field::ProjectName,
-    Field::ProjectPath,
-    Field::ProjectInstructions,
-];
+pub const PROJECT: &[Field] = &[Field::Name, Field::Path, Field::Instructions];
 
 pub type Drafts = BTreeMap<Field, Draft>;
 
@@ -175,13 +171,11 @@ fn commit_except(s: &mut AppState, waits: fn(&Draft) -> bool) {
             field.typed(&draft.edit.text).clone_into(value);
         }
     };
-    let current = s.client.state().settings.clone();
-
     if let Some(before) = project(s) {
         let mut after = before.clone();
-        merge(Field::ProjectName, &mut after.name);
-        merge(Field::ProjectPath, &mut after.path);
-        merge(Field::ProjectInstructions, &mut after.instructions);
+        merge(Field::Name, &mut after.name);
+        merge(Field::Path, &mut after.path);
+        merge(Field::Instructions, &mut after.instructions);
         if after != before {
             send(s, settings::Command::UpsertProject(after));
         }
@@ -197,9 +191,9 @@ pub fn restore(s: &mut AppState, rejected: &settings::Command) {
                 || project(s).is_some_and(|p| p.id == rejected.id) =>
         {
             vec![
-                (Field::ProjectName, rejected.name),
-                (Field::ProjectPath, rejected.path),
-                (Field::ProjectInstructions, rejected.instructions),
+                (Field::Name, rejected.name),
+                (Field::Path, rejected.path),
+                (Field::Instructions, rejected.instructions),
             ]
         }
         _ => Vec::new(),
@@ -220,14 +214,13 @@ pub fn restore(s: &mut AppState, rejected: &settings::Command) {
 }
 
 fn stored(s: &AppState, field: Field) -> String {
-    let settings = &s.client.state().settings;
     let project = || project(s).unwrap_or_default();
     match field {
-        Field::ProjectName => project().name,
-        Field::ProjectPath => project().path,
-        Field::ProjectInstructions if s.settings.adding_project => {
+        Field::Name => project().name,
+        Field::Path => project().path,
+        Field::Instructions if s.settings.adding_project => {
             texts::PROJECT_TEMPLATE.get(s.lang()).into()
         }
-        Field::ProjectInstructions => project().instructions,
+        Field::Instructions => project().instructions,
     }
 }

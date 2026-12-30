@@ -191,7 +191,7 @@ pub fn targets(state: &WorkspaceState) -> Vec<MentionTarget> {
     );
 
     for agent in &state.agents.agents {
-        push(agent.name.clone(), deployed_avatar(agent));
+        push(agent.name.clone(), deployed_avatar(agent, state));
     }
 
     out.sort_by_key(|a| std::cmp::Reverse(a.lower.len()));

@@ -250,6 +250,10 @@ fn deployed_avatar_prefers_task_fold_avatar_expression_over_unrelated_name_colli
         total_messages: 0,
         has_more_messages: false,
         bot: None,
+
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
     };
     let resolved = super::deployed_avatar(&agent, &settings).expect("task fold avatar");
     assert_eq!(resolved.shape, "shield");

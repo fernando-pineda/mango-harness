@@ -722,7 +722,7 @@ fn deployed_agent_chat_renders_collapsible_thinking_tools_and_load_older_but_bot
     assert!(ui.shows("agent-tool-tc-read"));
     assert!(ui.shows("agent-tool-tc-run"));
     assert!(ui.shows("agent-tool-tc-fail"));
-    assert!(ui.shows("agent-composer-subagents"));
+    assert!(ui.shows("agent-composer-subagents-milo"));
 
     // Collapsed by default: reasoning text and tool details stay hidden until clicked
     assert!(!ui.shows("agent-thinking-th-done-body"));
@@ -884,7 +884,7 @@ fn subagents_pill_renders_left_of_steps_left_and_opens_mutually_exclusive_popove
 }
 
 #[test]
-fn deployed_agent_popovers_align_above_drawer_pills_when_background_bot_also_has_pills() {
+fn deployed_agent_popovers_align_above_drawer_pills_with_background_bot_activity() {
     use crate::app::{self, AppState, Drawer};
     use mh_protocol::agents::{PlanStep, PlanStepStatus};
     use rune::{Env, Runtime};
@@ -949,15 +949,14 @@ fn deployed_agent_popovers_align_above_drawer_pills_when_background_bot_also_has
     let milo_prog_key = crate::panel::drawer::progress_trigger_key("milo");
     let milo_sub_key = crate::panel::drawer::subagents_trigger_key("milo");
 
-    let bot_prog_rect = find_rect(&rt, &bot_prog_key);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some(bot_prog_key.as_str())),
+        "bot chats hide progress pills"
+    );
     let milo_prog_rect = find_rect(&rt, &milo_prog_key);
     let milo_sub_rect = find_rect(&rt, &milo_sub_key);
-
-    // Sanity: background bot pill sits noticeably to the left of the drawer's pill
-    assert!(
-        bot_prog_rect[0] + bot_prog_rect[2] + 100.0 < milo_prog_rect[0] + milo_prog_rect[2],
-        "expected bot pill ({bot_prog_rect:?}) far left of drawer pill ({milo_prog_rect:?})"
-    );
 
     // Open "N steps left" popover in the deployed agent drawer
     rt.click(&milo_prog_key);
@@ -967,7 +966,7 @@ fn deployed_agent_popovers_align_above_drawer_pills_when_background_bot_also_has
     let milo_prog_right = milo_prog_rect[0] + milo_prog_rect[2];
     assert!(
         (prog_pop_right - milo_prog_right).abs() <= 1.5,
-        "progress popover right ({prog_pop_right}) must align to drawer pill right ({milo_prog_right}); pop={prog_pop:?}, bot_pill={bot_prog_rect:?}"
+        "progress popover right ({prog_pop_right}) must align to drawer pill right ({milo_prog_right}); pop={prog_pop:?}"
     );
     assert!(
         (milo_prog_rect[1] - (prog_pop[1] + prog_pop[3]) - 10.0).abs() <= 1.5,

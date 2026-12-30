@@ -157,7 +157,6 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
             .fill(active(&t, s.nav.settings.is_some()))
             .on_press(toggle_settings),
         );
-        );
     let brand_gap = el()
         .animated_width(if fullscreen { 0.0 } else { 18.0 }, FULLSCREEN_SLIDE)
         .a11y_hidden();
@@ -396,12 +395,10 @@ mod tests {
 
     #[test]
     fn topbar_uses_3d_icon_and_hides_controls_in_fullscreen() {
-        let mut rt = Runtime::new(
-            AppState::demo(),
-            app::view,
-            (1440.0, 900.0),
-            Env::new(true, 1.0),
-        );
+        let mut state = AppState::demo();
+        // The legacy topbar keeps the 3D icon; bots_v2 hosts the logo in the sidebar.
+        state.nav.bots_v2 = false;
+        let mut rt = Runtime::new(state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
         rt.update(|s, _| s.demo_fullscreen = Some(false));
         rt.frame(0.5);
         assert!(

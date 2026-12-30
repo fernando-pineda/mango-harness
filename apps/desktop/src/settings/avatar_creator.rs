@@ -1,14 +1,15 @@
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use mh_protocol::settings::Avatar;
+use mh_protocol::settings::{Avatar, Chief, Command};
 use rune::{
     Align, Color, Cursor, Drag, El, Key, KeyEvent, Live, Phase, Shadow, Side, TextEdit, Tx, col,
     el, row,
 };
 
+use super::drafts;
 use super::parts::line;
 use super::texts;
-use crate::app::{AppState, SettingsSection};
+use crate::app::AppState;
 use crate::avatar::{
     self, Eyes, FoldShape, SWATCHES, hex_to_color, hex_to_hsb, hsb_to_color, hsb_to_hex,
     is_preset_hex, is_valid_hex, resolve_hex,
@@ -33,6 +34,12 @@ const ORBIT_DEG_PER_SEC: f32 = 10.0;
 const AREA_W: f32 = 228.0;
 const AREA_H: f32 = 152.0;
 const SLIDER_H: f32 = 14.0;
+
+fn update(s: &mut AppState, change: impl FnOnce(&mut Chief)) {
+    let mut chief = s.client.state().settings.chief.clone();
+    change(&mut chief);
+    drafts::send(s, Command::SetChief(chief));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AvatarTarget {
@@ -164,22 +171,20 @@ pub fn sync_state(s: &mut AppState) {
 }
 
 pub fn is_avatar_creator_visible(s: &AppState) -> bool {
-    if !s.visible || !s.ready || s.frozen_now.is_some() || s.nav.journeys.is_some() {
+    if !s.visible
+        || !s.ready
+        || s.frozen_now.is_some()
+        || s.nav.journeys.is_some()
+        || s.nav.settings.is_some()
+    {
         return false;
     }
-    match s.nav.settings {
-        Some(SettingsSection::Chief) => true,
-        Some(SettingsSection::Agents) => s.settings.agent_editor.editing,
-        Some(_) => false,
-        None => {
-            s.panel.bots.bot_editor.open
-                || (s.panel.bots.bot_modal == Some(crate::panel::bots::BotModalSection::Identity)
-                    && matches!(
-                        crate::panel::bots::workspace::active_selection(s),
-                        Some(crate::panel::bots::workspace::ActiveTarget::Bot(_))
-                    ))
-        }
-    }
+    s.panel.bots.bot_editor.open
+        || (s.panel.bots.bot_modal == Some(crate::panel::bots::BotModalSection::Identity)
+            && matches!(
+                crate::panel::bots::workspace::active_selection(s),
+                Some(crate::panel::bots::workspace::ActiveTarget::Bot(_))
+            ))
 }
 
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
