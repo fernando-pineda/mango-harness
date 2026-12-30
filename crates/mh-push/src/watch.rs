@@ -119,7 +119,30 @@ fn reply(ended: Message, owner_is_here: bool) -> Option<Notice> {
 }
 
 fn has_meaningful_body(text: &str, error: Option<&str>) -> bool {
-    error.is_some() || (!text.trim().is_empty() && !is_no_reply(text))
+    if error.is_some() {
+        return true;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_no_reply(trimmed) {
+        return false;
+    }
+    !trimmed.rsplit("\n\n").next().is_some_and(is_no_reply)
+}
+
+fn is_mirrored_group_text(direct: &str, group: &str) -> bool {
+    let direct = direct.trim();
+    let group = group.trim();
+    if direct == group {
+        return true;
+    }
+    if group.is_empty() {
+        return false;
+    }
+    direct.strip_suffix(group).is_some_and(|prefix| {
+        prefix.ends_with("\n\n")
+            || prefix.ends_with('\n')
+            || (group.len() >= 12 && prefix.ends_with(['.', '!', '?', ':']))
+    })
 }
 
 fn group_member_bots<'a>(group: &Group, state: &'a agents::State) -> Vec<&'a Agent> {
@@ -451,7 +474,9 @@ impl Watch {
                 if owner_is_here {
                     continue;
                 }
-                if mirrored.is_some_and(|texts| texts.iter().any(|t| t == msg.text.trim())) {
+                if mirrored
+                    .is_some_and(|texts| texts.iter().any(|t| is_mirrored_group_text(&msg.text, t)))
+                {
                     continue;
                 }
                 if bot_should_notify(agent, msg, state) {
@@ -579,12 +604,12 @@ impl Watch {
                 if message.scheduled_run.is_some() {
                     return None;
                 }
-                // Suppress mirrored direct-chat notification only when the live direct buffer
-                // matches the exact text posted to the group.
+                // Suppress mirrored direct-chat notification when the live direct buffer
+                // matches the text posted to the group (including multi-segment pre-tool + final).
                 let is_mirror = self
                     .live_bots
                     .get(bot_id)
-                    .is_some_and(|live| live.text.trim() == message.text.trim());
+                    .is_some_and(|live| is_mirrored_group_text(&live.text, &message.text));
                 if is_mirror && let Some(live) = self.live_bots.remove(bot_id) {
                     self.seen_bots
                         .entry(bot_id.clone())
@@ -1697,6 +1722,117 @@ mod tests {
             watch.event(&done_event, false, NOW + 3, || state.clone()),
             Some(Notice::BotReply { bot, message })
                 if bot.id == "bot-ops" && message.id == "am-review-1"
+        ));
+    }
+
+    #[test]
+    fn multi_segment_bot_and_group_turns_emit_single_push_live_and_catch_up() {
+        let mut state = WorkspaceState::default();
+        let mut zenith = bot("bot-zenith", "ZENITH", true);
+        zenith.status = Status::Running;
+        let mut luna = bot("bot-luna", "Luna", true);
+        luna.status = Status::Running;
+        let group = bot_group("grp-ops", "Ops", &["bot-luna"], Some("bot-luna"), true);
+        state.agents.agents.push(zenith.clone());
+        state.agents.agents.push(luna.clone());
+        state.agents.groups.push(group);
+
+        let mut watch = Watch::new(&state, &BTreeSet::new(), NOW);
+
+        // 1. Live multi-segment direct bot reply (pre-tool + "\n\n" + final) emits exactly 1 push.
+        let e1 = Event::Agents(agents::Event::AgentMessageUpserted {
+            agent: "bot-zenith".into(),
+            message: Box::new(bot_msg(
+                "am-z1",
+                "Sí, dame un segundo y confirmo el estado real en el repo.",
+                None,
+            )),
+        });
+        let e2 = Event::Agents(agents::Event::AgentTextAppended {
+            agent: "bot-zenith".into(),
+            id: "am-z1".into(),
+            text: "\n\nSí 🙌 Nos quedamos en el PR #2.".into(),
+        });
+        let mut zenith_done = zenith.clone();
+        zenith_done.status = Status::Done;
+        let e3 = opened(&zenith_done);
+        for evt in [&e1, &e2, &e3] {
+            state.apply(evt);
+        }
+        assert_eq!(watch.event(&e1, false, NOW + 1, || state.clone()), None);
+        assert_eq!(watch.event(&e2, false, NOW + 2, || state.clone()), None);
+        match watch.event(&e3, false, NOW + 3, || state.clone()) {
+            Some(Notice::BotReply { bot, message }) => {
+                assert_eq!(bot.id, "bot-zenith");
+                assert_eq!(message.id, "am-z1");
+                assert_eq!(
+                    message.text,
+                    "Sí, dame un segundo y confirmo el estado real en el repo.\n\nSí 🙌 Nos quedamos en el PR #2."
+                );
+            }
+            other => panic!("expected single BotReply, got {other:?}"),
+        }
+        // Subsequent catch_up must not re-notify am-z1.
+        assert!(watch.catch_up(&state, false, NOW + 4).is_empty());
+
+        // 2. Multi-segment mirrored group turn (pre-tool + "\n\n" + final in DM, final in group)
+        //    emits ONLY GroupReply and suppresses duplicate direct BotReply.
+        let g_stream = Event::Agents(agents::Event::AgentMessageUpserted {
+            agent: "bot-luna".into(),
+            message: Box::new(bot_msg(
+                "am-l1",
+                "Checking status...\n\nAll services healthy.",
+                None,
+            )),
+        });
+        let g_post = Event::Agents(agents::Event::GroupMessageUpserted {
+            group: "grp-ops".into(),
+            message: Box::new(group_msg("gm-l1", &luna, "All services healthy.")),
+        });
+        let mut luna_done = luna.clone();
+        luna_done.status = Status::Done;
+        let g_done = opened(&luna_done);
+        for evt in [&g_stream, &g_post, &g_done] {
+            state.apply(evt);
+        }
+        assert_eq!(
+            watch.event(&g_stream, false, NOW + 5, || state.clone()),
+            None
+        );
+        assert!(matches!(
+            watch.event(&g_post, false, NOW + 6, || state.clone()),
+            Some(Notice::GroupReply { message, .. }) if message.id == "gm-l1"
+        ));
+        assert_eq!(
+            watch.event(&g_done, false, NOW + 7, || state.clone()),
+            None,
+            "settling Luna after mirrored multi-segment group post must not emit BotReply"
+        );
+
+        // 3. catch_up after broadcast lag also deduplicates multi-segment mirrored group messages
+        //    and suppresses pre-tool + [NO_REPLY] buffers.
+        state.agents.groups[0]
+            .messages
+            .push(group_msg("gm-l2", &luna, "Deploy finished."));
+        state.agents.agents[1].messages.push(bot_msg(
+            "am-l2",
+            "Inspecting deploy...\n\nDeploy finished.",
+            None,
+        ));
+        state.agents.agents[1].messages.push(bot_msg(
+            "am-l3",
+            "Checking silently...\n\n[NO_REPLY]",
+            None,
+        ));
+        let caught = watch.catch_up(&state, false, NOW + 8);
+        assert_eq!(
+            caught.len(),
+            1,
+            "expected only gm-l2 GroupReply: {caught:?}"
+        );
+        assert!(matches!(
+            &caught[0],
+            Notice::GroupReply { message, .. } if message.id == "gm-l2"
         ));
     }
 }

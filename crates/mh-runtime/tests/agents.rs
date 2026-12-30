@@ -4387,3 +4387,466 @@ async fn boot_reconcile_sweep_archives_piled_up_finished_agents_and_preserves_bo
             && recovered_after.is_active_in_panel()
     );
 }
+
+#[tokio::test]
+async fn zenith_pre_tool_and_final_reply_persists_single_message_across_providers() {
+    use mh_protocol::Event;
+    use mh_protocol::agents::{AgentMessageSender, BotInput, Event as AgentEvent};
+
+    let world = World::with("resume", options(), |state| {
+        for provider in &mut state.settings.providers {
+            provider.enabled = true;
+        }
+    })
+    .await;
+    let mut events = world.hub.subscribe();
+    let pre = "Sí, dame un segundo y confirmo el estado real en el repo.";
+    let final_reply =
+        "Sí 🙌 Nos quedamos en el PR #2 (`4c5d0f2`, 30 dic, 2 a.m.): todo verificado.";
+
+    for provider in ["anthropic", "google", "openai", "opencode", "zcode"] {
+        let bot_id = format!("bot-zenith-{provider}");
+        world
+            .agents(Command::UpsertBot(Box::new(BotInput {
+                id: Some(bot_id.clone()),
+                name: format!("Zenith {provider}"),
+                role: "Operations".into(),
+                folder: "shield".into(),
+                provider: provider.into(),
+                model: None,
+                effort: None,
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+                expression: "neutral".into(),
+                soul: String::new(),
+                instructions: String::new(),
+                notifications: true,
+                paused: Some(false),
+                ..Default::default()
+            })))
+            .await
+            .unwrap();
+
+        let prompt = "Hola, ¿recuerdas en qué nos quedamos?\n!say_id msg1_a Sí, dame un segundo \n!say_id msg1_a y confirmo el estado real en el repo.\n!run true\n!say_id msg2_a Sí 🙌 Nos quedamos en el PR #2 (\n!say_id msg2_a `4c5d0f2`, 30 dic, 2 a.m.): todo verificado.".to_owned();
+        world
+            .agents(Command::SendMessage {
+                agent: bot_id.clone(),
+                text: prompt,
+                attachments: Vec::new(),
+                reply_to: None,
+            })
+            .await
+            .unwrap();
+
+        let done = world.agent(&bot_id, Status::Done).await;
+        let bot_msgs: Vec<_> = done
+            .messages
+            .iter()
+            .filter(|m| m.sender == AgentMessageSender::Agent)
+            .collect();
+        assert_eq!(
+            bot_msgs.len(),
+            1,
+            "provider {provider} must persist exactly one assistant message, got: {bot_msgs:?}"
+        );
+        assert_eq!(bot_msgs[0].text, format!("{pre}\n\n{final_reply}"));
+        assert_eq!(done.answer, final_reply);
+    }
+
+    let mut upsert_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut append_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    while let Ok(entry) = events.try_recv() {
+        match &entry.1 {
+            Event::Agents(AgentEvent::AgentMessageUpserted { agent, message })
+                if message.sender == AgentMessageSender::Agent =>
+            {
+                *upsert_counts.entry(agent.clone()).or_default() += 1;
+            }
+            Event::Agents(AgentEvent::AgentTextAppended { agent, .. }) => {
+                *append_counts.entry(agent.clone()).or_default() += 1;
+            }
+            _ => {}
+        }
+    }
+    for provider in ["anthropic", "google", "openai", "opencode", "zcode"] {
+        let bot_id = format!("bot-zenith-{provider}");
+        assert_eq!(
+            upsert_counts.get(&bot_id).copied().unwrap_or(0),
+            1,
+            "provider {provider} emitted duplicate AgentMessageUpserted"
+        );
+        assert!(
+            append_counts.get(&bot_id).copied().unwrap_or(0) >= 3,
+            "provider {provider} should stream deltas onto the single message"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bot_mid_turn_completion_notice_does_not_clone_streamed_reply() {
+    use mh_protocol::agents::{AgentMessageSender, BotInput};
+
+    let world = World::new("resume").await;
+    world
+        .agents(Command::UpsertBot(Box::new(BotInput {
+            id: Some("bot-parent".into()),
+            name: "Parent".into(),
+            role: "Lead".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+            expression: "neutral".into(),
+            soul: String::new(),
+            instructions: String::new(),
+            notifications: true,
+            paused: Some(false),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+
+    let gate = world.dir.path().join("release-parent");
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-parent".into(),
+            text: format!(
+                "!say_id p1 Checking status.\n!run while [ ! -f '{}' ]; do sleep 0.02; done\n!say_id p2 All checks green.",
+                gate.display()
+            ),
+            attachments: Vec::new(),
+            reply_to: None,
+        })
+        .await
+        .unwrap();
+
+    world
+        .until("parent bot streamed pre-tool text", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-parent")?;
+            bot.messages
+                .iter()
+                .any(|m| {
+                    m.sender == AgentMessageSender::Agent && m.text.contains("Checking status.")
+                })
+                .then_some(())
+        })
+        .await;
+
+    // Dispatch and finish a child deployed agent while the parent bot is mid-turn,
+    // inserting an AgentCompletionNotice after the parent's streaming message.
+    world
+        .agents_from(
+            Sender::Agent("bot-parent".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "!say_id c1 Inspecting...\n!run true\n!say_id c2 Child task done.".into(),
+                provider: Some("anthropic".into()),
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some("bot-parent".into()),
+                avatar: None,
+                name: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let child_id = world
+        .until("child dispatched and completed", |state| {
+            let child = state
+                .agents
+                .agents
+                .iter()
+                .find(|a| a.parent.as_deref() == Some("bot-parent") && !a.is_bot())?;
+            (child.status == Status::Done).then(|| child.id.clone())
+        })
+        .await;
+
+    world
+        .until("parent received mid-turn completion notice", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-parent")?;
+            bot.messages
+                .iter()
+                .any(|m| {
+                    m.agent_completion
+                        .as_ref()
+                        .is_some_and(|c| c.agent_id == child_id)
+                })
+                .then_some(())
+        })
+        .await;
+
+    std::fs::write(&gate, "go").unwrap();
+    let parent = world.agent("bot-parent", Status::Done).await;
+
+    let first_turn_msgs: Vec<_> = parent
+        .messages
+        .iter()
+        .filter(|m| m.sender == AgentMessageSender::Agent && m.text.contains("All checks green."))
+        .collect();
+    assert_eq!(
+        first_turn_msgs.len(),
+        1,
+        "mid-turn AgentCompletionNotice must not cause cloned assistant message: {first_turn_msgs:?}"
+    );
+    assert_eq!(
+        first_turn_msgs[0].text,
+        "Checking status.\n\nAll checks green."
+    );
+
+    let child = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == child_id)
+        .unwrap()
+        .clone();
+    let child_agent_msgs: Vec<_> = child
+        .messages
+        .iter()
+        .filter(|m| m.sender == AgentMessageSender::Agent)
+        .collect();
+    assert_eq!(
+        child_agent_msgs.len(),
+        1,
+        "deployed agent must persist a single message without cloning: {child_agent_msgs:?}"
+    );
+    assert_eq!(
+        child_agent_msgs[0].text,
+        "Inspecting...\n\nChild task done."
+    );
+    assert_eq!(child.answer, "Child task done.");
+
+    let completion_notices = parent
+        .messages
+        .iter()
+        .filter(|m| {
+            m.agent_completion
+                .as_ref()
+                .is_some_and(|c| c.agent_id == child_id)
+        })
+        .count();
+    assert_eq!(completion_notices, 1, "parent bot must wake once per child");
+}
+
+#[tokio::test]
+async fn bot_background_multi_turn_preserves_distinct_messages_without_cloning() {
+    use mh_protocol::agents::{AgentMessageSender, BotInput};
+
+    let world = World::new("resume").await;
+    world
+        .agents(Command::UpsertBot(Box::new(BotInput {
+            id: Some("bot-bg".into()),
+            name: "Builder".into(),
+            role: "CI".into(),
+            folder: "shield".into(),
+            provider: "anthropic".into(),
+            model: None,
+            effort: None,
+            shape: "flower".into(),
+            color: "#b494f0".into(),
+            expression: "neutral".into(),
+            soul: String::new(),
+            instructions: String::new(),
+            notifications: true,
+            paused: Some(false),
+            ..Default::default()
+        })))
+        .await
+        .unwrap();
+
+    // Two distinct answered segments inside one Claude background-work turn:
+    // Step::Said after segment 1 must split cleanly into two distinct messages
+    // without concatenating them and without cloning segment 2.
+    let prompt = [
+        "!busy",
+        "!tasks build1",
+        "!say_id seg1 Starting background build.",
+        "!result ok Starting background build.",
+        "!answer",
+        "!wakes",
+        "!say_id seg2 Build succeeded cleanly.",
+        "!result ok Build succeeded cleanly.",
+        "!idle",
+    ]
+    .join("\n");
+
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-bg".into(),
+            text: prompt,
+            attachments: Vec::new(),
+            reply_to: None,
+        })
+        .await
+        .unwrap();
+
+    let done = world.agent("bot-bg", Status::Done).await;
+    let replies: Vec<&str> = done
+        .messages
+        .iter()
+        .filter(|m| m.sender == AgentMessageSender::Agent)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(
+        replies,
+        vec!["Starting background build.", "Build succeeded cleanly."],
+        "genuine multi-message background turn must stay distinct and unclonable"
+    );
+}
+
+#[tokio::test]
+async fn bot_group_pre_tool_reply_and_no_reply_do_not_clone_or_leak() {
+    use mh_protocol::agents::{AgentMessageSender, BotInput, GroupSender};
+
+    let world = World::new("resume").await;
+    for (id, name) in [("bot-sol", "Sol"), ("bot-vera", "Vera")] {
+        world
+            .agents(Command::UpsertBot(Box::new(BotInput {
+                id: Some(id.into()),
+                name: name.into(),
+                role: "Analyst".into(),
+                folder: "shield".into(),
+                provider: "anthropic".into(),
+                model: None,
+                effort: None,
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+                expression: "neutral".into(),
+                soul: String::new(),
+                instructions: String::new(),
+                notifications: true,
+                paused: Some(false),
+                ..Default::default()
+            })))
+            .await
+            .unwrap();
+    }
+
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("growth".into()),
+            name: "Growth".into(),
+            members: vec!["bot-sol".into(), "bot-vera".into()],
+            chief: Some("bot-vera".into()),
+            rules: Some("Only mentioned bots reply.".into()),
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    // 1. Member Sol runs pre-tool + tool + final reply; supervisor Vera wakes once and replies.
+    world
+        .agents(group_send(
+            "growth",
+            "@Sol\n!say_id m1 Checking metrics...\n!run true\n!say_id m2 Sol report ready.",
+        ))
+        .await
+        .unwrap();
+
+    world
+        .until("Sol replied and Vera woke once", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "growth")?;
+            let sol_ok = grp.messages.iter().any(|m| {
+                matches!(&m.sender, GroupSender::Agent { id, .. } if id == "bot-sol")
+                    && m.text == "Sol report ready."
+            });
+            let vera_ok = grp
+                .messages
+                .iter()
+                .any(|m| matches!(&m.sender, GroupSender::Agent { id, .. } if id == "bot-vera"));
+            (sol_ok && vera_ok).then_some(())
+        })
+        .await;
+
+    let state = world.state();
+    let grp = state
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "growth")
+        .unwrap();
+    let sol_group_msgs: Vec<_> = grp
+        .messages
+        .iter()
+        .filter(|m| matches!(&m.sender, GroupSender::Agent { id, .. } if id == "bot-sol"))
+        .collect();
+    assert_eq!(sol_group_msgs.len(), 1);
+    assert_eq!(sol_group_msgs[0].text, "Sol report ready.");
+
+    let sol_dm_msgs: Vec<_> = state
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-sol")
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.sender == AgentMessageSender::Agent)
+        .collect();
+    assert_eq!(
+        sol_dm_msgs.len(),
+        1,
+        "Sol DM must contain a single clean mirrored reply without cloning: {sol_dm_msgs:?}"
+    );
+    assert_eq!(sol_dm_msgs[0].text, "Sol report ready.");
+
+    // 2. Member Sol runs pre-tool text + tool + [NO_REPLY]; must not leak to group or Sol DM.
+    let before_group_len = grp.messages.len();
+    world
+        .agents(group_send(
+            "growth",
+            "@Sol\n!say_id m3 Checking silently...\n!run true\n!say_id m4 [NO_REPLY]",
+        ))
+        .await
+        .unwrap();
+    world
+        .agents(group_send(
+            "growth",
+            "@Sol\n!say_id m5 Follow-up confirmed.",
+        ))
+        .await
+        .unwrap();
+
+    world
+        .until("Sol posted follow-up after silent pre-tool turn", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "growth")?;
+            grp.messages[before_group_len..]
+                .iter()
+                .any(|m| {
+                    matches!(&m.sender, GroupSender::Agent { id, .. } if id == "bot-sol")
+                        && m.text == "Follow-up confirmed."
+                })
+                .then_some(())
+        })
+        .await;
+
+    let state = world.state();
+    let grp = state
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "growth")
+        .unwrap();
+    assert!(
+        !grp.messages[before_group_len..].iter().any(|m| {
+            matches!(&m.sender, GroupSender::Agent { id, .. } if id == "bot-sol")
+                && (m.text.contains("[NO_REPLY]") || m.text.contains("Checking silently"))
+        }),
+        "pre-tool + [NO_REPLY] must never post to group chat"
+    );
+    let sol_dm = state.agents.bots().find(|b| b.id == "bot-sol").unwrap();
+    assert!(
+        !sol_dm
+            .messages
+            .iter()
+            .any(|m| m.text.contains("[NO_REPLY]") || m.text.contains("Checking silently")),
+        "pre-tool + [NO_REPLY] must never leak into bot DM chat: {:?}",
+        sol_dm.messages
+    );
+}

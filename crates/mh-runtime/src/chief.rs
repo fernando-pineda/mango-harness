@@ -730,7 +730,7 @@ impl Runtime {
                 .message
                 .as_ref()
                 .map(|m| m.id.clone());
-            conversation.record_detach_meta(Vec::new(), None, None, chief_msg_id);
+            conversation.record_detach_meta(Vec::new(), None, None, None, chief_msg_id);
         }
         self.finish(epoch, result);
         epoch
@@ -862,7 +862,7 @@ impl Runtime {
                 .message
                 .as_ref()
                 .map(|m| m.id.clone());
-            conversation.record_detach_meta(Vec::new(), None, None, chief_msg_id);
+            conversation.record_detach_meta(Vec::new(), None, None, None, chief_msg_id);
             return Ok(End::Detached { prompt_pending });
         }
         if compacts && compacted && turn.end != End::Cancelled && turn.text.is_empty() {
