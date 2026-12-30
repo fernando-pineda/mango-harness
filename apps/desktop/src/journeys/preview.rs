@@ -242,32 +242,37 @@ pub fn view(
         .transition(Transition::opacity())
         .transition_motion(FADE, FADE)
         .modal_tx(false, actions::close_preview)
-        .on_key(|s: &mut AppState, e: &KeyEvent, tx: &mut Tx| match &e.key {
-            Key::Left | Key::Up => {
-                actions::step_preview(s, -1);
-                true
+        .on_key(|s: &mut AppState, e: &KeyEvent, tx: &mut Tx| {
+            if e.mods.ctrl || e.mods.cmd || e.mods.alt {
+                return false;
             }
-            Key::Right | Key::Down => {
-                actions::step_preview(s, 1);
-                true
+            match &e.key {
+                Key::Left | Key::Up => {
+                    actions::step_preview(s, -1);
+                    true
+                }
+                Key::Right | Key::Down => {
+                    actions::step_preview(s, 1);
+                    true
+                }
+                Key::Text(ch) if ch == "+" || ch == "=" => {
+                    actions::preview_zoom(s, 1);
+                    true
+                }
+                Key::Text(ch) if ch == "-" => {
+                    actions::preview_zoom(s, -1);
+                    true
+                }
+                Key::Text(ch) if ch == "0" => {
+                    s.journeys.preview_zoom = 1.0;
+                    true
+                }
+                Key::Escape => {
+                    actions::close_preview(s, tx);
+                    true
+                }
+                _ => false,
             }
-            Key::Text(ch) if ch == "+" || ch == "=" => {
-                actions::preview_zoom(s, 1);
-                true
-            }
-            Key::Text(ch) if ch == "-" => {
-                actions::preview_zoom(s, -1);
-                true
-            }
-            Key::Text(ch) if ch == "0" => {
-                s.journeys.preview_zoom = 1.0;
-                true
-            }
-            Key::Escape => {
-                actions::close_preview(s, tx);
-                true
-            }
-            _ => false,
         })
         .child(header)
         .child(stage)

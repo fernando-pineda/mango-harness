@@ -40,6 +40,7 @@ pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
         label_color.g.to_bits(),
         label_color.b.to_bits(),
         label_color.a.to_bits(),
+        t.font_zoom_pct,
     );
     Markdown::new(source)
         .dialect(DIALECT)
@@ -68,7 +69,7 @@ pub fn markdown(t: &Tokens, source: &str, writing: bool) -> El {
         .link_help_key(0u8)
         .on_link_tx(open)
         .render(&style(t))
-        .min_h(LINE_H)
+        .min_h(super::scale_pt(LINE_H))
 }
 
 fn open(s: &mut AppState, url: &str, tx: &mut Tx) {

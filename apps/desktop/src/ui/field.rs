@@ -7,7 +7,7 @@ use rune::{
 };
 
 use super::button::{COLOR, CloseSize, close_button};
-use super::{body_2_regular, body_medium, body_regular, icons};
+use super::{body_medium, body_regular, icons, mono};
 use crate::theme::Tokens;
 
 const CLEAR_SEARCH: Text = Text::new("Clear search", "Borrar la búsqueda");
@@ -91,7 +91,7 @@ fn boxed(t: &Tokens, key: &str, input: El) -> El {
         .key(key.to_string())
         .single_line()
         .w_full()
-        .h(size.height())
+        .min_h(size.height())
         .pl(size.end_padding() + 4.0)
         .pr(size.end_padding())
         .py(6.0);
@@ -99,7 +99,7 @@ fn boxed(t: &Tokens, key: &str, input: El) -> El {
 }
 
 fn code() -> TextStyle {
-    body_2_regular().lh(20.0).mono()
+    mono(13.0, 400.0, 20.0, 0.0)
 }
 
 pub fn text_field<S: 'static>(
@@ -198,9 +198,10 @@ pub fn search_field<S: 'static>(
     let bar = row()
         .role("textbox")
         .w_full()
-        .h(size.height())
+        .min_h(size.height())
         .pl(8.0)
         .pr(size.end_padding())
+        .py(4.0)
         .gap(8.0)
         .center_y()
         .child(

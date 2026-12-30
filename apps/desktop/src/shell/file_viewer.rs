@@ -406,9 +406,9 @@ fn copy_path(s: &mut AppState, path: String, tx: &mut Tx) {
     s.notify(texts::PATH_COPIED.get(s.lang()), tx);
 }
 
-fn gutter_width(line_count: usize) -> f32 {
+fn gutter_width(line_count: usize, scale: f32) -> f32 {
     let digits = line_count.max(1).to_string().len() as f32;
-    (digits * 8.0 + 26.0).max(46.0)
+    (digits * 8.0 * scale + 26.0).max(46.0)
 }
 
 fn path_breadcrumbs(t: &Tokens, full_path: &str, tooltip: String) -> El {
@@ -701,13 +701,26 @@ fn code_body(
     target: &FileTarget,
 ) -> El {
     let count = file.lines.len();
-    let gw = gutter_width(count);
+    let zoom_pct = t.font_zoom_pct;
+    let zoom_scale = crate::zoom::scale_for_pct(zoom_pct);
+    let line_h = if zoom_pct == crate::zoom::DEFAULT_PCT {
+        LINE_H
+    } else {
+        (LINE_H * zoom_scale).ceil()
+    };
+    let gw = gutter_width(count, zoom_scale);
     let hl_bg = t.blue.alpha(if dark { 0.16 } else { 0.12 });
     let accent = t.blue;
     let gutter_ink = t.board.text_tertiary;
     let gutter_sep = t.line_soft;
     let code_ink = t.text;
-    let version = (doc_version, dark, target.line_start, target.line_end);
+    let version = (
+        doc_version,
+        dark,
+        zoom_pct,
+        target.line_start,
+        target.line_end,
+    );
 
     let list = col()
         .key("fv-lines")
@@ -715,10 +728,10 @@ fn code_body(
         .py(10.0)
         .growth(GrowthSpec::default())
         .virtual_rows_version(version)
-        .virtual_row_heights(|_: &AppState, _| Some(LINE_H))
+        .virtual_row_heights(move |_: &AppState, _| Some(line_h))
         .virtual_rows_key_with(
             count,
-            LINE_H,
+            line_h,
             |_, index, emit| {
                 let mut buf = [0u8; 24];
                 let line_no = index + 1;
@@ -726,78 +739,80 @@ fn code_body(
                 emit(key);
             },
             move |s: &AppState, index| {
-                let FileStatus::Loaded(loaded) = &s.shell.file_viewer.status else {
-                    return el().h(LINE_H);
-                };
-                let Some(line_text) = loaded.lines.get(index) else {
-                    return el().h(LINE_H);
-                };
-                let line_no = index + 1;
-                let highlighted = s
-                    .shell
-                    .file_viewer
-                    .target
-                    .as_ref()
-                    .is_some_and(|tgt| tgt.contains_line(line_no));
-                let spans = loaded.line_spans(index, dark);
-                let num_el = row()
-                    .w(gw)
-                    .h_full()
-                    .pl(8.0)
-                    .pr(12.0)
-                    .center_y()
-                    .justify_end()
-                    .border_sides([0.0, 1.0, 0.0, 0.0], gutter_sep)
-                    .border_layout()
-                    .child(
-                        text(line_no.to_string())
-                            .font(mono(
-                                11.5,
-                                if highlighted { 600.0 } else { 400.0 },
-                                LINE_H,
-                                0.0,
-                            ))
-                            .color(if highlighted { accent } else { gutter_ink })
-                            .a11y_hidden(),
-                    );
-                let mut code_el = text(if line_text.is_empty() {
-                    " ".to_owned()
-                } else {
-                    line_text.clone()
-                })
-                .font(mono(12.5, 400.0, LINE_H, 0.0))
-                .color(code_ink)
-                .selectable(true);
-                if let Some(spans) = spans
-                    && !spans.is_empty()
-                {
-                    code_el = code_el.spans_shared(spans);
-                }
-                let mut line_row = row()
-                    .w_full()
-                    .h(LINE_H)
-                    .center_y()
-                    .fill(if highlighted {
-                        hl_bg
+                ui::with_font_scale(s.font_scale(), || {
+                    let FileStatus::Loaded(loaded) = &s.shell.file_viewer.status else {
+                        return el().h(line_h);
+                    };
+                    let Some(line_text) = loaded.lines.get(index) else {
+                        return el().h(line_h);
+                    };
+                    let line_no = index + 1;
+                    let highlighted = s
+                        .shell
+                        .file_viewer
+                        .target
+                        .as_ref()
+                        .is_some_and(|tgt| tgt.contains_line(line_no));
+                    let spans = loaded.line_spans(index, dark);
+                    let num_el = row()
+                        .w(gw)
+                        .h_full()
+                        .pl(8.0)
+                        .pr(12.0)
+                        .center_y()
+                        .justify_end()
+                        .border_sides([0.0, 1.0, 0.0, 0.0], gutter_sep)
+                        .border_layout()
+                        .child(
+                            text(line_no.to_string())
+                                .font(mono(
+                                    11.5,
+                                    if highlighted { 600.0 } else { 400.0 },
+                                    LINE_H,
+                                    0.0,
+                                ))
+                                .color(if highlighted { accent } else { gutter_ink })
+                                .a11y_hidden(),
+                        );
+                    let mut code_el = text(if line_text.is_empty() {
+                        " ".to_owned()
                     } else {
-                        Color::TRANSPARENT
+                        line_text.clone()
                     })
-                    .child(
-                        el().w(3.0)
-                            .h_full()
-                            .fill(if highlighted {
-                                accent
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .a11y_hidden(),
-                    )
-                    .child(num_el)
-                    .child(row().pl(14.0).pr(24.0).h_full().center_y().child(code_el));
-                if highlighted {
-                    line_row = line_row.a11y_selected(true);
-                }
-                line_row
+                    .font(mono(12.5, 400.0, LINE_H, 0.0))
+                    .color(code_ink)
+                    .selectable(true);
+                    if let Some(spans) = spans
+                        && !spans.is_empty()
+                    {
+                        code_el = code_el.spans_shared(spans);
+                    }
+                    let mut line_row = row()
+                        .w_full()
+                        .h(line_h)
+                        .center_y()
+                        .fill(if highlighted {
+                            hl_bg
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .child(
+                            el().w(3.0)
+                                .h_full()
+                                .fill(if highlighted {
+                                    accent
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .a11y_hidden(),
+                        )
+                        .child(num_el)
+                        .child(row().pl(14.0).pr(24.0).h_full().center_y().child(code_el));
+                    if highlighted {
+                        line_row = line_row.a11y_selected(true);
+                    }
+                    line_row
+                })
             },
         );
 

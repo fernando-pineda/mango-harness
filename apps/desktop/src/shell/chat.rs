@@ -155,6 +155,7 @@ fn message_hash(s: &AppState, t: &Tokens, message: &Message, meta: RowMeta<'_>) 
     (s.shell.more.as_ref() == Some(&message.id)).hash(&mut h);
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
+    t.font_zoom_pct.hash(&mut h);
     s.frozen_now.is_some().hash(&mut h);
     s.disconnected().hash(&mut h);
     s.mentions.targets(state).version().hash(&mut h);
@@ -200,7 +201,9 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         total,
         messages.first().map(|m| m.id.as_str()),
         messages.last().map(|m| m.id.as_str()),
+        t.font_zoom_pct,
     );
+    let est_msg_h = EST_MSG_H * s.font_scale();
     let column = col()
         .key(MESSAGES)
         .role("list")
@@ -215,7 +218,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .virtual_rows_version(version)
         .virtual_rows_key_with(
             total,
-            EST_MSG_H,
+            est_msg_h,
             |s: &AppState, index, emit| {
                 let messages = &s.client.state().chat.messages;
                 if let Some(message) = messages.get(index) {
@@ -226,81 +229,83 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                 }
             },
             move |s: &AppState, index| {
-                let t = s.tokens();
-                let chat = &s.client.state().chat;
-                let messages = &chat.messages;
-                let waiting_count = s.client.queued().filter(|c| is_waiting_command(c)).count();
-                let total = messages.len() + waiting_count;
-                let Some(message) = messages.get(index) else {
-                    let wait_idx = index.saturating_sub(messages.len());
-                    let command = s
-                        .client
-                        .queued()
-                        .filter(|c| is_waiting_command(c))
-                        .nth(wait_idx);
-                    return match command.and_then(|cmd| unanswered(cmd, now)) {
-                        Some(waiting_msg) => waiting_bubble(s, &t, wait_idx, &waiting_msg),
-                        None => el(),
+                ui::with_font_scale(s.font_scale(), || {
+                    let t = s.tokens();
+                    let chat = &s.client.state().chat;
+                    let messages = &chat.messages;
+                    let waiting_count = s.client.queued().filter(|c| is_waiting_command(c)).count();
+                    let total = messages.len() + waiting_count;
+                    let Some(message) = messages.get(index) else {
+                        let wait_idx = index.saturating_sub(messages.len());
+                        let command = s
+                            .client
+                            .queued()
+                            .filter(|c| is_waiting_command(c))
+                            .nth(wait_idx);
+                        return match command.and_then(|cmd| unanswered(cmd, now)) {
+                            Some(waiting_msg) => waiting_bubble(s, &t, wait_idx, &waiting_msg),
+                            None => el(),
+                        };
                     };
-                };
-                let local = s.local_time(message.at);
-                let day = time::day(message.at, local);
-                let show_marker = index == 0
-                    || messages.get(index - 1).is_some_and(|prev| {
-                        let prev_local = s.local_time(prev.at);
-                        time::day(prev.at, prev_local) != day
-                    });
-                let marker = show_marker.then(|| time::date_marker(t.lang, local, today - day));
-                let gap = match message.role {
-                    Role::Owner => 2.0,
-                    Role::Chief if index + 1 < total => 6.0,
-                    Role::Chief => 0.0,
-                };
-                let last = index + 1 == messages.len();
-                let is_editing = s.shell.editing.as_ref().is_some_and(|e| e.id == message.id);
-                let build_row = || {
-                    let row_el = bubble(s, &t, message, beside).focus_selected(last);
-                    let wrapped = match &marker {
-                        Some(label) => col()
-                            .w_full()
-                            .child(
-                                text(label.clone())
-                                    .font(sans(11.0, 400.0, 16.0, 0.02))
-                                    .color(t.muted)
-                                    .self_center()
-                                    .mb(16.0),
-                            )
-                            .child(row_el),
-                        None => row_el,
+                    let local = s.local_time(message.at);
+                    let day = time::day(message.at, local);
+                    let show_marker = index == 0
+                        || messages.get(index - 1).is_some_and(|prev| {
+                            let prev_local = s.local_time(prev.at);
+                            time::day(prev.at, prev_local) != day
+                        });
+                    let marker = show_marker.then(|| time::date_marker(t.lang, local, today - day));
+                    let gap = match message.role {
+                        Role::Owner => 2.0,
+                        Role::Chief if index + 1 < total => 6.0,
+                        Role::Chief => 0.0,
                     };
-                    if gap > 0.0 {
-                        col().w_full().pb(gap).child(wrapped)
-                    } else {
-                        wrapped
+                    let last = index + 1 == messages.len();
+                    let is_editing = s.shell.editing.as_ref().is_some_and(|e| e.id == message.id);
+                    let build_row = || {
+                        let row_el = bubble(s, &t, message, beside).focus_selected(last);
+                        let wrapped = match &marker {
+                            Some(label) => col()
+                                .w_full()
+                                .child(
+                                    text(label.clone())
+                                        .font(sans(11.0, 400.0, 16.0, 0.02))
+                                        .color(t.muted)
+                                        .self_center()
+                                        .mb(16.0),
+                                )
+                                .child(row_el),
+                            None => row_el,
+                        };
+                        if gap > 0.0 {
+                            col().w_full().pb(gap).child(wrapped)
+                        } else {
+                            wrapped
+                        }
+                    };
+                    if is_editing {
+                        return build_row();
                     }
-                };
-                if is_editing {
-                    return build_row();
-                }
-                let writing = chat.chief_busy
-                    && message.role == Role::Chief
-                    && messages
-                        .iter()
-                        .rfind(|m| m.role == Role::Chief)
-                        .is_some_and(|m| m.id == message.id);
-                let hash = message_hash(
-                    s,
-                    &t,
-                    message,
-                    RowMeta {
-                        marker: marker.as_deref(),
-                        gap,
-                        last,
-                        beside,
-                        writing,
-                    },
-                );
-                memo(format!("msg-{}", message.id), hash, build_row)
+                    let writing = chat.chief_busy
+                        && message.role == Role::Chief
+                        && messages
+                            .iter()
+                            .rfind(|m| m.role == Role::Chief)
+                            .is_some_and(|m| m.id == message.id);
+                    let hash = message_hash(
+                        s,
+                        &t,
+                        message,
+                        RowMeta {
+                            marker: marker.as_deref(),
+                            gap,
+                            last,
+                            beside,
+                            writing,
+                        },
+                    );
+                    memo(format!("msg-{}", message.id), hash, build_row)
+                })
             },
         );
     let load_older = s
@@ -559,7 +564,7 @@ fn chief_head(s: &AppState, t: &Tokens, beside: bool, active: bool) -> El {
     let animated = active && s.frozen_now.is_none() && !s.disconnected();
     let head = row()
         .key(CHIEF_HEAD)
-        .h(21.0)
+        .min_h(21.0)
         .center_y()
         .gap(5.0)
         .child(avatar::chief_live(
@@ -742,7 +747,7 @@ fn action(t: &Tokens, id: &str, name: &str, label: Text, glyph: &'static Icon) -
 
 fn routing(s: &AppState, t: &Tokens, message: &Message, agents: &[&Agent]) -> El {
     let label = row()
-        .h(24.0)
+        .min_h(24.0)
         .center_y()
         .gap(4.0)
         .child(icon(&icons::ROUTED, 14.0).color(t.muted.alpha(0.85)))

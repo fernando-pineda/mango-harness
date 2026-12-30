@@ -868,7 +868,7 @@ fn search(s: &AppState, t: &Tokens, kind: PickerKind, target: PickerTarget) -> E
         .placeholder(hint, b.text_tertiary)
         .caret_color(b.accent_500)
         .single_line()
-        .h(20.0)
+        .min_h(20.0)
         .grow(1.0)
         .min_w(0.0)
         .active_descendant(lit_row_for(s, &target))

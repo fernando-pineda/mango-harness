@@ -8,6 +8,7 @@ pub use board::{Board, ButtonGradient, Gradient};
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub lang: Lang,
+    pub font_zoom_pct: u16,
     pub board: &'static Board,
     pub canvas: Color,
     pub panel: Color,
@@ -98,6 +99,7 @@ pub fn tokens(dark: bool) -> Tokens {
     if dark {
         Tokens {
             lang: Lang::default(),
+            font_zoom_pct: crate::zoom::DEFAULT_PCT,
             board,
             canvas: rgb(0x121213),
             panel: rgb(0x1a1a1c),
@@ -156,6 +158,7 @@ pub fn tokens(dark: bool) -> Tokens {
     } else {
         Tokens {
             lang: Lang::default(),
+            font_zoom_pct: crate::zoom::DEFAULT_PCT,
             board,
             canvas: rgb(0xf5f5f7),
             panel: rgb(0xffffff),

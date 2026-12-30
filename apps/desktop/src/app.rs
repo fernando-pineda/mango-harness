@@ -8,10 +8,10 @@ use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Theme;
 use mh_protocol::{AgentId, UnixMs};
-use rune::{Cx, El, ImageCache, LocalTime, Tx, Waker, col, el, row};
+use rune::{Cx, El, ImageCache, KeyEvent, LocalTime, Tx, Waker, col, el, row};
 
 use crate::keep_awake::Controller;
-use crate::{journeys, live, panel, settings, shell, theme, ui};
+use crate::{journeys, live, panel, settings, shell, theme, ui, zoom};
 
 pub const BELOW_TOPBAR: &str = "below-topbar";
 const MINUTE_MS: i64 = 60_000;
@@ -99,6 +99,7 @@ pub struct AppState {
     pub journeys: journeys::JourneysState,
     pub settings: settings::SettingsState,
     pub keep_awake: Controller,
+    pub zoom: zoom::ZoomState,
 }
 
 impl AppState {
@@ -114,6 +115,7 @@ impl AppState {
         Self {
             keep_awake: Controller::native(),
             needs_local_bootstrap: cfg!(target_os = "macos"),
+            zoom: zoom::ZoomState::live(),
             ..Self::loading(|| Config::load(ClientKind::Desktop))
         }
     }
@@ -160,12 +162,22 @@ impl AppState {
             journeys: journeys::JourneysState::default(),
             settings: settings::SettingsState::default(),
             keep_awake: Controller::demo(),
+            zoom: zoom::ZoomState::default(),
         }
+    }
+
+    pub fn font_zoom_pct(&self) -> u16 {
+        self.zoom.pct
+    }
+
+    pub fn font_scale(&self) -> f32 {
+        self.zoom.scale()
     }
 
     pub fn tokens(&self) -> theme::Tokens {
         theme::Tokens {
             lang: self.lang(),
+            font_zoom_pct: self.font_zoom_pct(),
             ..theme::tokens(self.dark())
         }
     }
@@ -463,6 +475,27 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+pub fn key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(action) = zoom::match_shortcut(ev, tx) else {
+        return false;
+    };
+    if journeys::handle_zoom_shortcut(s, action) {
+        return true;
+    }
+    match action {
+        zoom::ZoomAction::In => {
+            s.zoom.zoom_in();
+        }
+        zoom::ZoomAction::Out => {
+            s.zoom.zoom_out();
+        }
+        zoom::ZoomAction::Reset => {
+            s.zoom.reset();
+        }
+    }
+    true
+}
+
 pub fn top_inset(s: &AppState, cx: &Cx<AppState>) -> f32 {
     if s.nav.bots_v2 {
         let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
@@ -473,6 +506,7 @@ pub fn top_inset(s: &AppState, cx: &Cx<AppState>) -> f32 {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    ui::set_font_scale(s.font_scale());
     s.system_dark.set(cx.system_dark());
     let t = s.tokens();
     cx.help_look(ui::tooltip_look(&t, s.dark()));

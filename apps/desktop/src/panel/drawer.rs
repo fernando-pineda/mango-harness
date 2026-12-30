@@ -313,9 +313,10 @@ fn head(t: &Tokens, s: &AppState, agent: &Agent) -> El {
             })
         });
     row()
-        .h(54.0)
+        .min_h(54.0)
         .pl(24.0)
         .pr(18.0)
+        .py(8.0)
         .gap(12.0)
         .center_y()
         .justify_between()
@@ -589,11 +590,17 @@ fn head_line(s: &AppState, t: &Tokens, agent: &Agent, sender: AgentMessageSender
             agent.name.clone(),
         ),
     };
-    row().h(21.0).center_y().gap(5.0).mb(2.0).child(face).child(
-        text(name)
-            .font(sans(11.5, 600.0, 20.0, -0.004))
-            .color(t.text_2),
-    )
+    row()
+        .min_h(21.0)
+        .center_y()
+        .gap(5.0)
+        .mb(2.0)
+        .child(face)
+        .child(
+            text(name)
+                .font(sans(11.5, 600.0, 20.0, -0.004))
+                .color(t.text_2),
+        )
 }
 
 fn plain_text(text: &str, error: Option<&str>, attachments: &[Attachment]) -> String {
@@ -1011,6 +1018,7 @@ fn row_hash(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     let state = s.client.state();
+    t.font_zoom_pct.hash(&mut h);
     agent.id.hash(&mut h);
     agent.name.hash(&mut h);
     agent.folder.hash(&mut h);
@@ -1469,6 +1477,7 @@ fn activity_row_hash<T: Hash>(
     bottom_gap.to_bits().hash(&mut h);
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
+    t.font_zoom_pct.hash(&mut h);
     content_w.to_bits().hash(&mut h);
     h.finish()
 }
@@ -1642,6 +1651,7 @@ fn conversation(
         is_working,
         std::mem::discriminant(&agent.status),
         act_sig,
+        t.font_zoom_pct,
     );
     let cards = if show_cards {
         agent_cards::cards_for(s, agent)
@@ -1669,6 +1679,7 @@ fn conversation(
     });
     let aid_key: AgentId = agent.id.clone();
     let aid_build: AgentId = agent.id.clone();
+    let est_msg_h = EST_MSG_H * s.font_scale();
     let list = col()
         .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
@@ -1682,7 +1693,7 @@ fn conversation(
         .virtual_rows_version(version)
         .virtual_rows_key_with(
             total,
-            EST_MSG_H,
+            est_msg_h,
             move |s: &AppState, index, emit| {
                 if let Some(agent) = s
                     .client
@@ -1725,6 +1736,7 @@ fn conversation(
                 }
             },
             move |s: &AppState, index| {
+                ui::set_font_scale(s.font_scale());
                 let Some(agent) = s
                     .client
                     .state()
@@ -1841,6 +1853,7 @@ fn conversation(
                     activity_bottom_gap.to_bits().hash(&mut h);
                     s.dark().hash(&mut h);
                     std::mem::discriminant(&t.lang).hash(&mut h);
+                    t.font_zoom_pct.hash(&mut h);
                     content_w.to_bits().hash(&mut h);
                     let show_children = effective_expanded || shows_pinned_live;
                     let mut child_tk_buf = String::new();

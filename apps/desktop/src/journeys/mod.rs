@@ -90,6 +90,31 @@ impl Default for JourneysState {
 }
 
 impl JourneysState {
+    #[cfg(test)]
+    pub fn open_preview_for_test(&mut self, screen: impl Into<String>) {
+        self.preview = Some(screen.into());
+        self.preview_zoom = 1.0;
+    }
+
+    #[cfg(test)]
+    pub fn preview_zoom_for_test(&self) -> f32 {
+        self.preview_zoom
+    }
+}
+
+pub fn handle_zoom_shortcut(s: &mut AppState, action: crate::zoom::ZoomAction) -> bool {
+    if s.journeys.preview.is_none() {
+        return false;
+    }
+    match action {
+        crate::zoom::ZoomAction::In => actions::preview_zoom(s, 1),
+        crate::zoom::ZoomAction::Out => actions::preview_zoom(s, -1),
+        crate::zoom::ZoomAction::Reset => s.journeys.preview_zoom = 1.0,
+    }
+    true
+}
+
+impl JourneysState {
     fn reset_viewer(&mut self) {
         self.dark = None;
         self.camera.set(Camera::default());

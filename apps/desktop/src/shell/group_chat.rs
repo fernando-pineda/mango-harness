@@ -659,6 +659,7 @@ fn group_message_hash(
     (s.shell.group_more.as_deref() == Some(msg.id.as_str())).hash(&mut h);
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
+    t.font_zoom_pct.hash(&mut h);
     s.mentions.targets(state).version().hash(&mut h);
     match &msg.sender {
         GroupSender::Owner => 0u8.hash(&mut h),
@@ -881,7 +882,7 @@ fn build_group_row(
                             .items_start()
                             .child(
                                 row()
-                                    .h(21.0)
+                                    .min_h(21.0)
                                     .center_y()
                                     .gap(5.0)
                                     .mb(2.0)
@@ -952,7 +953,7 @@ fn build_group_row(
                             .items_start()
                             .child(
                                 row()
-                                    .h(21.0)
+                                    .min_h(21.0)
                                     .center_y()
                                     .gap(6.0)
                                     .mb(2.0)
@@ -963,8 +964,9 @@ fn build_group_row(
                                             .color(t.text_2),
                                     )
                                     .children(is_sup.then(|| {
-                                        el().h(17.0)
+                                        el().min_h(17.0)
                                             .px(5.0)
+                                            .py(1.0)
                                             .radius(5.0)
                                             .fill(t.chip)
                                             .center()
@@ -1251,7 +1253,9 @@ pub(crate) fn embedded_chat(
             total,
             group.messages.first().map(|m| m.id.as_str()),
             group.messages.last().map(|m| m.id.as_str()),
+            t.font_zoom_pct,
         );
+        let est_msg_h = EST_GROUP_MSG_H * s.font_scale();
         let mut column = col()
             .key("group-chat-messages")
             .role("list")
@@ -1265,7 +1269,7 @@ pub(crate) fn embedded_chat(
             .virtual_rows_version(version)
             .virtual_rows_key_with(
                 total,
-                EST_GROUP_MSG_H,
+                est_msg_h,
                 move |s: &AppState, index, emit| {
                     let id = s
                         .client
@@ -1280,18 +1284,20 @@ pub(crate) fn embedded_chat(
                     format_group_row_key(id, emit);
                 },
                 move |s: &AppState, index| {
-                    let t = s.tokens();
-                    let Some(group) = s
-                        .client
-                        .state()
-                        .agents
-                        .groups
-                        .iter()
-                        .find(|g| g.id == gid_build)
-                    else {
-                        return el();
-                    };
-                    build_group_row(s, &t, group, index, today, content_w)
+                    ui::with_font_scale(s.font_scale(), || {
+                        let t = s.tokens();
+                        let Some(group) = s
+                            .client
+                            .state()
+                            .agents
+                            .groups
+                            .iter()
+                            .find(|g| g.id == gid_build)
+                        else {
+                            return el();
+                        };
+                        build_group_row(s, &t, group, index, today, content_w)
+                    })
                 },
             );
         if let Some(max_w) = options.max_w {
