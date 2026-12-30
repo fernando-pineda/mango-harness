@@ -509,25 +509,25 @@ struct LeniencyTests {
         #expect(!learning.isBotLearning("bot-sol", agents: agents))
         #expect(!learning.isBotLearning("bot-vera", agents: agents))
 
-        learning.apply(
-            .reviewStarted(
-                .init(
-                    agent: Learning.botChatTaskId(for: "bot-sol"),
-                    provider: "google",
-                    model: "gemini-3-flash")))
+        func started(_ agent: String) throws -> Learning.Event {
+            let payload = """
+                {"type":"review_started","data":{"agent":"\(agent)","provider":"google","model":"gemini-3-flash"}}
+                """
+            return try Wire.decoder().decode(Learning.Event.self, from: Data(payload.utf8))
+        }
+
+        learning.apply(try started(Learning.botChatTaskId(for: "bot-sol")))
         #expect(learning.activeTasksCount(forBot: "bot-sol", agents: agents) == 1)
         #expect(learning.isBotLearning("bot-sol", agents: agents))
         #expect(!learning.isBotLearning("bot-vera", agents: agents))
         #expect(learning.activeChiefTasksCount(agents: agents) == 0)
 
-        learning.apply(
-            .reviewStarted(.init(agent: "koda", provider: "google", model: "gemini-3-flash")))
+        learning.apply(try started("koda"))
         #expect(learning.activeTasksCount(forBot: "bot-sol", agents: agents) == 2)
         #expect(learning.activeTasksCount(forBot: "bot-vera", agents: agents) == 0)
         #expect(learning.activeChiefTasksCount(agents: agents) == 0)
 
-        learning.apply(
-            .reviewStarted(.init(agent: "chief", provider: "google", model: "gemini-3-flash")))
+        learning.apply(try started("chief"))
         #expect(learning.activeChiefTasksCount(agents: agents) == 1)
         learning.apply(.reviewFinished(agent: "chief"))
         #expect(learning.activeChiefTasksCount(agents: agents) == 0)
