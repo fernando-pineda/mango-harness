@@ -3949,6 +3949,7 @@ mod tests {
             item: http_item.clone(),
             pdf_page: 1,
             pdf_total_pages: None,
+            zoom: ImageZoomState::default(),
         });
         assert_rooftop_playback(http_app, &http_item, "auth-http");
 
