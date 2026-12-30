@@ -1,0 +1,40 @@
+export {
+  DEFAULT_HEX,
+  FOLD_EYES,
+  FOLD_SHAPES,
+  FOLD_SWATCHES,
+  STATIC_AWAKE_POSE,
+  STATIC_SLEEPING_POSE,
+  computeFoldPose,
+  drawChipFace,
+  drawFoldAvatar,
+  effectiveBotEyes,
+  faceRigFor,
+  hexToHsl,
+  hslString,
+  lerpFaceRig,
+  parseFoldEyes,
+  parseFoldShape,
+  resolveHex,
+  type ComputeFoldPoseOptions,
+  type DrawFoldAvatarOptions,
+  type FaceRig,
+  type FoldEyesId,
+  type FoldPose,
+  type FoldShapeId,
+  type FoldShapeInput,
+  type FoldSwatch,
+} from "./fold-math"
+
+export {
+  registerFoldAvatar,
+  setFoldAvatarHovered,
+  triggerFoldAvatarBounce,
+  unregisterFoldAvatar,
+  updateFoldAvatar,
+  updateFoldAvatarSize,
+  type AvatarHandle,
+  type AvatarRegistrationConfig,
+} from "./fold-manager"
+
+export { MangoFoldAvatar, type MangoFoldAvatarProps } from "./MangoFoldAvatar"

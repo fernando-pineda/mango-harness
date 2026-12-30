@@ -12,11 +12,10 @@
     "check": "pnpm typecheck && pnpm lint && pnpm build"
   },
   "dependencies": {
-    "@animate-ui/react": "2.4.6",
+    "@fontsource-variable/geist": "^6.0.1",
     "@fontsource-variable/geist-mono": "5.3.0",
-    "@fontsource-variable/host-grotesk": "5.3.0",
-    "@fontsource-variable/inter": "5.3.0",
     "clsx": "2.1.1",
+    "gsap": "^3.15.1",
     "motion": "14.14.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
