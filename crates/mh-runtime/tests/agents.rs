@@ -2337,7 +2337,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
         .await
         .unwrap();
 
-    // Reorder within pinned: bot-c before grp-1
+    // Reorder within pinned: persists pinned_bots_order cleanly without touching unpinned
     world
         .agents(Command::ReorderBots {
             pinned: true,
@@ -2349,12 +2349,18 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
         .await
         .unwrap();
     assert_eq!(
-        world.state().agents.ordered_bot_items(true),
+        world.state().agents.pinned_bots_order,
         vec![
             BotListItem::Bot { id: "bot-c".into() },
             BotListItem::Group { id: "grp-1".into() },
         ]
     );
+    // Activity-based ordering puts the item with the most recent activity first;
+    // grp-1 was pinned after bot-c was created so its updated_at >= bot-c.started_at.
+    let pinned_items = world.state().agents.ordered_bot_items(true);
+    assert_eq!(pinned_items.len(), 2);
+    assert!(pinned_items.contains(&BotListItem::Bot { id: "bot-c".into() }));
+    assert!(pinned_items.contains(&BotListItem::Group { id: "grp-1".into() }));
 
     // Reordering across pinned/unpinned MUST fail
     let cross = world
@@ -2368,7 +2374,7 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
         .await;
     assert!(cross.is_err(), "cross-section reorder must be refused");
 
-    // Reorder within unpinned: bot-d before grp-2 -> pinned stays intact
+    // Reorder within unpinned: persists unpinned_bots_order while pinned_bots_order stays intact
     world
         .agents(Command::ReorderBots {
             pinned: false,
@@ -2380,19 +2386,23 @@ async fn bots_reordering_pinned_isolation_and_group_assignment_stay_consistent()
         .await
         .unwrap();
     assert_eq!(
-        world.state().agents.ordered_bot_items(false),
+        world.state().agents.unpinned_bots_order,
         vec![
             BotListItem::Bot { id: "bot-d".into() },
             BotListItem::Group { id: "grp-2".into() },
         ]
     );
     assert_eq!(
-        world.state().agents.ordered_bot_items(true),
+        world.state().agents.pinned_bots_order,
         vec![
             BotListItem::Bot { id: "bot-c".into() },
             BotListItem::Group { id: "grp-1".into() },
         ]
     );
+    let unpinned_items = world.state().agents.ordered_bot_items(false);
+    assert_eq!(unpinned_items.len(), 2);
+    assert!(unpinned_items.contains(&BotListItem::Bot { id: "bot-d".into() }));
+    assert!(unpinned_items.contains(&BotListItem::Group { id: "grp-2".into() }));
 
     // Assign loose bot-d into grp-1 at position 0, then reorder members
     world

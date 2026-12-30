@@ -93,13 +93,30 @@ pub fn active_selection<'a>(s: &'a AppState) -> Option<ActiveTarget<'a>> {
         None => None,
     }
     .or_else(|| {
-        agents
-            .bots()
-            .find(|b| b.is_bot_pinned())
-            .or_else(|| agents.bots().next())
+        let order = s.panel.bots.sidebar_order(agents, s.client.revision());
+        order
+            .pinned_bots
+            .first()
+            .and_then(|id| agents.bots().find(|b| b.id == *id))
             .map(ActiveTarget::Bot)
+            .or_else(|| {
+                order
+                    .pinned_items
+                    .iter()
+                    .chain(order.unpinned_items.iter())
+                    .find_map(|item| match item {
+                        BotListItem::Bot { id } => {
+                            agents.bots().find(|b| b.id == *id).map(ActiveTarget::Bot)
+                        }
+                        BotListItem::Group { id } => agents
+                            .bot_groups()
+                            .find(|g| g.id == *id)
+                            .map(ActiveTarget::Group),
+                    })
+            })
+            .or_else(|| agents.bots().next().map(ActiveTarget::Bot))
+            .or_else(|| agents.bot_groups().next().map(ActiveTarget::Group))
     })
-    .or_else(|| agents.bot_groups().next().map(ActiveTarget::Group))
 }
 
 pub enum ActiveTarget<'a> {
@@ -260,19 +277,15 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
     let agents = &s.client.state().agents;
     let query = s.panel.bots.sidebar_search.text.trim().to_lowercase();
     let searching = s.panel.bots.sidebar_search_open && !query.is_empty();
+    let order = s.panel.bots.sidebar_order(agents, s.client.revision());
 
-    let pinned_bots: Vec<&Agent> = agents
-        .bots()
-        .filter(|b| b.is_bot_pinned())
+    let pinned_bots: Vec<&Agent> = order
+        .pinned_bots
+        .iter()
         .take(3)
+        .filter_map(|id| agents.bots().find(|b| b.id == *id))
         .collect();
     let pinned_ids: Vec<&str> = pinned_bots.iter().map(|b| b.id.as_str()).collect();
-
-    let ordered_items: Vec<BotListItem> = agents
-        .ordered_bot_items(true)
-        .into_iter()
-        .chain(agents.ordered_bot_items(false))
-        .collect();
 
     let search_btn = el()
         .key("bots-v2-search-btn")
@@ -497,7 +510,7 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
         .gap(2.0)
         .scroll(ScrollSpec::default());
 
-    for item in &ordered_items {
+    for item in order.pinned_items.iter().chain(order.unpinned_items.iter()) {
         match item {
             BotListItem::Bot { id } => {
                 let Some(bot) = agents.bots().find(|b| b.id == *id) else {
@@ -516,7 +529,15 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                 let Some(group) = agents.bot_groups().find(|g| g.id == *id) else {
                     continue;
                 };
-                let all_members = agents.group_member_bots(group);
+                let all_members: Vec<&Agent> = order
+                    .group_members
+                    .get(&group.id)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter_map(|mid| agents.bots().find(|b| b.id == *mid))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| agents.ordered_group_member_bots(group));
                 let is_collapsed = s.panel.bots.collapsed_bot_groups.contains(&group.id);
                 let (expanded, visible_members, allow_toggle): (bool, Vec<&Agent>, bool) =
                     if searching {

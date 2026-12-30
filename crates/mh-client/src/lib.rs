@@ -144,6 +144,7 @@ pub struct Client {
     pending: Vec<(u64, PendingChange)>,
     unanswered: Vec<(u64, Command)>,
     revision: u64,
+    snapshot_rev: u64,
     online: bool,
     installing: bool,
     outdated: Option<Outdated>,
@@ -492,6 +493,7 @@ impl Client {
             pending: Vec::new(),
             unanswered: Vec::new(),
             revision: 0,
+            snapshot_rev: 0,
             online: false,
             installing: false,
             outdated: None,
@@ -507,6 +509,10 @@ impl Client {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn snapshot_revision(&self) -> u64 {
+        self.snapshot_rev
     }
 
     pub fn online(&self) -> bool {
@@ -778,6 +784,7 @@ impl Client {
                 Update::Snapshot(mut state) => {
                     state.normalize();
                     *self.daemon_state() = *state;
+                    self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
                     changed = true;
                 }
                 Update::Event(event) => {

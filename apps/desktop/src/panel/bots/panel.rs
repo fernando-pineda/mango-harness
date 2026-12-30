@@ -217,9 +217,12 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
     let now = s.now_ms(cx);
     let rail_w = joined_rail_width(cx.window_width());
     let agents_state = &s.client.state().agents;
-
-    let pinned_items = agents_state.ordered_bot_items(true);
-    let unpinned_items = agents_state.ordered_bot_items(false);
+    let order = s
+        .panel
+        .bots
+        .sidebar_order(agents_state, s.client.revision());
+    let pinned_items = &order.pinned_items;
+    let unpinned_items = &order.unpinned_items;
     let is_empty = pinned_items.is_empty() && unpinned_items.is_empty();
 
     let add_trigger = el()
@@ -337,10 +340,20 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
                                 &s.panel.bots.joined,
                                 Some(JoinedSelection::BotGroup(gid)) if gid == &group.id
                             );
-                            container =
-                                container.child(group_row(s, &t, group, selected, is_joined));
+                            let members: Vec<&Agent> = order
+                                .group_members
+                                .get(&group.id)
+                                .map(|ids| {
+                                    ids.iter()
+                                        .filter_map(|mid| {
+                                            agents_state.bots().find(|b| b.id == *mid)
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_else(|| agents_state.ordered_group_member_bots(group));
+                            container = container
+                                .child(group_row(s, &t, group, &members, selected, is_joined));
                             let expanded = !s.panel.bots.collapsed_bot_groups.contains(&group.id);
-                            let members = agents_state.group_member_bots(group);
                             if expanded && !members.is_empty() {
                                 container = container.child(nested_group_bots(
                                     s, &t, group, &members, is_joined, now,
@@ -363,7 +376,7 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
             container
         };
 
-        scroll_items = append_section(scroll_items, &pinned_items);
+        scroll_items = append_section(scroll_items, pinned_items);
         if !pinned_items.is_empty() && !unpinned_items.is_empty() {
             scroll_items = scroll_items.child(
                 el().key("bots-pinned-divider")
@@ -374,7 +387,7 @@ pub fn bots_list_pane(s: &AppState, cx: &mut Cx<AppState>, is_joined: bool) -> E
                     .child(el().w_full().h(1.0).fill(t.board.separator_border)),
             );
         }
-        scroll_items = append_section(scroll_items, &unpinned_items);
+        scroll_items = append_section(scroll_items, unpinned_items);
 
         if matches!(s.panel.bots.active_drag, Some(BotDragItem::GroupBot { .. })) {
             let active = s.panel.bots.drop_hint == Some(BotDropHint::LeaveGroupToLoose);
@@ -1144,9 +1157,15 @@ fn group_drop_zone(drag: &BotDragItem, group_pinned: bool, point: PointerEvent) 
     }
 }
 
-fn group_row(s: &AppState, t: &Tokens, group: &Group, selected: bool, is_joined: bool) -> El {
+fn group_row(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    member_bots: &[&Agent],
+    selected: bool,
+    is_joined: bool,
+) -> El {
     let agents_state = &s.client.state().agents;
-    let member_bots = agents_state.group_member_bots(group);
     let working_bots = agents_state.group_working_bots(group);
     let member_count = member_bots.len();
     let expanded = !s.panel.bots.collapsed_bot_groups.contains(&group.id);

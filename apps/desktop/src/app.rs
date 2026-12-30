@@ -228,6 +228,7 @@ impl AppState {
         let mut state = self.client.state().clone();
         edit(&mut state);
         self.client = Client::offline(state);
+        self.panel.bots.invalidate_order_cache();
     }
 
     pub fn waker_clone(&self) -> Option<Waker> {
@@ -433,9 +434,17 @@ fn needs_live_animation(s: &AppState) -> bool {
 
 pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let revision = s.client.revision();
+    let snap_rev = s.client.snapshot_revision();
     let events = s.client.poll();
     let mut changed = settings::poll(s, &events, clock, tx);
-    changed |= s.client.revision() != revision;
+    let rev_changed = s.client.revision() != revision;
+    if rev_changed {
+        let saw_snapshot = s.client.snapshot_revision() != snap_rev;
+        s.panel
+            .bots
+            .note_poll_events(&events, s.client.revision(), saw_snapshot);
+    }
+    changed |= rev_changed;
     changed |= follow_startup(s, clock, tx);
     changed |= follow_link(s, clock, tx);
     for failure in s.client.take_failures() {

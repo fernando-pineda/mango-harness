@@ -3570,3 +3570,233 @@ fn deployed_agent_drawer_renders_as_rounded_floating_card_matching_home_panels()
         narrow_drawer.rect
     );
 }
+
+#[test]
+fn sidebar_auto_sorts_pinned_unpinned_and_nested_group_bots_by_activity() {
+    use mh_protocol::agents::{AgentMessage, AgentMessageSender};
+
+    let rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            // Make bot-mateo (pinned, member of bot-group-growth) the most recently active bot.
+            if let Some(mateo) = w.agents.agents.iter_mut().find(|a| a.id == "bot-mateo") {
+                mateo.messages.push(AgentMessage {
+                    id: "m-mateo-hot".into(),
+                    sender: AgentMessageSender::Agent,
+                    text: "Just shipped".into(),
+                    at: mh_fixtures::NOW_MS + 10_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                    agent_completion: None,
+                    reply_to: None,
+                });
+            }
+            // Detach bot-kira (unpinned loose) and give it fresher activity than bot-group-product.
+            if let Some(kira) = w.agents.agents.iter_mut().find(|a| a.id == "bot-kira") {
+                kira.messages.push(AgentMessage {
+                    id: "m-kira-hot".into(),
+                    sender: AgentMessageSender::Owner,
+                    text: "Ping".into(),
+                    at: mh_fixtures::NOW_MS + 20_000,
+                    attachments: Vec::new(),
+                    error: None,
+                    scheduled_run: None,
+                    agent_completion: None,
+                    reply_to: None,
+                });
+            }
+            // Make bot-group-product's only member bot-luma (removing bot-sol so product is older than kira).
+            if let Some(product) = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-product")
+            {
+                product.members = vec!["bot-luma".into()];
+                product.chief = Some("bot-luma".into());
+            }
+        });
+    });
+
+    let rect_of = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("{key} not found"))
+            .rect
+    };
+
+    // Pinned top-3 grid: Mateo (most active) sits left of Sol, which sits left of Vera.
+    let pin_mateo = rect_of("bots-v2-pin-bot-mateo");
+    let pin_sol = rect_of("bots-v2-pin-bot-sol");
+    let pin_vera = rect_of("bots-v2-pin-bot-vera");
+    assert!(pin_mateo[0] < pin_sol[0], "{pin_mateo:?} vs {pin_sol:?}");
+    assert!(pin_sol[0] < pin_vera[0], "{pin_sol:?} vs {pin_vera:?}");
+
+    // Sidebar list: pinned group (bot-group-growth) stays above unpinned Kira (+20s),
+    // which stays above unpinned Product (-2h).
+    let row_growth = rect_of("bots-v2-group-bot-group-growth");
+    let row_kira = rect_of("bots-v2-row-bot-kira");
+    let row_product = rect_of("bots-v2-group-bot-group-product");
+    assert!(
+        row_growth[1] < row_kira[1],
+        "{row_growth:?} vs {row_kira:?}"
+    );
+    assert!(
+        row_kira[1] < row_product[1],
+        "{row_kira:?} vs {row_product:?}"
+    );
+
+    // Nested group bots in Growth: supervisor Sol stays first, then newly active Mateo above Vera.
+    let nested_sol = rect_of("bots-v2-group-bot-bot-group-growth-bot-sol");
+    let nested_mateo = rect_of("bots-v2-group-bot-bot-group-growth-bot-mateo");
+    let nested_vera = rect_of("bots-v2-group-bot-bot-group-growth-bot-vera");
+    assert!(
+        nested_sol[1] < nested_mateo[1],
+        "{nested_sol:?} vs {nested_mateo:?}"
+    );
+    assert!(
+        nested_mateo[1] < nested_vera[1],
+        "{nested_mateo:?} vs {nested_vera:?}"
+    );
+}
+
+#[test]
+fn sidebar_order_cache_skips_recompute_on_streaming_deltas_and_scales_to_thirty_items() {
+    use mh_protocol::Event;
+    use mh_protocol::agents::{
+        Agent, AgentAvatar, AgentMessage, AgentMessageSender, BotConfig, Event as AgentEvent,
+        Status,
+    };
+
+    let mut rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            for i in 0..30 {
+                w.agents.agents.push(Agent {
+                    id: format!("scale-bot-{i:02}"),
+                    name: format!("Scale {i:02}"),
+                    folder: "sonata".into(),
+                    provider: "google".into(),
+                    model: None,
+                    effort: None,
+                    task: String::new(),
+                    status: Status::Done,
+                    started_at: mh_fixtures::NOW_MS - ((30 - i) as i64) * 60_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - ((30 - i) as i64) * 60_000),
+                    progress: None,
+                    output: String::new(),
+                    answer: String::new(),
+                    approved: false,
+                    parent: None,
+                    avatar: AgentAvatar::default(),
+                    inspector: None,
+                    profile_id: None,
+                    group: None,
+                    activity: None,
+                    plan: Vec::new(),
+                    archived: false,
+                    recovered: false,
+                    messages: Vec::new(),
+                    total_messages: 0,
+                    has_more_messages: false,
+                    tool_count: 0,
+                    thinking_count: 0,
+                    activity_rev: 0,
+                    bot: Some(BotConfig {
+                        role: "Helper".into(),
+                        ..BotConfig::default()
+                    }),
+                });
+            }
+        });
+    });
+
+    let initial_recomputes = rt.state.panel.bots.sidebar_order_recomputes();
+    assert!(initial_recomputes >= 1);
+
+    // Repeated frames with no state change MUST NOT recompute order.
+    for tick in 2..8 {
+        rt.frame(tick as f64 * 0.05);
+    }
+    assert_eq!(
+        rt.state.panel.bots.sidebar_order_recomputes(),
+        initial_recomputes
+    );
+
+    // Simulate streaming token deltas (non-order events) with a bumped client revision:
+    // sidebar order cache must stay hot with zero recomputes.
+    let next_rev = rt.state.client.revision() + 1;
+    rt.state.panel.bots.note_poll_events(
+        &[Event::Agents(AgentEvent::AgentTextAppended {
+            agent: "scale-bot-00".into(),
+            id: "m-stream".into(),
+            text: "token".into(),
+        })],
+        next_rev,
+        false,
+    );
+    let _ = rt
+        .state
+        .panel
+        .bots
+        .sidebar_order(&rt.state.client.state().agents, next_rev);
+    assert_eq!(
+        rt.state.panel.bots.sidebar_order_recomputes(),
+        initial_recomputes
+    );
+
+    // A Snapshot batched with a non-order streaming delta MUST still invalidate the cache.
+    rt.state.panel.bots.note_poll_events(
+        &[Event::Agents(AgentEvent::AgentTextAppended {
+            agent: "scale-bot-00".into(),
+            id: "m-stream".into(),
+            text: "token-after-snapshot".into(),
+        })],
+        next_rev + 1,
+        true,
+    );
+    let _ = rt
+        .state
+        .panel
+        .bots
+        .sidebar_order(&rt.state.client.state().agents, next_rev + 1);
+    assert_eq!(
+        rt.state.panel.bots.sidebar_order_recomputes(),
+        initial_recomputes + 1
+    );
+
+    // A new message event DOES invalidate the cache and bubbles scale-bot-00 to the top.
+    rt.state.edit_offline(|w| {
+        if let Some(bot) = w.agents.agents.iter_mut().find(|a| a.id == "scale-bot-00") {
+            bot.messages.push(AgentMessage {
+                id: "m-fresh".into(),
+                sender: AgentMessageSender::Agent,
+                text: "Done".into(),
+                at: mh_fixtures::NOW_MS + 50_000,
+                attachments: Vec::new(),
+                error: None,
+                scheduled_run: None,
+                agent_completion: None,
+                reply_to: None,
+            });
+        }
+    });
+    let after_rev = rt.state.client.revision();
+    let first_unpinned = rt
+        .state
+        .panel
+        .bots
+        .sidebar_order(&rt.state.client.state().agents, after_rev)
+        .unpinned_items[0]
+        .clone();
+    assert_eq!(
+        rt.state.panel.bots.sidebar_order_recomputes(),
+        initial_recomputes + 2
+    );
+    assert_eq!(
+        first_unpinned,
+        mh_protocol::agents::BotListItem::Bot {
+            id: "scale-bot-00".into()
+        }
+    );
+}
