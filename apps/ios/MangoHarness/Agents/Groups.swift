@@ -26,6 +26,7 @@ struct GroupStack: View {
     let group: Agents.Group
     let size: CGFloat
     var overlapRatio: CGFloat = 0.28
+    var listIndex: BotsListIndex? = nil
 
     var body: some View {
         let entries = stackEntries()
@@ -41,6 +42,7 @@ struct GroupStack: View {
 
     private func stackEntries() -> [StackEntry] {
         let state = client.workspace.agents
+        let index = listIndex ?? BotsListIndex(state: state)
         let profiles = client.workspace.settings.agents
         var ordered: [String] = []
         if let chief = group.chief { ordered.append(chief) }
@@ -49,7 +51,8 @@ struct GroupStack: View {
             ordered.append(member)
         }
         // Surface currently working members (Group Chief first) in the visible 3-avatar stack.
-        let workingMembers = state.groupMemberBots(group).filter { state.isBotWorking($0) }
+        let groupBots = index.membersByGroupID[group.id] ?? state.groupMemberBots(group)
+        let workingMembers = groupBots.filter { index.isBotWorking($0) }
         let workingOrder =
             (workingMembers.filter { group.matchesChief($0) }
                 + workingMembers.filter { !group.matchesChief($0) })
@@ -69,11 +72,13 @@ struct GroupStack: View {
         }
         for member in ordered {
             if entries.count >= 3 { break }
-            if let agent = state.agents.first(where: {
-                $0.id == member || $0.profileId == member
-                    || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
-            }) {
-                let isWorking = agent.isBot ? state.isBotWorking(agent) : agent.isActive
+            if let agent = index.botsByID[member]
+                ?? state.agents.first(where: {
+                    $0.id == member || $0.profileId == member
+                        || $0.name.compare(member, options: .caseInsensitive) == .orderedSame
+                })
+            {
+                let isWorking = agent.isBot ? index.isBotWorking(agent) : agent.isActive
                 let view: AnyView =
                     if agent.isBot {
                         AnyView(

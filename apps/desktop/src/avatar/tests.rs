@@ -142,13 +142,25 @@ fn sleeping_pose_renders_closed_resting_eyes_without_animation() {
     assert!(working_pose.animated);
     assert!(!working_pose.sleeping);
 
-    fn fill_contours(shape: &rune::Shape) -> Vec<&Vec<[f32; 2]>> {
+    fn fill_y_bounds(shape: &rune::Shape) -> Vec<(f32, f32)> {
         shape
             .ops
             .iter()
             .filter_map(|op| match op {
-                rune::shape::Op::Fill { points, .. } => Some(points),
-                rune::shape::Op::FillCompound { contours, .. } => contours.first(),
+                rune::shape::Op::Fill { points, .. } => {
+                    let min_y = points.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                    let max_y = points
+                        .iter()
+                        .map(|p| p[1])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    Some((min_y, max_y))
+                }
+                rune::shape::Op::FillCompound { contours, .. } => contours.first().map(|pts| {
+                    let min_y = pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                    let max_y = pts.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+                    (min_y, max_y)
+                }),
+                rune::shape::Op::FillArea { area, .. } => area.bounds().map(|b| (b[1], b[3])),
                 _ => None,
             })
             .collect()
@@ -162,18 +174,13 @@ fn sleeping_pose_renders_closed_resting_eyes_without_animation() {
         default_pose,
         false,
     );
-    let body_fills = fill_contours(&body_only).len();
+    let body_fills = fill_y_bounds(&body_only).len();
     assert_eq!(body_fills, 2);
 
     let eye_height = |shape: &rune::Shape| -> f32 {
-        let fills = fill_contours(shape);
+        let fills = fill_y_bounds(shape);
         assert!(fills.len() >= body_fills + 2, "expected two eye fills");
-        let left_eye = fills[body_fills];
-        let min_y = left_eye.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-        let max_y = left_eye
-            .iter()
-            .map(|p| p[1])
-            .fold(f32::NEG_INFINITY, f32::max);
+        let (min_y, max_y) = fills[body_fills];
         max_y - min_y
     };
 

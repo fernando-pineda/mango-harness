@@ -137,6 +137,7 @@ struct BotsHomeView: View {
 
     var body: some View {
         let state = client.workspace.agents
+        let listIndex = BotsListIndex(state: state)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let orderKey = BotsOrderKey(state: state)
         let order =
@@ -150,7 +151,7 @@ struct BotsHomeView: View {
             q.isEmpty ? order.pinnedBotIds.prefix(3).compactMap { botsById[$0] } : []
         let topPinnedIds = Set(topPinnedBots.map(\.id))
         let pinnedItems = filteredItems(
-            order.pinnedItems, botsById: botsById, groupsById: groupsById, order: order, query: q
+            order.pinnedItems, listIndex: listIndex, order: order, query: q
         )
         .filter { item in
             guard q.isEmpty else { return true }
@@ -158,7 +159,7 @@ struct BotsHomeView: View {
             return true
         }
         let unpinnedItems = filteredItems(
-            order.unpinnedItems, botsById: botsById, groupsById: groupsById, order: order, query: q)
+            order.unpinnedItems, listIndex: listIndex, order: order, query: q)
         let isEmpty = topPinnedBots.isEmpty && pinnedItems.isEmpty && unpinnedItems.isEmpty
 
         VStack(spacing: 0) {
@@ -280,14 +281,12 @@ struct BotsHomeView: View {
                             .padding(.bottom, 14)
                         }
                         sectionRows(
-                            pinnedItems, state: state, botsById: botsById, groupsById: groupsById,
-                            order: order, query: q)
+                            pinnedItems, state: state, listIndex: listIndex, order: order, query: q)
                         if !pinnedItems.isEmpty && !unpinnedItems.isEmpty {
                             Hairline().padding(.horizontal, 16).padding(.vertical, 6)
                         }
                         sectionRows(
-                            unpinnedItems, state: state, botsById: botsById, groupsById: groupsById,
-                            order: order, query: q)
+                            unpinnedItems, state: state, listIndex: listIndex, order: order, query: q)
 
                         if !state.botGroups.isEmpty {
                             leaveDropFooter
@@ -621,17 +620,17 @@ struct BotsHomeView: View {
     private func sectionRows(
         _ items: [Agents.BotListItem],
         state: Agents.State,
-        botsById: [String: Agents.Agent],
-        groupsById: [String: Agents.Group],
+        listIndex: BotsListIndex,
         order: Agents.BotSidebarOrder,
         query q: String
     ) -> some View {
+        let allGroups = state.botGroups
         ForEach(items, id: \.self) { item in
             switch item {
             case .group(let groupId):
-                if let group = groupsById[groupId] {
+                if let group = listIndex.groupsByID[groupId] {
                     let allMembers = (order.groupMemberIds[group.id] ?? []).compactMap {
-                        botsById[$0]
+                        listIndex.botsByID[$0]
                     }
                     let isCollapsed = collapsedGroups.contains(group.id)
                     let groupMatched = q.isEmpty || groupMatchesQuery(group, query: q)
@@ -645,10 +644,12 @@ struct BotsHomeView: View {
                     let members = forceSearchExpand ? matchingMembers : allMembers
                     let allowToggle = q.isEmpty || matchingMembers.isEmpty
                     let groupActivity = order.groupActivityById[group.id] ?? 0
+                    let otherGroups = allGroups.filter { $0.id != group.id }
                     BotGroupRow(
                         group: group,
                         members: members,
                         activityAt: groupActivity > 0 ? groupActivity : nil,
+                        listIndex: listIndex,
                         expanded: expanded,
                         showToggle: !members.isEmpty && allowToggle,
                         isDropHighlighted: dropHighlightGroupId == group.id,
@@ -677,7 +678,8 @@ struct BotsHomeView: View {
                                     bot: bot,
                                     group: group,
                                     activityAt: botActivity > 0 ? botActivity : nil,
-                                    otherGroups: state.botGroups.filter { $0.id != group.id },
+                                    listIndex: listIndex,
+                                    otherGroups: otherGroups,
                                     onEdit: { botEditor = BotEditorPresentation(bot: bot) },
                                     onDelete: { pendingDeleteBot = bot },
                                     onLeaveGroup: {
@@ -711,12 +713,13 @@ struct BotsHomeView: View {
                     }
                 }
             case .bot(let botId):
-                if let bot = botsById[botId] {
+                if let bot = listIndex.botsByID[botId] {
                     let botActivity = order.botActivityById[bot.id] ?? 0
                     BotRow(
                         bot: bot,
                         activityAt: botActivity > 0 ? botActivity : nil,
-                        availableGroups: state.botGroups,
+                        listIndex: listIndex,
+                        availableGroups: allGroups,
                         onEdit: { botEditor = BotEditorPresentation(bot: bot) },
                         onDelete: { pendingDeleteBot = bot },
                         onAssignToGroup: { groupId in
@@ -747,8 +750,7 @@ struct BotsHomeView: View {
 
     private func filteredItems(
         _ items: [Agents.BotListItem],
-        botsById: [String: Agents.Agent],
-        groupsById: [String: Agents.Group],
+        listIndex: BotsListIndex,
         order: Agents.BotSidebarOrder,
         query q: String
     ) -> [Agents.BotListItem] {
@@ -756,14 +758,14 @@ struct BotsHomeView: View {
         return items.filter { item in
             switch item {
             case .group(let id):
-                guard let group = groupsById[id] else { return false }
+                guard let group = listIndex.groupsByID[id] else { return false }
                 if groupMatchesQuery(group, query: q) { return true }
                 return (order.groupMemberIds[id] ?? []).contains { mid in
-                    guard let member = botsById[mid] else { return false }
+                    guard let member = listIndex.botsByID[mid] else { return false }
                     return botMatchesQuery(member, query: q)
                 }
             case .bot(let id):
-                guard let bot = botsById[id] else { return false }
+                guard let bot = listIndex.botsByID[id] else { return false }
                 return botMatchesQuery(bot, query: q)
             }
         }
@@ -909,13 +911,15 @@ private struct BotNextTaskLine: View {
     @Environment(SyncClient.self) private var client
     @Environment(\.frozenNow) private var frozenNow
     let botId: String
+    var taskOverride: Agents.ScheduledTask? = nil
+    var useOverride: Bool = false
 
     var body: some View {
-        let state = client.workspace.agents
         let synced = client.workspace.settings.general.language
         let lang = synced.isEmpty ? app.language : synced
         let now = frozenNow.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date()
-        if let task = state.nextTaskForBot(botId) {
+        let task = useOverride ? taskOverride : client.workspace.agents.nextTaskForBot(botId)
+        if let task {
             HStack(spacing: 4) {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
@@ -952,6 +956,7 @@ private struct BotRow: View {
     @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let activityAt: Int?
+    let listIndex: BotsListIndex
     let availableGroups: [Agents.Group]
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -969,7 +974,12 @@ private struct BotRow: View {
             bot, attachmentHint: app.words("Attachment"), lang: lang)
 
         HStack(spacing: 14) {
-            BotAvatarBadge(bot: bot, size: 46, ringColor: Board.backgroundFull)
+            BotAvatarBadge(
+                bot: bot,
+                size: 46,
+                ringColor: Board.backgroundFull,
+                dotStateOverride: listIndex.botDotState(for: bot)
+            )
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: bot.name)
@@ -994,7 +1004,11 @@ private struct BotRow: View {
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)
                 }
-                BotNextTaskLine(botId: bot.id)
+                BotNextTaskLine(
+                    botId: bot.id,
+                    taskOverride: listIndex.nextTaskByBotID[bot.id],
+                    useOverride: true
+                )
             }
         }
         .opacity(bot.isBotPaused ? 0.65 : 1)
@@ -1054,6 +1068,7 @@ private struct BotGroupRow: View {
     let group: Agents.Group
     let members: [Agents.Agent]
     let activityAt: Int?
+    let listIndex: BotsListIndex
     let expanded: Bool
     let showToggle: Bool
     let isDropHighlighted: Bool
@@ -1065,11 +1080,14 @@ private struct BotGroupRow: View {
     var body: some View {
         let membersLine = members.map(\.name).joined(separator: " · ")
         let preview = group.lastPreview(attachmentHint: app.words("Attachment"))
-        let workingBots = client.workspace.agents.groupWorkingBots(group)
+        let activeMembers = members.filter { !$0.isBotPaused && $0.isActive }
+        let workingBots =
+            activeMembers.filter { group.matchesChief($0) }
+            + activeMembers.filter { !group.matchesChief($0) }
         let pinned = group.pinned
 
         HStack(spacing: 14) {
-            GroupStack(group: group, size: 26, overlapRatio: 0.44)
+            GroupStack(group: group, size: 26, overlapRatio: 0.44, listIndex: listIndex)
                 .frame(width: 46, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1157,6 +1175,7 @@ private struct NestedBotRow: View {
     let bot: Agents.Agent
     let group: Agents.Group
     let activityAt: Int?
+    let listIndex: BotsListIndex
     let otherGroups: [Agents.Group]
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -1176,7 +1195,12 @@ private struct NestedBotRow: View {
             bot, attachmentHint: app.words("Attachment"), lang: lang)
 
         HStack(spacing: 12) {
-            BotAvatarBadge(bot: bot, size: 32, ringColor: Board.backgroundFull)
+            BotAvatarBadge(
+                bot: bot,
+                size: 32,
+                ringColor: Board.backgroundFull,
+                dotStateOverride: listIndex.botDotState(for: bot)
+            )
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(verbatim: bot.name)
@@ -1207,7 +1231,11 @@ private struct NestedBotRow: View {
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)
                 }
-                BotNextTaskLine(botId: bot.id)
+                BotNextTaskLine(
+                    botId: bot.id,
+                    taskOverride: listIndex.nextTaskByBotID[bot.id],
+                    useOverride: true
+                )
             }
         }
         .opacity(bot.isBotPaused ? 0.65 : 1)
@@ -1304,9 +1332,10 @@ private struct BotAvatarBadge: View {
     let size: CGFloat
     var showStatusDot: Bool = true
     var ringColor: Color = Theme.panel
+    var dotStateOverride: BotDotState? = nil
 
     var body: some View {
-        let dotState = client.workspace.agents.botDotState(for: bot)
+        let dotState = dotStateOverride ?? client.workspace.agents.botDotState(for: bot)
         let isWorking = dotState == .working
         let dotSize: CGFloat = size >= 48 ? 12 : (size >= 28 ? 10 : 8)
         let borderWidth: CGFloat = size >= 28 ? 2 : 1.5
@@ -2320,6 +2349,8 @@ struct BotGroupDetailView: View {
 }
 
 private struct MemberAvatarStatusDot: View {
+    @Environment(\.frozenNow) private var frozenNow
+
     let bot: Agents.Agent
     let size: CGFloat
 
@@ -2334,7 +2365,7 @@ private struct MemberAvatarStatusDot: View {
         ChiefAvatar(
             avatar: bot.botAvatar,
             size: size,
-            isAnimated: !bot.isBotPaused && bot.isActive
+            isAnimated: !bot.isBotPaused && bot.isActive && frozenNow == nil
         )
         .frame(width: size, height: size)
         .overlay(alignment: .bottomTrailing) {

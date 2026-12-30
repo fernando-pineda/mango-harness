@@ -43,6 +43,7 @@ pub struct Targets {
 }
 
 struct TargetsEntry {
+    fast_key: Option<(u64, u64, u64)>,
     version: u64,
     items: Rc<[MentionTarget]>,
 }
@@ -69,6 +70,39 @@ pub struct MentionCache {
 }
 
 impl MentionCache {
+    pub fn targets_for(&self, s: &AppState) -> Targets {
+        let revs = s.client.revs();
+        let fast_key = (s.client_epoch(), revs.roster, revs.settings);
+        if let Some(entry) = self.targets.borrow().as_ref()
+            && entry.fast_key == Some(fast_key)
+        {
+            return Targets {
+                version: entry.version,
+                items: entry.items.clone(),
+            };
+        }
+        let state = s.client.state();
+        let version = targets_version(state);
+        if let Some(entry) = self.targets.borrow_mut().as_mut()
+            && entry.version == version
+        {
+            entry.fast_key = Some(fast_key);
+            return Targets {
+                version,
+                items: entry.items.clone(),
+            };
+        }
+        let items: Rc<[MentionTarget]> = targets(state).into();
+        #[cfg(test)]
+        self.target_builds.set(self.target_builds.get() + 1);
+        *self.targets.borrow_mut() = Some(TargetsEntry {
+            fast_key: Some(fast_key),
+            version,
+            items: items.clone(),
+        });
+        Targets { version, items }
+    }
+
     pub fn targets(&self, state: &WorkspaceState) -> Targets {
         let version = targets_version(state);
         if let Some(entry) = self.targets.borrow().as_ref()
@@ -83,6 +117,7 @@ impl MentionCache {
         #[cfg(test)]
         self.target_builds.set(self.target_builds.get() + 1);
         *self.targets.borrow_mut() = Some(TargetsEntry {
+            fast_key: None,
             version,
             items: items.clone(),
         });

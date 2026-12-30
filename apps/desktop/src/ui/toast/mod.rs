@@ -159,7 +159,9 @@ impl Toasts {
     fn wake(&self, tx: &mut Tx) {
         let next = self.shown.iter().map(|t| t.left).min_by(f64::total_cmp);
         if let Some(left) = next.filter(|_| !self.held()) {
-            tx.wake_at(self.clock + left);
+            tx.wake_at_key(crate::app::WAKE_TOAST, self.clock + left);
+        } else {
+            tx.cancel_wake(crate::app::WAKE_TOAST);
         }
     }
 

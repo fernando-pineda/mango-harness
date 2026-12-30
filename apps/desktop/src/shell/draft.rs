@@ -30,6 +30,30 @@ struct Edit {
 }
 
 impl Draft {
+    fn matches(&self, s: &AppState) -> bool {
+        if self.text != s.shell.composer.text || self.reply_to != s.shell.reply_to {
+            return false;
+        }
+        let edit_matches = match (&self.edit, &s.shell.editing) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.id == b.id && a.text == b.draft.text,
+            _ => false,
+        };
+        if !edit_matches {
+            return false;
+        }
+        let mut pills = s.shell.composer.pills();
+        for &(start, end) in &self.tokens {
+            let Some((range, _)) = pills.next() else {
+                return false;
+            };
+            if range.start != start || range.end != end {
+                return false;
+            }
+        }
+        pills.next().is_none()
+    }
+
     fn of(s: &AppState) -> Self {
         Self {
             text: s.shell.composer.text.clone(),
@@ -102,19 +126,24 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     if file.path.is_none() {
         return false;
     }
+    if file.saved.matches(s) {
+        return false;
+    }
     let draft = Draft::of(s);
     if draft == file.saved {
         return false;
     }
     let is_urgent = !file.failing && draft.finishes_part_of(&file.saved);
     if !is_urgent && tx.clock() < file.next_write {
-        tx.wake_at(file.next_write);
+        tx.wake_at_key(crate::app::WAKE_DRAFT, file.next_write);
         return false;
     }
     keep(s, tx);
     let file = &s.shell.draft;
     if file.failing {
-        tx.wake_at(file.next_write);
+        tx.wake_at_key(crate::app::WAKE_DRAFT, file.next_write);
+    } else {
+        tx.cancel_wake(crate::app::WAKE_DRAFT);
     }
     file.failing
 }

@@ -481,10 +481,17 @@ impl Curator {
                 }
             }
 
-            if !finished_agent_ids.is_empty() {
-                for agent in self.ctx.hub.snapshot().agents.agents {
+            let need_chat_check = check_chat && enabled && !chat_busy && !chat_reviewing;
+            let shared_state =
+                (!finished_agent_ids.is_empty() || !check_bots.is_empty() || need_chat_check)
+                    .then(|| self.ctx.hub.snapshot());
+
+            if !finished_agent_ids.is_empty()
+                && let Some(state) = &shared_state
+            {
+                for agent in &state.agents.agents {
                     if !agent.is_bot() && finished_agent_ids.contains(&agent.id) {
-                        seen_agents.push(agent);
+                        seen_agents.push(agent.clone());
                     }
                 }
             }
@@ -500,8 +507,10 @@ impl Curator {
                 }
             }
 
-            if !check_bots.is_empty() {
-                let agents = self.ctx.hub.snapshot().agents.agents;
+            if !check_bots.is_empty()
+                && let Some(state) = &shared_state
+            {
+                let agents = &state.agents.agents;
                 for bot_id in check_bots {
                     let Some(bot) = agents.iter().find(|a| a.id == bot_id && a.is_bot()) else {
                         continue;
@@ -559,12 +568,15 @@ impl Curator {
                 idle_deadline = None;
                 continue;
             }
-            let messages = self.ctx.hub.snapshot().chat.messages;
+            let Some(state) = &shared_state else {
+                continue;
+            };
+            let messages = &state.chat.messages;
             let (epoch, cursor_snapshot) = {
                 let guard = self.cursor.lock().unwrap_or_else(|e| e.into_inner());
                 (guard.epoch, guard.cursor.clone())
             };
-            let pending = pending_messages(&messages, &cursor_snapshot);
+            let pending = pending_messages(messages, &cursor_snapshot);
             if pending.is_empty() {
                 idle_deadline = None;
                 last_activity = None;

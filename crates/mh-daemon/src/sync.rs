@@ -240,10 +240,10 @@ impl Session {
 
     async fn forward(&mut self, update: Update) -> anyhow::Result<()> {
         let mut message = match update {
-            Update::Snapshot { seq, state } => ServerMsg::Snapshot {
-                seq,
-                state: Box::new(state.bounded_for_wire()),
-            },
+            Update::Snapshot { seq, mut state } => {
+                mh_protocol::history::bound_state_for_wire(&mut state);
+                ServerMsg::Snapshot { seq, state }
+            }
             Update::Event(event) => ServerMsg::Event {
                 seq: event.0,
                 event: mh_protocol::history::bound_event_for_wire(event.1.clone()),

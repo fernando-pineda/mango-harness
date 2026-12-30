@@ -38,7 +38,7 @@ const INHIBIT_ARGS: [&str; 5] = [
     "cat",
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum KeepAwakeIssue {
     Cancelled,
     Failed { message: String },

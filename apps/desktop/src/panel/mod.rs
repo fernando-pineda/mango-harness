@@ -6,6 +6,7 @@ mod browser;
 mod demo;
 pub(crate) mod drawer;
 mod images;
+pub(crate) mod index;
 mod list;
 pub(crate) mod progress;
 pub(crate) mod texts;
