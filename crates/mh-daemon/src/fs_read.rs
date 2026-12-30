@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mh_core::Hub;
 use serde::{Deserialize, Serialize};
@@ -762,35 +762,223 @@ async fn render_pdf_page(
     }
 }
 
+fn format_etag(size: u64, mtime_ns: u128) -> String {
+    format!("\"{size:x}-{mtime_ns:x}\"")
+}
+
+async fn file_meta_for_serve(path: &Path) -> (Option<String>, u64) {
+    match tokio::fs::metadata(path).await {
+        Ok(meta) => {
+            let size = meta.len();
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (Some(format_etag(size, mtime_ns)), size)
+        }
+        Err(_) => (None, 0),
+    }
+}
+
+fn format_http_date(secs: u64) -> Option<String> {
+    if secs >= 253_402_300_800 {
+        return None;
+    }
+    const WDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = secs / 86_400;
+    let secs_of_day = secs % 86_400;
+    let wday = WDAYS[((days + 4) % 7) as usize];
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let sec = secs_of_day % 60;
+    let mon = MONTHS[(month - 1) as usize];
+    Some(format!(
+        "{wday}, {day:02} {mon} {year:04} {hour:02}:{min:02}:{sec:02} GMT"
+    ))
+}
+
+fn normalize_suffix_range(request: &mut Request, file_size: u64) {
+    if file_size == 0 {
+        return;
+    }
+    let Some(raw) = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return;
+    };
+    let trimmed = raw.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return;
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return;
+    }
+    let spec = trimmed[6..].trim();
+    let Some(suffix) = spec.strip_prefix('-') else {
+        return;
+    };
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return;
+    }
+    let oversized = match suffix.parse::<u64>() {
+        Ok(n) => n > 0 && n >= file_size,
+        Err(_) => suffix.bytes().any(|b| b != b'0'),
+    };
+    if oversized && let Ok(val) = HeaderValue::from_str(&format!("bytes=0-{}", file_size - 1)) {
+        request.headers_mut().insert(header::RANGE, val);
+    }
+}
+
+fn if_none_match_matches(request: &Request, etag: &str) -> bool {
+    for value in request.headers().get_all(header::IF_NONE_MATCH) {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        for candidate in text.split(',') {
+            let tag = candidate.trim();
+            if tag == "*" {
+                return true;
+            }
+            let normalized = tag.strip_prefix("W/").unwrap_or(tag);
+            if normalized == etag {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn not_modified_response(etag: Option<&str>, cache_control: &'static str) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    let headers = response.headers_mut();
+    headers.remove(header::CONTENT_TYPE);
+    if let Some(tag) = etag
+        && let Ok(val) = HeaderValue::from_str(tag)
+    {
+        headers.insert(header::ETAG, val);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    response
+}
+
+async fn apply_if_range(request: &mut Request, path: &Path, etag: Option<&str>) {
+    if !request.headers().contains_key(header::RANGE) {
+        return;
+    }
+    let Some(raw) = request.headers().get(header::IF_RANGE) else {
+        return;
+    };
+    let matches = match raw.to_str() {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.starts_with('"') {
+                // Strong entity-tag comparison per RFC 9110 §13.1.5.
+                etag == Some(trimmed)
+            } else if trimmed.starts_with("W/") || trimmed.starts_with("w/") {
+                // Weak entity-tags never match If-Range.
+                false
+            } else {
+                let last_modified = tokio::fs::metadata(path)
+                    .await
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .and_then(|d| format_http_date(d.as_secs()));
+                last_modified.as_deref() == Some(trimmed)
+            }
+        }
+        Err(_) => false,
+    };
+    if !matches {
+        request.headers_mut().remove(header::RANGE);
+    }
+}
+
 async fn serve_file_with_headers(
     path: &Path,
     mime: &str,
     cache_control: &'static str,
     pdf_pages: Option<usize>,
-    request: Request,
+    etag: Option<&str>,
+    file_size: u64,
+    mut request: Request,
 ) -> Response {
+    if request.headers().contains_key(header::IF_NONE_MATCH) {
+        if let Some(tag) = etag
+            && matches!(*request.method(), Method::GET | Method::HEAD)
+            && if_none_match_matches(&request, tag)
+        {
+            return not_modified_response(etag, cache_control);
+        }
+        // RFC 9110 §13.1.3: ignore If-Modified-Since when If-None-Match is present.
+        request.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    }
+    apply_if_range(&mut request, path, etag).await;
+    normalize_suffix_range(&mut request, file_size);
+
     match ServeFile::new(path).try_call(request).await {
         Ok(mut response) => {
+            let status = response.status();
             let headers = response.headers_mut();
-            if let Ok(ct) = HeaderValue::from_str(mime) {
-                headers.insert(header::CONTENT_TYPE, ct);
-            }
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static(cache_control),
-            );
-            headers.insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
-            headers.insert(
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("sandbox"),
-            );
-            if let Some(pages) = pdf_pages
-                && let Ok(val) = HeaderValue::from_str(&pages.to_string())
-            {
-                headers.insert(PDF_PAGES_HEADER, val);
+            if status.is_success() {
+                if let Ok(ct) = HeaderValue::from_str(mime) {
+                    headers.insert(header::CONTENT_TYPE, ct);
+                }
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_control),
+                );
+                headers.insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("sandbox"),
+                );
+                if let Some(tag) = etag
+                    && let Ok(val) = HeaderValue::from_str(tag)
+                {
+                    headers.insert(header::ETAG, val);
+                }
+                if let Some(pages) = pdf_pages
+                    && let Ok(val) = HeaderValue::from_str(&pages.to_string())
+                {
+                    headers.insert(PDF_PAGES_HEADER, val);
+                }
+            } else if status == StatusCode::NOT_MODIFIED {
+                headers.remove(header::CONTENT_TYPE);
+                if let Some(tag) = etag
+                    && let Ok(val) = HeaderValue::from_str(tag)
+                {
+                    headers.insert(header::ETAG, val);
+                }
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(cache_control),
+                );
+            } else {
+                // Never stamp media Content-Type or Cache-Control onto 4xx/5xx responses.
+                headers.remove(header::CONTENT_TYPE);
             }
             response.map(Body::new).into_response()
         }
@@ -897,11 +1085,14 @@ pub async fn serve_media(
     let resolved = tokio::task::spawn_blocking(move || resolve_media_within(&path, &roots)).await;
     match resolved {
         Ok(Ok(media)) => {
+            let etag = format_etag(media.file.size, media.file.mtime_ns);
             serve_file_with_headers(
                 &media.file.canonical,
                 media.mime,
-                "private, max-age=60",
+                "private, no-cache",
                 None,
+                Some(&etag),
+                media.file.size,
                 request,
             )
             .await
@@ -928,22 +1119,28 @@ pub async fn serve_preview(
     let cache_dir = app.data_dir.join("media-cache");
     match media.kind {
         MediaKind::Image => {
+            let etag = format_etag(media.file.size, media.file.mtime_ns);
             serve_file_with_headers(
                 &media.file.canonical,
                 media.mime,
-                "private, max-age=60",
+                "private, no-cache",
                 None,
+                Some(&etag),
+                media.file.size,
                 request,
             )
             .await
         }
         MediaKind::Video => match render_video_poster(&cache_dir, &media.file).await {
             Ok(poster) => {
+                let (etag, size) = file_meta_for_serve(&poster).await;
                 serve_file_with_headers(
                     &poster,
                     "image/jpeg",
                     "private, max-age=3600",
                     None,
+                    etag.as_deref(),
+                    size,
                     request,
                 )
                 .await
@@ -958,11 +1155,14 @@ pub async fn serve_preview(
             let clamped_page = pages.map_or(page, |total| page.min(total).max(1));
             match render_pdf_page(&cache_dir, &media.file, clamped_page).await {
                 Ok(rendered) => {
+                    let (etag, size) = file_meta_for_serve(&rendered).await;
                     serve_file_with_headers(
                         &rendered,
                         "image/png",
                         "private, max-age=3600",
                         pages,
+                        etag.as_deref(),
+                        size,
                         request,
                     )
                     .await
@@ -1438,5 +1638,245 @@ mod tests {
             .await
             .unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn formats_imf_fixdate_timestamps() {
+        assert_eq!(
+            format_http_date(0).as_deref(),
+            Some("Thu, 01 Jan 1970 00:00:00 GMT")
+        );
+        assert_eq!(
+            format_http_date(784_111_777).as_deref(),
+            Some("Sun, 06 Nov 1994 08:49:37 GMT")
+        );
+        assert_eq!(format_http_date(253_402_300_800), None);
+    }
+
+    #[tokio::test]
+    async fn media_serving_hardens_head_ranges_etags_and_errors() {
+        let dir = tempdir().unwrap();
+        let app = App::for_test(dir.path());
+        let mp4 = dir.path().join("clip.mp4");
+        let payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom0123456789abcdef";
+        std::fs::write(&mp4, payload).unwrap();
+        let encoded: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", mp4.to_str().unwrap())
+            .finish();
+        let media_uri = format!("/v1/fs/media/clip.mp4?{encoded}");
+
+        let make_router = || {
+            let feed = dir.path().join("feed");
+            crate::router(&app, &feed)
+        };
+
+        // HEAD returns 200 with Accept-Ranges, Content-Type, ETag, Content-Length, and empty body.
+        let head_req = Request::builder()
+            .method(Method::HEAD)
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let head_resp = make_router().oneshot(head_req).await.unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        assert_eq!(
+            head_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-cache"
+        );
+        assert_eq!(
+            head_resp.headers().get(header::CONTENT_LENGTH).unwrap(),
+            payload.len().to_string().as_str()
+        );
+        let etag = head_resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let last_modified = head_resp
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let head_body = axum::body::to_bytes(head_resp.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(head_body.is_empty());
+
+        // Range: bytes=0-1 returns 206 with Content-Range, ETag, and private, no-cache.
+        let range_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::RANGE, "bytes=0-1")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let range_resp = make_router().oneshot(range_req).await.unwrap();
+        assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            format!("bytes 0-1/{}", payload.len()).as_str()
+        );
+        assert_eq!(
+            range_resp.headers().get(header::ETAG).unwrap(),
+            etag.as_str()
+        );
+        assert_eq!(
+            range_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-cache"
+        );
+        let chunk = axum::body::to_bytes(range_resp.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&chunk[..], &payload[..2]);
+
+        // Oversized suffix Range returns 206 with full file rather than 416.
+        let suffix_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::RANGE, "bytes=-999999")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let suffix_resp = make_router().oneshot(suffix_req).await.unwrap();
+        assert_eq!(suffix_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            suffix_resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            format!("bytes 0-{}/{}", payload.len() - 1, payload.len()).as_str()
+        );
+        let full = axum::body::to_bytes(suffix_resp.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&full[..], &payload[..]);
+
+        // If-None-Match matching ETag (exact, weak, list, and wildcard) returns 304 without Content-Type.
+        for inm in [
+            etag.clone(),
+            format!("W/{etag}"),
+            format!("\"other\", {etag}"),
+            "*".to_owned(),
+        ] {
+            let inm_req = Request::builder()
+                .uri(&media_uri)
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header(header::IF_NONE_MATCH, inm.as_str())
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let inm_resp = make_router().oneshot(inm_req).await.unwrap();
+            assert_eq!(inm_resp.status(), StatusCode::NOT_MODIFIED, "{inm}");
+            assert_eq!(inm_resp.headers().get(header::ETAG).unwrap(), etag.as_str());
+            assert_eq!(
+                inm_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+                "private, no-cache"
+            );
+            assert!(inm_resp.headers().get(header::CONTENT_TYPE).is_none());
+            let body = axum::body::to_bytes(inm_resp.into_body(), 1024)
+                .await
+                .unwrap();
+            assert!(body.is_empty());
+        }
+
+        // Non-matching If-None-Match suppresses If-Modified-Since (RFC 9110 §13.1.3).
+        let mismatch_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::IF_NONE_MATCH, "\"stale\"")
+            .header(header::IF_MODIFIED_SINCE, "Wed, 01 Jan 2099 00:00:00 GMT")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let mismatch_resp = make_router().oneshot(mismatch_req).await.unwrap();
+        assert_eq!(mismatch_resp.status(), StatusCode::OK);
+
+        // Matching strong If-Range ETag serves 206.
+        let good_if_range = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::IF_RANGE, etag.as_str())
+            .header(header::RANGE, "bytes=0-3")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let good_resp = make_router().oneshot(good_if_range).await.unwrap();
+        assert_eq!(good_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let slice = axum::body::to_bytes(good_resp.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&slice[..], &payload[..4]);
+
+        // Stale strong ETag or weak ETag in If-Range ignores Range and serves 200 full body.
+        for bad_if_range in ["\"stale-etag\"".to_owned(), format!("W/{etag}")] {
+            let stale_req = Request::builder()
+                .uri(&media_uri)
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header(header::IF_RANGE, bad_if_range.as_str())
+                .header(header::RANGE, "bytes=0-3")
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let stale_resp = make_router().oneshot(stale_req).await.unwrap();
+            assert_eq!(stale_resp.status(), StatusCode::OK, "{bad_if_range}");
+            let body = axum::body::to_bytes(stale_resp.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], &payload[..]);
+        }
+
+        // Matching Last-Modified HTTP-date in If-Range serves 206; mismatched serves 200.
+        let date_ok_req = Request::builder()
+            .uri(&media_uri)
+            .header(header::AUTHORIZATION, "Bearer owner")
+            .header(header::IF_RANGE, last_modified.as_str())
+            .header(header::RANGE, "bytes=0-3")
+            .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+            .body(Body::empty())
+            .unwrap();
+        let date_ok_resp = make_router().oneshot(date_ok_req).await.unwrap();
+        assert_eq!(date_ok_resp.status(), StatusCode::PARTIAL_CONTENT);
+
+        for bad_date in ["Thu, 01 Jan 1970 00:00:00 GMT", "not-a-date"] {
+            let date_bad_req = Request::builder()
+                .uri(&media_uri)
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header(header::IF_RANGE, bad_date)
+                .header(header::RANGE, "bytes=0-3")
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let date_bad_resp = make_router().oneshot(date_bad_req).await.unwrap();
+            assert_eq!(date_bad_resp.status(), StatusCode::OK, "{bad_date}");
+        }
+
+        // Out-of-range Range returns 416 without Content-Type or Cache-Control.
+        for bad_range in ["bytes=999999-", "bytes=-0"] {
+            let oor_req = Request::builder()
+                .uri(&media_uri)
+                .header(header::AUTHORIZATION, "Bearer owner")
+                .header(header::RANGE, bad_range)
+                .extension(axum::extract::ConnectInfo(crate::sockets::Connection::new()))
+                .body(Body::empty())
+                .unwrap();
+            let oor_resp = make_router().oneshot(oor_req).await.unwrap();
+            assert_eq!(
+                oor_resp.status(),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "{bad_range}"
+            );
+            assert!(oor_resp.headers().get(header::CONTENT_TYPE).is_none());
+            assert!(oor_resp.headers().get(header::CACHE_CONTROL).is_none());
+        }
     }
 }

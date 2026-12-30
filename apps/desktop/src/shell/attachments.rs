@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
@@ -35,6 +36,7 @@ use crate::ui::video_player::{
 use crate::ui::{self, Button, ButtonKind, ButtonSize, CloseSize, icons, mono, sans};
 
 const MAX_UPLOAD_BYTES: u64 = 256 << 20;
+const MAX_VIDEO_FETCH_BYTES: usize = 512 * 1024 * 1024;
 const DENSITY: f32 = 2.0;
 const SMALLEST_PX: f32 = 256.0;
 const WHOLE: u32 = 0;
@@ -47,6 +49,7 @@ const PDF_PREVIEW_H: f32 = 176.0;
 const PLAYER_POLL_DURATION: Duration = Duration::from_millis(250);
 const MAX_LIGHTBOX_ZOOM: f32 = 6.0;
 const ZOOM_EPS: f32 = 0.01;
+static TMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
 static PLUGIN_DOCUMENTS: Icon = Icon::svg(
     "attachment-documents",
@@ -496,6 +499,7 @@ pub struct AttachmentsState {
     media_info: HashMap<String, FsMediaInfo>,
     active_player: Option<ActivePlayer>,
     failed_player: Option<(String, String)>,
+    video_muted: bool,
     spinner_rev: LiveRev,
     spinner_step: Rc<Cell<u64>>,
     media_rev: u64,
@@ -517,6 +521,7 @@ impl Default for AttachmentsState {
             media_info: HashMap::new(),
             active_player: None,
             failed_player: None,
+            video_muted: false,
             spinner_rev: LiveRev::new(),
             spinner_step: Rc::new(Cell::new(0)),
             media_rev: 0,
@@ -744,10 +749,12 @@ pub fn open_lightbox(s: &mut AppState, item: MediaItem) {
 
 pub fn close_lightbox(s: &mut AppState) {
     if let Some(lb) = s.shell.attachments.lightbox.take()
-        && let Some(active) = &s.shell.attachments.active_player
+        && let Some(active) = &mut s.shell.attachments.active_player
         && active.key == lb.item.key
     {
         active.player.pause();
+        active.snapshot = snapshot_player(&active.player);
+        s.shell.attachments.media_rev += 1;
     }
 }
 
@@ -1321,6 +1328,7 @@ fn video_labels(lang: mh_i18n::Lang) -> VideoPlayerLabels<'static> {
 fn video_actions(item: &MediaItem, allow_expand: bool) -> VideoPlayerActions<AppState> {
     let play_item = item.clone();
     let seek_item = item.clone();
+    let seek_fast_item = item.clone();
     let mute_item = item.clone();
     let retry_item = item.clone();
     let open_item = item.clone();
@@ -1334,6 +1342,9 @@ fn video_actions(item: &MediaItem, allow_expand: bool) -> VideoPlayerActions<App
         on_toggle_play: Rc::new(move |s: &mut AppState, _tx: &mut Tx| toggle_play(s, &play_item)),
         on_seek: Rc::new(move |s: &mut AppState, frac: f64, _tx: &mut Tx| {
             seek_media(s, &seek_item, frac);
+        }),
+        on_seek_fast: Rc::new(move |s: &mut AppState, frac: f64, _tx: &mut Tx| {
+            seek_media_fast(s, &seek_fast_item, frac);
         }),
         on_toggle_mute: Rc::new(move |s: &mut AppState, _tx: &mut Tx| toggle_mute(s, &mute_item)),
         on_expand,
@@ -2567,7 +2578,7 @@ fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Playe
         player.set_waker(waker);
     }
     if is_video {
-        player.set_muted(false);
+        player.set_muted(s.shell.attachments.video_muted);
     }
     Ok(player)
 }
@@ -2650,13 +2661,25 @@ fn toggle_mute(s: &mut AppState, item: &MediaItem) {
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
     {
-        active.player.set_muted(!active.player.muted());
+        let muted = !active.player.muted();
+        active.player.set_muted(muted);
+        if active.kind == MediaKind::Video {
+            s.shell.attachments.video_muted = muted;
+        }
         active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
     }
 }
 
 fn seek_media(s: &mut AppState, item: &MediaItem, fraction: f64) {
+    seek_media_inner(s, item, fraction, false);
+}
+
+fn seek_media_fast(s: &mut AppState, item: &MediaItem, fraction: f64) {
+    seek_media_inner(s, item, fraction, true);
+}
+
+fn seek_media_inner(s: &mut AppState, item: &MediaItem, fraction: f64, fast: bool) {
     ensure_player_active(s, item, false);
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
@@ -2665,7 +2688,11 @@ fn seek_media(s: &mut AppState, item: &MediaItem, fraction: f64) {
         && duration > 0.0
     {
         let target = (duration * fraction.clamp(0.0, 1.0)).max(0.0);
-        active.player.seek(target);
+        if fast {
+            active.player.seek_fast(target);
+        } else {
+            active.player.seek(target);
+        }
         active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
     }
@@ -2760,11 +2787,16 @@ fn open_media_externally(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
         }
         return;
     }
+    let max_bytes = if item.kind == Some(MediaKind::Video) {
+        MAX_VIDEO_FETCH_BYTES
+    } else {
+        MAX_UPLOAD_BYTES as usize
+    };
     let fetcher = s.client.fetcher(&fetch_path);
     let done_tx = s.shell.attachments.done_tx.clone();
     let waker = s.waker_clone();
     thread::spawn(move || {
-        let result = fetcher(MAX_UPLOAD_BYTES as usize)
+        let result = fetcher(max_bytes)
             .and_then(|bytes| {
                 write_cached(&dest, &bytes)?;
                 Ok(dest)
@@ -2803,10 +2835,27 @@ fn cache_path(item: &MediaItem) -> PathBuf {
 }
 
 fn write_cached(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let nonce = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".tmp.{}.{nonce}", std::process::id()));
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(bytes)
+        })
+        .and_then(|()| std::fs::rename(&tmp, dest));
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
     }
-    std::fs::write(dest, bytes)
+    Ok(())
 }
 
 fn format_duration(seconds: f64) -> String {
@@ -2859,10 +2908,15 @@ fn demo_bytes_for<'a>(s: &'a AppState, path: &str) -> Option<&'a Vec<u8>> {
         return Some(bytes);
     }
     // Support staging demo bytes by raw local file path as well as encoded daemon query path.
-    if let Some(query) = path
+    let query = path
         .strip_prefix("/v1/fs/media?")
         .or_else(|| path.strip_prefix("/v1/fs/preview?"))
-    {
+        .or_else(|| {
+            let rest = path.strip_prefix("/v1/fs/media/")?;
+            let (name, q) = rest.split_once('?')?;
+            (!name.is_empty() && !name.contains('/') && name != "info").then_some(q)
+        });
+    if let Some(query) = query {
         for pair in query.split('&') {
             if let Some(raw) = pair.strip_prefix("path=")
                 && let Ok(decoded) = url::form_urlencoded::parse(format!("p={raw}").as_bytes())
@@ -3322,5 +3376,594 @@ mod tests {
             media_row_hash(st, &[], &text_body, false)
         };
         assert_ne!(muted_hash, paused_hash);
+    }
+
+    #[test]
+    fn write_cached_writes_atomically_overwrites_and_cleans_up_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("cache");
+        let dest = nested.join("preview.mp4");
+
+        write_cached(&dest, b"first-payload").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"first-payload");
+        let entries: Vec<_> = std::fs::read_dir(&nested)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["preview.mp4"]);
+
+        write_cached(&dest, b"second-longer-payload").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"second-longer-payload");
+        let entries: Vec<_> = std::fs::read_dir(&nested)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["preview.mp4"]);
+
+        // Renaming a file over a directory fails and must remove the temporary sibling file.
+        let blocked = nested.join("dir-target");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_cached(&blocked, b"will-fail").is_err());
+        let mut entries: Vec<_> = std::fs::read_dir(&nested)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["dir-target", "preview.mp4"]);
+    }
+
+    #[test]
+    fn demo_bytes_for_matches_extension_bearing_media_stream_urls() {
+        let mut s = AppState::demo();
+        let raw_path = "/home/demo/recordings/preview-rooftop-iphone.mp4";
+        let bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec();
+        s.shell.attachments.stage_demo(raw_path, bytes.clone());
+
+        let stream_path = fs_media_stream_path(raw_path);
+        assert!(stream_path.starts_with("/v1/fs/media/preview-rooftop-iphone.mp4?path="));
+        assert_eq!(demo_bytes_for(&s, &stream_path), Some(&bytes));
+        assert_eq!(
+            demo_bytes_for(
+                &s,
+                "/v1/fs/media/preview-rooftop-iphone.mp4?path=%2Fhome%2Fdemo%2Frecordings%2Fpreview-rooftop-iphone.mp4",
+            ),
+            Some(&bytes)
+        );
+        assert_eq!(
+            demo_bytes_for(
+                &s,
+                "/v1/fs/media/info?path=%2Fhome%2Fdemo%2Frecordings%2Fpreview-rooftop-iphone.mp4",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn video_muted_persists_across_retry_play() {
+        let mut s = AppState::demo();
+        let raw_path = "/home/demo/recordings/mute-persist.mp4";
+        s.shell.attachments.stage_demo(
+            raw_path,
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+        );
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: raw_path.into(),
+            line_start: None,
+            line_end: None,
+        });
+
+        assert!(!s.shell.attachments.video_muted);
+        toggle_play(&mut s, &item);
+        assert!(
+            !s.shell
+                .attachments
+                .active_player
+                .as_ref()
+                .unwrap()
+                .player
+                .muted()
+        );
+
+        toggle_mute(&mut s, &item);
+        assert!(s.shell.attachments.video_muted);
+        assert!(
+            s.shell
+                .attachments
+                .active_player
+                .as_ref()
+                .unwrap()
+                .player
+                .muted()
+        );
+
+        retry_play(&mut s, &item);
+        assert!(s.shell.attachments.video_muted);
+        assert!(
+            s.shell
+                .attachments
+                .active_player
+                .as_ref()
+                .unwrap()
+                .player
+                .muted()
+        );
+
+        toggle_mute(&mut s, &item);
+        assert!(!s.shell.attachments.video_muted);
+        retry_play(&mut s, &item);
+        assert!(
+            !s.shell
+                .attachments
+                .active_player
+                .as_ref()
+                .unwrap()
+                .player
+                .muted()
+        );
+    }
+
+    #[test]
+    fn close_lightbox_pauses_active_player_and_bumps_media_rev() {
+        let mut s = AppState::demo();
+        let raw_path = "/home/demo/recordings/lightbox-pause.mp4";
+        s.shell.attachments.stage_demo(
+            raw_path,
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+        );
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: raw_path.into(),
+            line_start: None,
+            line_end: None,
+        });
+
+        open_lightbox(&mut s, item);
+        assert!(s.shell.attachments.lightbox.is_some());
+        assert!(
+            s.shell
+                .attachments
+                .active_player
+                .as_ref()
+                .unwrap()
+                .player
+                .is_playing()
+        );
+        let rev_before = s.shell.attachments.media_rev;
+
+        close_lightbox(&mut s);
+        assert!(s.shell.attachments.lightbox.is_none());
+        let active = s.shell.attachments.active_player.as_ref().unwrap();
+        assert!(!active.player.is_playing());
+        assert!(!active.snapshot.is_playing);
+        assert!(s.shell.attachments.media_rev > rev_before);
+    }
+
+    fn parse_byte_range(spec: &str, len: usize) -> Option<(usize, usize)> {
+        if len == 0 {
+            return None;
+        }
+        let (a, b) = spec.split_once('-')?;
+        if a.is_empty() {
+            let suffix: usize = b.parse().ok()?;
+            if suffix == 0 {
+                return None;
+            }
+            let start = len.saturating_sub(suffix);
+            Some((start, len - 1))
+        } else {
+            let start: usize = a.parse().ok()?;
+            if start >= len {
+                return None;
+            }
+            let end = if b.is_empty() {
+                len - 1
+            } else {
+                b.parse::<usize>().ok()?.min(len - 1)
+            };
+            (start <= end).then_some((start, end))
+        }
+    }
+
+    struct MockMediaServer {
+        base_url: String,
+        authorized: Arc<AtomicU64>,
+        unauthorized: Arc<AtomicU64>,
+        matched_path: Arc<AtomicU64>,
+        shutdown: Arc<std::sync::atomic::AtomicBool>,
+        addr: std::net::SocketAddr,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockMediaServer {
+        fn start(
+            body: Vec<u8>,
+            expected_auth: &'static str,
+            expected_path_prefix: &'static str,
+        ) -> Self {
+            use std::io::{BufRead, BufReader, Write};
+            use std::sync::atomic::AtomicBool;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base_url = format!("http://{addr}");
+            let body = Arc::new(body);
+            let authorized = Arc::new(AtomicU64::new(0));
+            let unauthorized = Arc::new(AtomicU64::new(0));
+            let matched_path = Arc::new(AtomicU64::new(0));
+            let shutdown = Arc::new(AtomicBool::new(false));
+
+            let auth_count = Arc::clone(&authorized);
+            let unauth_count = Arc::clone(&unauthorized);
+            let path_count = Arc::clone(&matched_path);
+            let stop = Arc::clone(&shutdown);
+            let handle = thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = stream else { break };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let body = Arc::clone(&body);
+                    let auth_count = Arc::clone(&auth_count);
+                    let unauth_count = Arc::clone(&unauth_count);
+                    let path_count = Arc::clone(&path_count);
+                    thread::spawn(move || {
+                        let Ok(cloned) = stream.try_clone() else {
+                            return;
+                        };
+                        let mut reader = BufReader::new(cloned);
+                        let mut stream = stream;
+                        loop {
+                            let mut req_line = String::new();
+                            if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let mut parts = req_line.split_whitespace();
+                            let Some(method) = parts.next() else {
+                                return;
+                            };
+                            let Some(target) = parts.next() else {
+                                return;
+                            };
+                            let mut has_auth = false;
+                            let mut range = None;
+                            let mut close_conn = false;
+                            loop {
+                                let mut header = String::new();
+                                if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                let trimmed = header.trim_end();
+                                if trimmed.is_empty() {
+                                    break;
+                                }
+                                let (name, value) =
+                                    trimmed.split_once(':').unwrap_or((trimmed, ""));
+                                match name.trim().to_ascii_lowercase().as_str() {
+                                    "authorization" => {
+                                        has_auth = value.trim() == expected_auth;
+                                    }
+                                    "range" => {
+                                        range =
+                                            value.trim().strip_prefix("bytes=").map(str::to_owned);
+                                    }
+                                    "connection" => {
+                                        close_conn = value.trim().eq_ignore_ascii_case("close");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if target.starts_with("/v1/ws") {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                return;
+                            }
+                            if !has_auth {
+                                unauth_count.fetch_add(1, Ordering::SeqCst);
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+                                );
+                                if close_conn {
+                                    return;
+                                }
+                                continue;
+                            }
+                            auth_count.fetch_add(1, Ordering::SeqCst);
+                            if target.starts_with(expected_path_prefix) {
+                                path_count.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let len = body.len();
+                            let is_head = method.eq_ignore_ascii_case("HEAD");
+                            if let Some(spec) = range {
+                                let Some((start, end)) = parse_byte_range(&spec, len) else {
+                                    let head = format!(
+                                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\n\r\n"
+                                    );
+                                    if stream.write_all(head.as_bytes()).is_err() || close_conn {
+                                        return;
+                                    }
+                                    continue;
+                                };
+                                let chunk = &body[start..=end];
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {}\r\n\r\n",
+                                    chunk.len()
+                                );
+                                if stream.write_all(head.as_bytes()).is_err() {
+                                    return;
+                                }
+                                if !is_head && stream.write_all(chunk).is_err() {
+                                    return;
+                                }
+                            } else {
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\n\r\n"
+                                );
+                                if stream.write_all(head.as_bytes()).is_err() {
+                                    return;
+                                }
+                                if !is_head && stream.write_all(&body).is_err() {
+                                    return;
+                                }
+                            }
+                            if close_conn {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+
+            Self {
+                base_url,
+                authorized,
+                unauthorized,
+                matched_path,
+                shutdown,
+                addr,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for MockMediaServer {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::SeqCst);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn mount_rooftop_message(s: &mut AppState, clip_url: &str, msg_id: &str) {
+        let text_body = format!("Clip: [preview-rooftop-iphone.mp4]({clip_url})");
+        s.edit_offline(|state| {
+            let sol = state
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .expect("bot-sol");
+            sol.messages.push(mh_protocol::agents::AgentMessage {
+                id: msg_id.into(),
+                sender: mh_protocol::agents::AgentMessageSender::Agent,
+                text: text_body,
+                at: 400,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+                agent_completion: None,
+            });
+        });
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+    }
+
+    fn assert_rooftop_playback(mut s: AppState, item: &MediaItem, label: &str) {
+        toggle_play(&mut s, item);
+        assert!(
+            s.shell.attachments.active_player.is_some(),
+            "{label}: expected native player to activate, failed_player={:?}",
+            s.shell.attachments.failed_player
+        );
+
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::app::view,
+            (1440.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            rt.frame(0.05);
+            let ready = rt
+                .state
+                .shell
+                .attachments
+                .active_player
+                .as_ref()
+                .is_some_and(|active| {
+                    matches!(active.player.state(), rune::PlayerState::Failed(_))
+                        || (active.player.natural_size().is_some()
+                            && active.player.duration().is_some()
+                            && active.player.surface().latest().is_some())
+                });
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        {
+            let active = rt
+                .state
+                .shell
+                .attachments
+                .active_player
+                .as_ref()
+                .expect("active player stays mounted");
+            assert!(
+                !matches!(active.player.state(), rune::PlayerState::Failed(_)),
+                "{label}: playback failed unexpectedly: {:?}",
+                active.player.state()
+            );
+            assert!(active.player.is_playing(), "{label}: expected playing");
+            assert_eq!(
+                active.player.natural_size(),
+                Some((1280, 588)),
+                "{label}: unexpected natural_size"
+            );
+            let dur = active.player.duration().expect("duration");
+            assert!(
+                (1.5..=2.5).contains(&dur),
+                "{label}: expected duration ~2s, got {dur}"
+            );
+            assert_eq!(
+                active.player.has_sound(),
+                Some(false),
+                "{label}: expected no-audio clip to report has_sound() == Some(false)"
+            );
+            assert!(
+                active.player.surface().latest().is_some(),
+                "{label}: expected decoded video frame on surface"
+            );
+        }
+
+        rt.update(|s, _| {
+            seek_media_fast(s, item, 0.5);
+            seek_media(s, item, 0.25);
+        });
+        rt.frame(0.1);
+        let active = rt
+            .state
+            .shell
+            .attachments
+            .active_player
+            .as_ref()
+            .expect("active player stays mounted after seek");
+        assert!(
+            !matches!(active.player.state(), rune::PlayerState::Failed(_)),
+            "{label}: playback failed after seek: {:?}",
+            active.player.state()
+        );
+    }
+
+    #[test]
+    fn real_rooftop_1280x588_60fps_no_audio_plays_locally_and_over_auth_http() {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip_path = dir.path().join("preview-rooftop-iphone.mp4");
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=1280x588:rate=60:duration=2",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level:v",
+                "3.2",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "iec61966-2-1",
+                "-colorspace",
+                "bt709",
+                "-x264-params",
+                "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&clip_path)
+            .status();
+        let Ok(status) = generated else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        // 1. Direct local file playback.
+        let mut local_app = AppState::demo();
+        local_app.edit_offline(|state| {
+            state
+                .settings
+                .projects
+                .push(mh_protocol::settings::Project {
+                    id: "rooftop-video-proj".into(),
+                    name: "RooftopVideo".into(),
+                    path: dir.path().to_string_lossy().into(),
+                    ..Default::default()
+                });
+        });
+        let local_item = MediaItem::from_file_target(&FileTarget {
+            path: clip_path.to_string_lossy().into(),
+            line_start: None,
+            line_end: None,
+        });
+        let local_url = format!("file://{}", clip_path.display());
+        mount_rooftop_message(&mut local_app, &local_url, "m-rooftop-local");
+        assert_rooftop_playback(local_app, &local_item, "local");
+
+        // 2. Authenticated HTTP/1.1 Range playback via `/v1/fs/media/preview-rooftop-iphone.mp4?path=...`.
+        let mp4_bytes = std::fs::read(&clip_path).unwrap();
+        let server = MockMediaServer::start(
+            mp4_bytes,
+            "Bearer test-token",
+            "/v1/fs/media/preview-rooftop-iphone.mp4?path=",
+        );
+        let mut http_app = online_app(&server.base_url);
+        let remote_virtual_path = "/remote/recordings/preview-rooftop-iphone.mp4";
+        let http_item = MediaItem::from_file_target(&FileTarget {
+            path: remote_virtual_path.into(),
+            line_start: None,
+            line_end: None,
+        });
+        match resolve_playback_source(&http_app, &http_item).unwrap() {
+            PlaybackSource::DaemonHttp { url, auth } => {
+                assert!(
+                    url.starts_with(&format!(
+                        "{}/v1/fs/media/preview-rooftop-iphone.mp4?path=",
+                        server.base_url
+                    )),
+                    "unexpected stream url: {url}"
+                );
+                assert_eq!(auth, "Bearer test-token");
+            }
+            other => panic!("expected DaemonHttp, got {other:?}"),
+        }
+        http_app.shell.attachments.lightbox = Some(LightboxState {
+            item: http_item.clone(),
+            pdf_page: 1,
+            pdf_total_pages: None,
+        });
+        assert_rooftop_playback(http_app, &http_item, "auth-http");
+
+        assert!(
+            server.authorized.load(Ordering::SeqCst) > 0,
+            "expected at least one authorized HTTP request"
+        );
+        assert_eq!(
+            server.unauthorized.load(Ordering::SeqCst),
+            0,
+            "expected zero unauthorized HTTP requests"
+        );
+        assert!(
+            server.matched_path.load(Ordering::SeqCst) > 0,
+            "expected extension-bearing /v1/fs/media/preview-rooftop-iphone.mp4?path= request"
+        );
     }
 }

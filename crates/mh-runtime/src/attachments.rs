@@ -420,17 +420,68 @@ async fn pdf_preview(pdf: &Path, page: usize, env: Env<'_>) -> Result<PathBuf, S
     }
 }
 
-async fn serve(file: &Path, mime: &str, request: Request) -> Response {
+fn normalize_suffix_range(request: &mut Request, file_size: u64) {
+    if file_size == 0 {
+        return;
+    }
+    let Some(raw) = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return;
+    };
+    let trimmed = raw.trim();
+    let Some(prefix) = trimmed.get(..6) else {
+        return;
+    };
+    if !prefix.eq_ignore_ascii_case("bytes=") {
+        return;
+    }
+    let spec = trimmed[6..].trim();
+    let Some(suffix) = spec.strip_prefix('-') else {
+        return;
+    };
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return;
+    }
+    let oversized = match suffix.parse::<u64>() {
+        Ok(n) => n > 0 && n >= file_size,
+        Err(_) => suffix.bytes().any(|b| b != b'0'),
+    };
+    if oversized && let Ok(val) = HeaderValue::from_str(&format!("bytes=0-{}", file_size - 1)) {
+        request.headers_mut().insert(header::RANGE, val);
+    }
+}
+
+async fn serve(file: &Path, mime: &str, mut request: Request) -> Response {
     let mime = mime.parse();
     let mime = mime.unwrap_or(mime_guess::mime::APPLICATION_OCTET_STREAM);
-    let headers = [
-        (header::CACHE_CONTROL, NEVER_CHANGES),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CONTENT_SECURITY_POLICY, "sandbox"),
-    ];
+    if let Ok(meta) = std::fs::metadata(file) {
+        normalize_suffix_range(&mut request, meta.len());
+    }
     let served = ServeFile::new_with_mime(file, &mime).try_call(request);
     match served.await {
-        Ok(response) => (headers, response.map(Body::new)).into_response(),
+        Ok(mut response) => {
+            if response.status().is_success() {
+                let headers = response.headers_mut();
+                headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(NEVER_CHANGES),
+                );
+                headers.insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("sandbox"),
+                );
+            } else {
+                response.headers_mut().remove(header::CONTENT_TYPE);
+            }
+            response.map(Body::new).into_response()
+        }
         Err(error) => {
             tracing::error!(%error, "cannot serve an attachment");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -552,5 +603,69 @@ mod tests {
             let declared = declared.map(|mime| mime.parse().unwrap());
             assert_eq!(mime_of(declared, name, head), mime, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn serve_normalizes_suffix_ranges_and_omits_cache_headers_on_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.mp4");
+        let payload = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom0123456789abcdef";
+        std::fs::write(&file, payload).unwrap();
+
+        let suffix_req = Request::builder()
+            .uri("/v1/chat/attachments/clip.mp4")
+            .header(header::RANGE, "bytes=-999999")
+            .body(Body::empty())
+            .unwrap();
+        let suffix_resp = serve(&file, "video/mp4", suffix_req).await;
+        assert_eq!(suffix_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            suffix_resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            format!("bytes 0-{}/{}", payload.len() - 1, payload.len()).as_str()
+        );
+        assert_eq!(
+            suffix_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            NEVER_CHANGES
+        );
+        assert_eq!(
+            suffix_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            suffix_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap(),
+            "sandbox"
+        );
+        let body = axum::body::to_bytes(suffix_resp.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], &payload[..]);
+
+        let oor_req = Request::builder()
+            .uri("/v1/chat/attachments/clip.mp4")
+            .header(header::RANGE, "bytes=999999-")
+            .body(Body::empty())
+            .unwrap();
+        let oor_resp = serve(&file, "video/mp4", oor_req).await;
+        assert_eq!(oor_resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert!(oor_resp.headers().get(header::CACHE_CONTROL).is_none());
+        assert!(oor_resp.headers().get(header::CONTENT_TYPE).is_none());
+        assert!(
+            oor_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .is_none()
+        );
+        assert!(
+            oor_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
     }
 }

@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import HarnessPresentation
 import HarnessSync
@@ -10,6 +11,8 @@ struct FileViewerSheet: View {
     let target: FileTarget
 
     @State private var status: Status = .loading
+    @State private var videoLoader: AuthenticatedMediaResourceLoader?
+    @State private var videoFallbackUsed = false
 
     private enum Status {
         case loading
@@ -72,7 +75,11 @@ struct FileViewerSheet: View {
                 .background(Color.black)
             case .mediaVideo(let player):
                 VideoPlayer(player: player)
+                    .id(ObjectIdentifier(player))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .task(id: ObjectIdentifier(player)) {
+                        await observeVideo(player)
+                    }
                     .onDisappear { player.pause() }
             case .mediaAudio:
                 VStack {
@@ -119,6 +126,10 @@ struct FileViewerSheet: View {
         .presentationCornerRadius(22)
         .presentationBackground(Theme.drawer)
         .task(id: target.id) { await load() }
+        .onDisappear {
+            videoLoader?.invalidate()
+            videoLoader = nil
+        }
     }
 
     private func fileContent(_ file: FsReadFile) -> some View {
@@ -173,6 +184,9 @@ struct FileViewerSheet: View {
     }
 
     private func load() async {
+        videoLoader?.invalidate()
+        videoLoader = nil
+        videoFallbackUsed = false
         status = .loading
         if let kind = target.mediaKind {
             switch kind {
@@ -189,12 +203,21 @@ struct FileViewerSheet: View {
                     status = .failed(.offline)
                     return
                 }
-                if let player = InlineMediaStripView.streamingPlayer(
+                guard AuthenticatedMediaResourceLoader.isNativelySupportedVideoExtension(
+                    target.fileName)
+                else {
+                    status = .failed(.unsupportedMedia)
+                    return
+                }
+                if let built = InlineMediaStripView.streamingPlayerWithLoader(
                     client: client,
                     path: SyncClient.fsMediaStreamPath(for: target.path),
                     mime: InlineMediaStripView.guessVideoMime(for: target.fileName))
                 {
-                    status = .mediaVideo(player)
+                    configureAudioSession()
+                    videoLoader = built.loader
+                    status = .mediaVideo(built.player)
+                    built.player.play()
                 } else {
                     status = .failed(.invalidPath)
                 }
@@ -219,6 +242,143 @@ struct FileViewerSheet: View {
             status = .failed(error)
         } catch {
             status = .failed(.unreadable(error.localizedDescription))
+        }
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            AuthenticatedMediaResourceLoader.logInlineVideoEvent(
+                "FileViewer audio session configuration failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func mapStreamFailure(_ failure: MediaStreamError) -> FsReadError {
+        switch failure {
+        case .fsError(let err): err
+        case .unsupportedFormat: .unsupportedMedia
+        case .httpStatus(404): .notFound
+        case .httpStatus(403): .permissionDenied
+        case .httpStatus(413): .tooLarge
+        case .httpStatus(415): .unsupportedMedia
+        case .httpStatus(let code): .unreadable("HTTP \(code)")
+        case .network(let msg): .unreadable(msg)
+        case .invalidURL: .invalidPath
+        }
+    }
+
+    private func observeVideo(_ player: AVPlayer) async {
+        let watchedItem = player.currentItem
+        let endFailureTask = Task {
+            guard let watchedItem else { return }
+            for await note in NotificationCenter.default.notifications(
+                named: AVPlayerItem.failedToPlayToEndTimeNotification, object: watchedItem
+            ) {
+                guard !Task.isCancelled else { return }
+                let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                await handleVideoFailure(player: player, item: watchedItem, explicitError: err)
+                return
+            }
+        }
+        defer { endFailureTask.cancel() }
+
+        var unknownSince: ContinuousClock.Instant?
+        while !Task.isCancelled {
+            if player.status == .failed {
+                await handleVideoFailure(
+                    player: player, item: player.currentItem, explicitError: nil)
+                return
+            }
+            if let currentItem = player.currentItem {
+                switch currentItem.status {
+                case .failed:
+                    await handleVideoFailure(
+                        player: player, item: currentItem, explicitError: nil)
+                    return
+                case .readyToPlay:
+                    unknownSince = nil
+                case .unknown:
+                    if let start = unknownSince {
+                        if start.duration(to: .now) >= .seconds(20) {
+                            await handleVideoFailure(
+                                player: player, item: currentItem, explicitError: nil)
+                            return
+                        }
+                    } else {
+                        unknownSince = .now
+                    }
+                @unknown default:
+                    break
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private func handleVideoFailure(
+        player: AVPlayer, item currentItem: AVPlayerItem?, explicitError: Error?
+    ) async {
+        let logEvents = (currentItem?.errorLog()?.events ?? []).map {
+            (status: $0.errorStatusCode, domain: $0.errorDomain, comment: $0.errorComment)
+        }
+        let loaderFailure = videoLoader?.currentFailure()
+        let diagnostic = AuthenticatedMediaResourceLoader.formatDiagnosticError(
+            itemError: explicitError ?? currentItem?.error,
+            playerError: player.error,
+            errorLogEvents: logEvents,
+            loaderFailure: loaderFailure
+        )
+        AuthenticatedMediaResourceLoader.logInlineVideoEvent(
+            "FileViewer video failure name=\(target.fileName) fallback=\(videoFallbackUsed) \(diagnostic)"
+        )
+        player.pause()
+        videoLoader?.invalidate()
+        videoLoader = nil
+
+        if !videoFallbackUsed, !(loaderFailure?.isTerminalServerOrFormatError ?? false) {
+            videoFallbackUsed = true
+            guard client.link == .online else {
+                status = .failed(.offline)
+                return
+            }
+            do {
+                let info = try await client.readRemoteMediaInfo(path: target.path)
+                if info.size > AuthenticatedMediaResourceLoader.maxLocalFallbackBytes {
+                    status = .failed(.tooLarge)
+                    return
+                }
+                let localURL = try await client.downloadRemoteMedia(
+                    path: target.path, fileName: target.fileName, forceRefresh: true)
+                guard !Task.isCancelled else { return }
+                configureAudioSession()
+                let fallback = AVPlayer(url: localURL)
+                status = .mediaVideo(fallback)
+                fallback.play()
+                return
+            } catch let error as FsReadError {
+                guard !Task.isCancelled else { return }
+                status = .failed(error)
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                if let loaderFailure {
+                    status = .failed(mapStreamFailure(loaderFailure))
+                } else {
+                    status = .failed(.unreadable(error.localizedDescription))
+                }
+                return
+            }
+        }
+
+        if let loaderFailure {
+            status = .failed(mapStreamFailure(loaderFailure))
+        } else {
+            let message = (explicitError ?? currentItem?.error ?? player.error)?
+                .localizedDescription ?? "Video playback failed"
+            status = .failed(.unreadable(message))
         }
     }
 
