@@ -1,190 +1,493 @@
 @import "tailwindcss";
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/host-grotesk";
+@import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
 
-@custom-variant dark (&:is(.dark *));
-
-:root {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: "Host Grotesk Variable", "Host Grotesk", "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-  --background: #fcfcfc;
-  --foreground: #0a0a0a;
-  --card: #ffffff;
-  --card-foreground: #0a0a0a;
-  --popover: #ffffff;
-  --popover-foreground: #0a0a0a;
-  --primary: #171717;
-  --primary-foreground: #f8f8f8;
-  --secondary: #eeeeee;
-  --secondary-foreground: #171717;
-  --muted: #f5f5f5;
-  --muted-foreground: #737373;
-  --accent: #f5f5f5;
-  --accent-foreground: #171717;
-  --destructive: #e40014;
-  --border: #e5e5e5;
-  --input: #e5e5e5;
-  --ring: #a1a1a1;
-  --sidebar: #f7f7f7;
-  --sidebar-foreground: #0a0a0a;
-  --sidebar-border: #e5e5e5;
-  --radius: 0.625rem;
-
-  --custom-shadow:
-    0px 0px 0px 0.5px #0000000f,
-    0px 0.5px 2px -0.5px #0000000f,
-    0px 1px 4px 0px #0000000a;
-  --custom-shadow-chrome:
-    0px 0px 0px 0.5px #00000017,
-    0px -1px 4px 0px #0000000a,
-    0px 1px 2px -0.5px #0000000f,
-    0px 4px 8px -2px #0000000f,
-    0px 12px 24px -6px #00000014;
-  --custom-shadow-lifted:
-    0px 0px 0px 0.5px #00000014,
-    0px 1px 2px -0.5px #0000000f,
-    0px 6px 12px -4px #0000001a,
-    0px 16px 32px -8px #00000029;
-  --custom-shadow-primary:
-    0px 0px 0px 0.5px #00000099,
-    0px 0.5px 2px -0.5px #00000066,
-    0px 2px 4px 0px #0000002e;
-  --custom-shadow-secondary:
-    0px 0px 0px 0.5px #00000014,
-    0px 0.5px 2px -0.5px #00000014,
-    0px 2px 4px 0px #0000000d;
-
-  --frame-metal-top: #dedfe3;
-  --frame-metal-bottom: #b9bbc1;
-  --frame-metal-shade: #9c9ea5;
-  --frame-rim: #f6f6f8;
-  --frame-glass: #050608;
+@property --nav-inverse {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
 }
 
-.dark {
-  --background: #0f0f0f;
-  --foreground: #fafafa;
-  --card: #171717;
-  --card-foreground: #fafafa;
-  --popover: #171717;
-  --popover-foreground: #fafafa;
-  --primary: #e5e5e5;
-  --primary-foreground: #171717;
-  --secondary: #262626;
-  --secondary-foreground: #fafafa;
-  --muted: #262626;
-  --muted-foreground: #a1a1a1;
-  --accent: #262626;
-  --accent-foreground: #fafafa;
-  --destructive: #ff6568;
-  --border: #ffffff1a;
-  --input: #ffffff26;
-  --ring: #737373;
-  --sidebar: #0a0a0a;
-  --sidebar-foreground: #fafafa;
-  --sidebar-border: #ffffff1a;
+@property --px {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
 
-  --custom-shadow:
-    inset 0 0.75px 0 0 #ffffff08,
-    inset 0 0 0 0.75px #ffffff08,
-    0 0 0 0.75px #0000001a,
-    0 2px 2px 0 #0000001a,
-    0 4px 4px 0 #0000001a,
-    0 8px 8px 0 #0000001a;
-  --custom-shadow-chrome:
-    inset 0 0.75px 0 0 #ffffff08,
-    inset 0 0 0 0.75px #ffffff0f,
-    0 0 0 0.75px #0000001a,
-    0 2px 2px 0 #0000001a,
-    0 4px 4px 0 #0000001a,
-    0 8px 8px 0 #0000001a;
-  --custom-shadow-lifted:
-    inset 0 0.75px 0 0 #ffffff0f,
-    inset 0 0 0 0.75px #ffffff0d,
-    0 0 0 0.75px #0000004d,
-    0 4px 8px 0 #00000040,
-    0 12px 24px 0 #00000059,
-    0 24px 48px -8px #00000066;
-  --custom-shadow-primary:
-    inset 0 0.5px 0 0 #ffffff73,
-    0 0 0 0.5px #ffffff8c,
-    0 0.5px 2px 0 #00000080;
-  --custom-shadow-secondary:
-    inset 0 0.5px 0 0 #ffffff0a,
-    0 0 0 0.5px #ffffff14,
-    0 0.5px 2px 0 #00000040;
+@property --intro {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 
-  --frame-metal-top: #4b4c52;
-  --frame-metal-bottom: #2a2b30;
-  --frame-metal-shade: #1b1c20;
-  --frame-rim: #62636a;
-  --frame-glass: #030304;
+@property --leave {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --progress {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --next {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+:root {
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Exact Loopsii Editorial Palette */
+  --color-grey: #f0f0f0;
+  --color-dark-grey: #c5c5c5;
+  --color-black: #000000;
+  --color-white: #ffffff;
+  --color-main: #c4f041;
+  --color-lime-light: #e0f661;
+  --color-coral: #fa8e66;
+  --color-apricot: #f3bd77;
+  --color-sky: #bce6fa;
+  --color-steel: #9ec3d5;
+  --color-sage: #aac2aa;
+  --color-lilac: #c2afff;
+  --color-border: #c0c0c0;
+  --color-border-mobile: #d0d0d0;
+  --color-grid-red: rgba(255, 110, 110, 0.15);
+
+  /* Motion & Easing Tokens */
+  --ease-dramatic: cubic-bezier(0.84, 0, 0.16, 1);
+  --ease-smooth: cubic-bezier(0.76, 0, 0.24, 1);
+  --ease-accordion: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-overshoot: cubic-bezier(0.3, 1.3, 0.4, 1);
+
+  /* Fluid Spacing System (1u = 1px @ 1920px desktop, 768px tablet, 375px mobile) */
+  --screen-h: 100lvh;
+  --size-unit: 16;
+  --size-container-ideal: 1920;
+  --size-container-min: 1200px;
+  --size-container-max: 2560px;
+  --size-container: clamp(var(--size-container-min), 100vw, var(--size-container-max));
+  --size-font: calc(var(--size-container) / (var(--size-container-ideal) / var(--size-unit)));
+  --spacing: calc(var(--size-font) / var(--size-unit));
+  --spacing-head: min(calc(var(--size-font) / var(--size-unit)), calc(var(--screen-h) / 1080));
+
+  --cont: calc(var(--spacing) * 40);
+  --n-cont: calc(var(--cont) * -1);
+  --section: calc(var(--spacing) * 100);
+  --nav-offset: calc(var(--spacing) * 20);
+  --nav-height: calc(var(--spacing) * 76);
+  --nav-space: calc(var(--nav-offset) + var(--nav-height));
+  --nav-inverse: 0;
+}
+
+@media (max-width: 1023px) {
+  :root {
+    --size-container-ideal: 768;
+    --size-container-min: 768px;
+    --size-container-max: 1023px;
+    --spacing-head: var(--spacing);
+    --nav-height: calc(var(--spacing) * 62);
+  }
+}
+
+@media (max-width: 767px) {
+  :root {
+    --size-container-ideal: 768;
+    --size-container-min: 480px;
+    --size-container-max: 767px;
+  }
+}
+
+@media (max-width: 479px) {
+  :root {
+    --size-container-ideal: 375;
+    --size-container-min: 320px;
+    --size-container-max: 479px;
+    --cont: calc(var(--spacing) * 20);
+    --nav-height: calc(var(--spacing) * 48);
+  }
 }
 
 @theme inline {
   --font-sans: var(--font-sans);
   --font-display: var(--font-display);
   --font-mono: var(--font-mono);
-
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-border: var(--sidebar-border);
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
   }
 
   html {
+    background-color: var(--color-grey);
+    color: var(--color-black);
     scroll-behavior: smooth;
-    background-color: var(--background);
-    color: var(--foreground);
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   body {
-    @apply bg-background text-foreground font-sans antialiased;
+    margin: 0;
+    background-color: var(--color-grey);
+    color: var(--color-black);
+    font-family: var(--font-sans);
+    font-size: calc(16 * var(--spacing));
+    font-weight: 400;
+    line-height: 1.25;
     overflow-x: clip;
   }
-}
 
-.font-display {
-  font-family: var(--font-display);
-}
-
-@keyframes mat-dash {
-  to {
-    stroke-dashoffset: -360px;
+  ::selection {
+    background-color: var(--color-lime-light);
+    color: var(--color-black);
   }
 }
 
-.mat-dash {
-  animation: mat-dash 4.8s steps(36) infinite;
+/* ============================================================================
+   Typography Scale — 100% Geist Variable (+ Geist Mono for technical tags)
+   ============================================================================ */
+.loopsii-display {
+  font-family: var(--font-display);
+  font-size: calc(164 * var(--spacing));
+  font-weight: 600;
+  line-height: 0.88;
+  letter-spacing: -0.035em;
 }
 
+.loopsii-h1 {
+  font-family: var(--font-display);
+  font-size: calc(100 * var(--spacing-head));
+  font-weight: 600;
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+}
+
+.loopsii-h2 {
+  font-family: var(--font-display);
+  font-size: calc(74 * var(--spacing-head));
+  font-weight: 500;
+  line-height: 1.02;
+  letter-spacing: -0.028em;
+}
+
+.loopsii-h3 {
+  font-family: var(--font-display);
+  font-size: calc(54 * var(--spacing-head));
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+
+.loopsii-h4 {
+  font-family: var(--font-display);
+  font-size: calc(32 * var(--spacing));
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+}
+
+.loopsii-note {
+  font-family: var(--font-sans);
+  font-size: calc(20 * var(--spacing));
+  font-weight: 500;
+  font-style: italic;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.loopsii-label {
+  font-family: var(--font-mono);
+  font-size: clamp(10px, calc(12 * var(--spacing)), 13px);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+@media (max-width: 1023px) {
+  .loopsii-h1 {
+    font-size: calc(68 * var(--spacing));
+  }
+  .loopsii-h2 {
+    font-size: calc(48 * var(--spacing));
+  }
+  .loopsii-h3 {
+    font-size: calc(32 * var(--spacing));
+  }
+  .loopsii-note {
+    font-size: calc(17 * var(--spacing));
+  }
+}
+
+@media (max-width: 479px) {
+  .loopsii-h1 {
+    font-size: calc(40 * var(--spacing));
+  }
+  .loopsii-h2 {
+    font-size: calc(32 * var(--spacing));
+  }
+  .loopsii-h3 {
+    font-size: calc(24 * var(--spacing));
+  }
+  .loopsii-note {
+    font-size: calc(15 * var(--spacing));
+  }
+}
+
+/* ============================================================================
+   Architectural Swiss Grid & Graph-Paper Band
+   ============================================================================ */
+.loopsii-container {
+  width: 100%;
+  padding-inline: var(--cont);
+}
+
+.loopsii-main-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  row-gap: calc(var(--spacing) * 20);
+}
+
+.loopsii-grid-lines {
+  background-image:
+    linear-gradient(90deg, var(--color-grid-red) 1px, transparent 1px),
+    linear-gradient(var(--color-grid-red) 1px, transparent 1px);
+  background-size: 34px 34px;
+}
+
+.loopsii-grid-band {
+  background-image:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.055) 1px, transparent 1px),
+    linear-gradient(rgba(0, 0, 0, 0.055) 1px, transparent 1px);
+  background-size: calc(var(--spacing) * 48) calc(var(--spacing) * 48);
+  background-position: top center;
+}
+
+/* ============================================================================
+   Navigation Pill Morph & Inverse Color Interpolation
+   ============================================================================ */
+.mh-nav-body {
+  --nav-ink: color-mix(in srgb, var(--color-white) calc(var(--nav-inverse) * 100%), var(--color-black));
+  --nav-text: color-mix(in srgb, var(--color-black) calc(var(--nav-inverse) * 100%), var(--color-white));
+  --nav-label: color-mix(in srgb, var(--color-black) calc(round(var(--nav-inverse)) * 100%), var(--color-white));
+  color: var(--nav-ink);
+  border: 1px solid color-mix(in srgb, var(--nav-ink) 35%, transparent);
+  border-radius: calc(var(--spacing) * 50);
+  background-color: color-mix(
+    in srgb,
+    var(--color-black) calc(var(--nav-inverse) * 28%),
+    rgba(240, 240, 240, 0.72)
+  );
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition:
+    background-color 0.45s ease,
+    border-color 0.45s ease,
+    border-radius 0.5s ease,
+    width 0.85s var(--ease-smooth),
+    box-shadow 0.45s ease;
+}
+
+.mh-nav-body.is-open {
+  --nav-inverse: 0;
+  background-color: var(--color-white);
+  border-color: transparent;
+  border-radius: calc(var(--spacing) * 20);
+  box-shadow: 0 24px 64px -20px rgba(0, 0, 0, 0.16);
+}
+
+/* ============================================================================
+   Loopsii 5-Layer Diagonal Rainbow Wipe Button
+   ============================================================================ */
+.mh-btn {
+  --btn-ink: var(--color-black);
+  --btn-text-start: var(--color-white);
+  --btn-text-end: var(--color-black);
+  --btn-final: var(--color-main);
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  cursor: pointer;
+  text-decoration: none;
+  user-select: none;
+}
+
+.mh-btn--inverse {
+  --btn-ink: var(--nav-ink, #000);
+  --btn-text-start: var(--nav-label, #fff);
+}
+
+.mh-btn--on-lime {
+  --btn-final: var(--color-white);
+}
+
+.mh-btn-surface {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.mh-btn-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  padding: calc(var(--spacing) * 16) calc(var(--spacing) * 28);
+  background-color: var(--btn-ink);
+  color: var(--btn-text-start);
+  font-weight: 550;
+  font-size: clamp(14px, calc(16 * var(--spacing)), 18px);
+  line-height: 1;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+
+.mh-btn-arrow {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: clamp(40px, calc(50 * var(--spacing)), 56px);
+  min-height: clamp(40px, calc(50 * var(--spacing)), 56px);
+  border-radius: 9999px;
+  background-color: var(--btn-ink);
+  color: var(--btn-text-start);
+  clip-path: polygon(
+    75% 4%, 83% 7%, 90% 12%, 95% 19%, 98% 28%, 99% 38%, 98% 49%, 95% 60%,
+    90% 70%, 83% 80%, 74% 88%, 64% 94%, 53% 98%, 42% 99%, 31% 98%, 22% 94%,
+    14% 89%, 8% 82%, 4% 73%, 1% 63%, 1% 52%, 3% 41%, 7% 31%, 13% 21%,
+    21% 13%, 31% 7%, 42% 3%, 53% 1%, 64% 2%
+  );
+}
+
+.mh-btn-wipe {
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  clip-path: polygon(
+    calc(var(--wipe-p, 0) * 140% - 40%) 0%,
+    calc(var(--wipe-p, 0) * 140% - 10%) 0%,
+    calc(var(--wipe-p, 0) * 140% - 40%) 100%,
+    calc(var(--wipe-p, 0) * 140% - 70%) 100%
+  );
+  transform: translateZ(0);
+}
+
+.mh-btn-wipe--fill {
+  clip-path: polygon(
+    -35% 0%,
+    calc(var(--wipe-p, 0) * 145% - 10%) 0%,
+    calc(var(--wipe-p, 0) * 145% - 35%) 100%,
+    -60% 100%
+  );
+}
+
+/* ============================================================================
+   Pulsing CTA Rings (App Demo)
+   ============================================================================ */
+@keyframes mh-ring-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.28, 1.85);
+    opacity: 0;
+  }
+}
+
+.mh-cta-ring {
+  animation: mh-ring-pulse 3.8s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+/* ============================================================================
+   FAQ Accordion Smooth Grid-Rows
+   ============================================================================ */
+.mh-faq-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.6s var(--ease-accordion);
+}
+
+.mh-faq-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.mh-faq-answer {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0);
+  transition:
+    opacity 0.38s ease,
+    transform 0.58s var(--ease-accordion);
+}
+
+.mh-faq-panel[data-open="true"] .mh-faq-answer {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition-delay: 0.08s;
+}
+
+.mh-faq-plus::before,
+.mh-faq-plus::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100%;
+  height: 1.5px;
+  background-color: currentColor;
+  transform-origin: center;
+  transition: transform 0.5s var(--ease-accordion);
+}
+
+.mh-faq-plus::before {
+  transform: translate(-50%, -50%) rotate(0deg);
+}
+
+.mh-faq-plus::after {
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+.mh-faq-plus[data-open="true"]::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.mh-faq-plus[data-open="true"]::after {
+  transform: translate(-50%, -50%) rotate(135deg);
+}
+
+/* ============================================================================
+   Reduced Motion Safeguards
+   ============================================================================ */
 @media (prefers-reduced-motion: reduce) {
-  .mat-dash {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .mh-cta-ring {
     animation: none;
+    opacity: 0;
+  }
+
+  .mh-faq-panel,
+  .mh-faq-answer,
+  .mh-faq-plus::before,
+  .mh-faq-plus::after,
+  .mh-nav-body {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }
