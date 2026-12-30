@@ -10,17 +10,72 @@ Three commands. The first two are gates, the last one is evidence.
 
 ## check.sh
 
-It stops at the first failure and prints the time of each step:
+Runs every gate check and prints the timing of each step:
 
-1. `cargo fmt`.
-2. `tests/` (`mh-checks`): rules on the source that no compiler checks.
-3. `cargo clippy` with warnings as errors.
-4. Every test of the workspace.
-5. The iPhone contract. `apps/ios/contract` is a workspace of its own, so nothing else builds it. The
-   step builds it against the current protocol, writes its JSON to a temporary folder and compares it
-   with the one the Swift tests read. To update that one, run `apps/ios/contract/generate.sh`.
+1. `cargo fmt --all --check`.
+2. `scripts/check_tools_test.py` (check-runner unit tests).
+3. `apps/ios/release` Python tests (`scripts/run-py-tests.py`, running all 35 tests in parallel across
+   worker processes).
+4. `cargo clippy --locked --workspace --all-targets -- -D warnings` (in its own `target/clippy` dir
+   during parallel runs so it never contends with test builds on `.cargo-lock`).
+5. Every workspace Rust test (`scripts/run-rust-tests.py`: compiles once via
+   `cargo test --locked --workspace --no-run`, pre-fetches MCPJungle once, runs all compiled test
+   binaries including `mh-checks` concurrently, and runs workspace doctests).
+6. The iPhone contract (`apps/ios/contract` built in `target/ios-contract` and diffed against
+   `apps/ios/HarnessKit/Tests/HarnessProtocolTests/Contract`). To update the contract, run
+   `apps/ios/contract/generate.sh`.
 
-The connector tests download the pinned MCPJungle binary once and need `python3`.
+Independent steps run in parallel by default on machines with 4+ CPUs, with temporary test files
+placed in RAM-backed `/dev/shm` when at least 1 GiB is available.
+
+```bash
+scripts/check.sh                 # full local gate (all checks, parallel)
+scripts/check.sh --serial        # full local gate sequentially in one CARGO_TARGET_DIR
+scripts/check.sh --changed       # opt-in inner loop: fmt + full clippy + mh-checks + affected crate tests
+scripts/check.sh --daytona       # warm incremental full gate on Daytona (alias for scripts/check-daytona.sh)
+```
+
+`--changed [base-ref]` is strictly opt-in (default `origin/main`, fallback `HEAD`). It preserves
+Cargo's unified `--workspace` feature graph so switching between `--changed` and full checks never
+invalidates build caches, defers workspace doctests to full mode, and automatically falls back to
+the full workspace when `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, or `scripts/` change.
+
+### Running on Daytona (`scripts/check-daytona.sh`)
+
+To keep local or VPS CPU/RAM free while iterating rapidly, run the gate on Daytona:
+
+```bash
+scripts/check-daytona.sh                 # default: warm persistent sandbox, incremental sync, FULL gate
+scripts/check-daytona.sh --changed       # warm sandbox + opt-in affected-crate inner loop (~4 s end-to-end)
+scripts/check-daytona.sh --full          # clean-room release gate in an ephemeral sandbox (auto-deleted)
+scripts/check-daytona.sh --bootstrap     # one-time build of base image + warm sandbox caches
+scripts/check-daytona.sh --status        # show warm sandbox state, base image, and disk usage
+scripts/check-daytona.sh --pause         # pause the warm sandbox immediately
+scripts/check-daytona.sh --reset         # recreate the warm sandbox cleanly
+scripts/check-daytona.sh --clean         # delete the warm sandbox (add --clean-image for base image)
+```
+
+How the warm Daytona runner works:
+
+- **Pre-baked base image** (`scripts/daytona/Dockerfile`): built once per `rust-toolchain.toml` +
+  Dockerfile hash (`mh-check-base-<hash>`), containing Debian 13, `poppler-utils`, `ffmpeg`,
+  GStreamer plugins, Vulkan/Wayland dev libs, `mold` linker, non-root `runner` user, and the pinned
+  Rust toolchain with `rustfmt` and `clippy`. Falls back to runtime provisioning on `daytona-base`
+  if image builds are unavailable (`--no-image`).
+- **Persistent warm sandbox** (`mh-check-<user>`, configurable via `--sandbox` /
+  `MH_DAYTONA_SANDBOX`): 16 cores / 32 GiB RAM / 32 GiB disk by default (`MH_DAYTONA_CPU`,
+  `MH_DAYTONA_MEMORY`, `MH_DAYTONA_DISK`), auto-pausing after 15 m idle (`--on-idle-timeout pause`)
+  and auto-resuming on the next invocation.
+- **Incremental sync**: tracks files via `git ls-files -co --exclude-standard` (no `.git` or
+  `target/` upload) and streams only changed/deleted files over stdin in a single
+  `daytona sandbox exec`, preserving untouched file mtimes so Cargo incremental caches stay hot.
+  Concurrent runs serialize safely on `/home/runner/.mh-check.lock`, and fresh machines connecting
+  to an existing warm sandbox probe the remote manifest first (0-byte tar) and resync only the delta.
+- **Release gate**: use `scripts/check-daytona.sh --full` (alias `--release`) before cutting a
+  release to verify from a clean ephemeral sandbox with zero warm build artifacts; the ephemeral
+  sandbox is always deleted on exit.
+
+The connector tests download the pinned MCPJungle binary once into `target/debug` and need `python3`.
 
 ### Rules on the source
 
@@ -96,21 +151,27 @@ workflow uses no secrets.
 
 ## Times
 
-Measured on 2026-12-22 on the development machine (8 threads) while other builds were running, so a
-quiet machine is faster.
+Measured on 2026-12-29 on Daytona (Debian 13 x86_64, commit `v0.0.30`: 1,380 Rust tests + 35 iOS
+release Python tests + `scripts-tests` + `fmt` + `clippy` + `ios_contract`):
 
-| Step | Nothing built yet, 5 threads, clean Ubuntu 24.04 container | After a change |
-|---|---|---|
-| Format | 2 s | 0 s |
-| Rules | 204 s | 2 to 13 s |
-| Clippy | 196 s | 14 to 99 s |
-| Tests | 760 s | 51 to 182 s |
-| iPhone contract | not measured | 14 s |
+| Mode | Inside sandbox (`check.sh`) | End-to-end (with Daytona sync) | Notes |
+|---|---|---|---|
+| Baseline cold Daytona (`4c / 8 GiB`, original `check.sh`) | 265.0 s | 319.0 s | Cold apt + rustup + sequential build & tests |
+| Clean-room `--full` (`16c / 32 GiB`, pre-baked image) | 166.7 s | 202.0 s | Zero warm `target/`; ephemeral sandbox auto-deleted |
+| One-time warm `--bootstrap` | — | 216.7 s | +93 s once ever to build `mh-check-base-*` image |
+| Warm full check — 0 changed files | **8.30 s** | **11.72 s** | All checks, 1,380 Rust + 35 Python tests (27x end-to-end) |
+| Warm full check — 1-file leaf edit (`mh-cli`) | **7.70 s** | **11.14 s** | 2.1 KiB delta, 1 ms remote apply (29x end-to-end) |
+| Warm full check — 1-file core edit (`mh-protocol`) | **12.13 s** | **15.38 s** | Rebuilds downstream crates + iOS contract (21x end-to-end) |
+| Warm `--changed` — 1-file leaf edit (opt-in) | **1.07 s** | **4.17 s** | `fmt` + full `clippy` + `mh-checks` + affected tests (76x end-to-end, 248x in-sandbox) |
+| Auto-resume from paused warm sandbox + full check | 17.06 s | 33.64 s | Automatic resume after idle pause |
+| Warm full check on `v0.1.0` (`ece09ef`, 1,467 Rust tests) | **20.92 s** | **24.20 s** | Full parallel gate across expanded desktop test suite |
 
-The first build is slow because it compiles the dependencies. The 525 tests themselves add up to 27 s,
-and the rest is compiling. The journey takes 6 to 8 s once built, and up to 42 s while other builds fill
-the machine. `screens.sh` took 71 to 170 s for two revisions, which is two builds and 104
-images.
+Warm full check step breakdown (1-file leaf edit): `fmt` 1.80 s, `scripts-tests` 0.21 s,
+`ios-release` 0.73 s (down from 19 s), `clippy` 0.69 s, `rust-tests` 7.62 s (build 0.76 s with
+`mold` + parallel run 6.83 s across 55 binaries), `ios-contract` 0.04 s.
+
+The journey takes 6 to 8 s once built, and up to 42 s while other builds fill the machine.
+`screens.sh` took 71 to 170 s for two revisions, which is two builds and 104 images.
 
 ## What is missing
 
