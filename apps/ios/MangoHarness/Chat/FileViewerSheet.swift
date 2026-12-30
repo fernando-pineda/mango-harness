@@ -64,8 +64,9 @@ struct FileViewerSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Loading file")
             case .mediaImage:
-                RemoteImage(
-                    path: SyncClient.fsMediaPath(for: target.path), detail: 2048, contentMode: .fit
+                RemoteZoomableImage(
+                    path: SyncClient.fsMediaPath(for: target.path),
+                    label: target.fileName
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)

@@ -559,6 +559,9 @@ pub fn key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(action) = zoom::match_shortcut(ev, tx) else {
         return false;
     };
+    if shell::attachments::handle_zoom_shortcut(s, action, tx) {
+        return true;
+    }
     if journeys::handle_zoom_shortcut(s, action) {
         return true;
     }

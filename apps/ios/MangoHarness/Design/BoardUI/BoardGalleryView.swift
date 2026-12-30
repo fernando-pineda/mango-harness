@@ -9,6 +9,9 @@
         enum Mode: String {
             case components = "board"
             case providers = "providers"
+            case imageZoomFit = "image-zoom-fit"
+            case imageZoomIn = "image-zoom-in"
+            case imageZoomPanned = "image-zoom-panned"
         }
 
         let mode: Mode
@@ -21,21 +24,32 @@
         @State private var effort = "high"
 
         var body: some View {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    switch mode {
-                    case .components:
-                        componentsGallery
-                    case .providers:
-                        providersGallery
+            switch mode {
+            case .components, .providers:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        switch mode {
+                        case .components:
+                            componentsGallery
+                        case .providers:
+                            providersGallery
+                        default:
+                            EmptyView()
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 32)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Board.backgroundFull)
+            case .imageZoomFit:
+                imageZoomGallery(zoom: nil, focus: nil)
+            case .imageZoomIn:
+                imageZoomGallery(zoom: 2.5, focus: CGPoint(x: 0.5, y: 0.5))
+            case .imageZoomPanned:
+                imageZoomGallery(zoom: 3.0, focus: CGPoint(x: 0.85, y: 0.18))
             }
-            .background(Board.backgroundFull)
         }
 
         @ViewBuilder
@@ -300,6 +314,135 @@
                     .boardFont(.headlineMedium)
                     .foregroundStyle(Board.textPrimary)
                 content()
+            }
+        }
+
+        private func imageZoomGallery(zoom: CGFloat?, focus: CGPoint?) -> some View {
+            NavigationStack {
+                RemoteZoomableImage(
+                    image: Self.sampleChartImage(),
+                    label: "architecture-overview.png",
+                    debugInitialZoom: zoom,
+                    debugInitialFocus: focus
+                )
+                .background(Color.black)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("architecture-overview.png")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        Link(
+                            "Open link",
+                            destination: URL(string: "https://example.com/overview.png")!
+                        )
+                        Button("Copy") {}
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close") {}
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+
+        private static func sampleChartImage() -> UIImage {
+            let size = CGSize(width: 1600, height: 1100)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            return renderer.image { ctx in
+                let cg = ctx.cgContext
+                UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1).setFill()
+                cg.fill(CGRect(origin: .zero, size: size))
+
+                // Subtle grid
+                UIColor.white.withAlphaComponent(0.08).setStroke()
+                cg.setLineWidth(1.5)
+                for x in stride(from: 80.0, to: size.width, by: 80.0) {
+                    cg.move(to: CGPoint(x: x, y: 0))
+                    cg.addLine(to: CGPoint(x: x, y: size.height))
+                }
+                for y in stride(from: 80.0, to: size.height, by: 80.0) {
+                    cg.move(to: CGPoint(x: 0, y: y))
+                    cg.addLine(to: CGPoint(x: size.width, y: y))
+                }
+                cg.strokePath()
+
+                // Crisp geometric cards & labels in all four quadrants for easy zoom/pan verification
+                let boxes: [(CGRect, UIColor, String, String)] = [
+                    (
+                        CGRect(x: 90, y: 90, width: 640, height: 420),
+                        UIColor(red: 0.16, green: 0.45, blue: 0.96, alpha: 1),
+                        "TOP-LEFT · INGRESS",
+                        "120 fps · 4.2 ms p95"
+                    ),
+                    (
+                        CGRect(x: 870, y: 90, width: 640, height: 420),
+                        UIColor(red: 0.12, green: 0.72, blue: 0.50, alpha: 1),
+                        "TOP-RIGHT · DETAIL",
+                        "Pinch up to 600% · Crisp vector"
+                    ),
+                    (
+                        CGRect(x: 90, y: 590, width: 640, height: 420),
+                        UIColor(red: 0.93, green: 0.60, blue: 0.16, alpha: 1),
+                        "BOTTOM-LEFT · CACHE",
+                        "Zero idle redraws · Clamped pan"
+                    ),
+                    (
+                        CGRect(x: 870, y: 590, width: 640, height: 420),
+                        UIColor(red: 0.67, green: 0.36, blue: 0.95, alpha: 1),
+                        "BOTTOM-RIGHT · SYNC",
+                        "EN / ES Parity · Accessible"
+                    ),
+                ]
+
+                for (rect, accent, title, subtitle) in boxes {
+                    let path = UIBezierPath(roundedRect: rect, cornerRadius: 28)
+                    UIColor(red: 0.13, green: 0.15, blue: 0.20, alpha: 1).setFill()
+                    path.fill()
+                    accent.withAlphaComponent(0.75).setStroke()
+                    path.lineWidth = 4
+                    path.stroke()
+
+                    let pill = UIBezierPath(
+                        roundedRect: CGRect(
+                            x: rect.minX + 36, y: rect.minY + 36, width: 22, height: 22),
+                        cornerRadius: 11
+                    )
+                    accent.setFill()
+                    pill.fill()
+
+                    let titleAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedSystemFont(ofSize: 32, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    (title as NSString).draw(
+                        at: CGPoint(x: rect.minX + 76, y: rect.minY + 28),
+                        withAttributes: titleAttrs
+                    )
+
+                    let subAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 28, weight: .medium),
+                        .foregroundColor: UIColor.white.withAlphaComponent(0.78),
+                    ]
+                    (subtitle as NSString).draw(
+                        at: CGPoint(x: rect.minX + 36, y: rect.minY + 112),
+                        withAttributes: subAttrs
+                    )
+
+                    // Mini bar chart inside each box
+                    for idx in 0..<8 {
+                        let barH = CGFloat(60 + ((idx * 37 + Int(rect.minX)) % 170))
+                        let barRect = CGRect(
+                            x: rect.minX + 40 + CGFloat(idx) * 70,
+                            y: rect.maxY - 40 - barH,
+                            width: 44,
+                            height: barH
+                        )
+                        accent.withAlphaComponent(0.85).setFill()
+                        UIBezierPath(roundedRect: barRect, cornerRadius: 8).fill()
+                    }
+                }
             }
         }
     }

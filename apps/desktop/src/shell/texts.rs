@@ -102,6 +102,10 @@ pub const AUDIO_BADGE: Text = Text::new("Audio", "Audio");
 pub const VIDEO_BADGE: Text = Text::new("Video", "Video");
 pub const PREVIOUS_PAGE: Text = Text::new("Previous page", "Página anterior");
 pub const NEXT_PAGE: Text = Text::new("Next page", "Página siguiente");
+pub const ZOOM_IN: Text = Text::new("Zoom in", "Acercar");
+pub const ZOOM_OUT: Text = Text::new("Zoom out", "Alejar");
+pub const ZOOM_RESET: Text = Text::new("Reset zoom", "Restablecer zoom");
+pub const FIT_ZOOM: Text = Text::new("Fit", "Ajustar");
 pub const MEDIA_UNAVAILABLE: Text = Text::new("Preview unavailable", "Vista previa no disponible");
 pub const MEDIA_TOO_LARGE: Text = Text::new(
     "This media file exceeds the preview size limit.",

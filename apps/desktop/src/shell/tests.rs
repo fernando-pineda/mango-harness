@@ -1860,3 +1860,196 @@ fn chief_chat_with_many_long_multiline_messages_opens_anchored_at_bottom() {
         "last_rect={last_rect:?}, scroll_rect={scroll_rect:?}"
     );
 }
+
+#[test]
+fn image_lightbox_supports_wheel_pinch_drag_double_click_keys_and_idle_zero_wakes() {
+    use rune::{MagnifyEvent, WheelEvent};
+
+    let png = include_bytes!("../panel/assets/rls.png");
+    let mut rt = demo(|s| {
+        s.shell
+            .attachments
+            .stage_demo_bytes("/v1/chat/attachments/zoom-test.png", png.to_vec());
+        s.shell.attachments.open_lightbox_demo(
+            super::attachments::MediaItem::from_attachment(&mh_protocol::chat::Attachment {
+                id: "zoom-test.png".into(),
+                kind: mh_protocol::chat::AttachmentKind::Image,
+                name: "zoom-test.png".into(),
+                mime: "image/png".into(),
+                size: png.len() as u64,
+                path: "/v1/chat/attachments/zoom-test.png".into(),
+            }),
+            None,
+        );
+    });
+    // Settle initial decode & focus.
+    rt.frame(0.1);
+    rt.frame(0.1);
+
+    assert!(shown(&rt, "attachment-lightbox"));
+    assert!(shown(&rt, "lightbox-preview"));
+    assert!(shown(&rt, "lightbox-preview-image"));
+    assert!(shown(&rt, "lightbox-zoom-controls"));
+    assert!(shown(&rt, "lightbox-zoom-in"));
+    assert!(shown(&rt, "lightbox-zoom-out"));
+    assert!(shown(&rt, "lightbox-zoom-reset"));
+    assert!(rt.duplicate_keys().is_empty());
+
+    let preview_rect = element(&rt, "lightbox-preview").rect;
+    let [px, py, pw, ph] = preview_rect;
+    let cx = px + pw * 0.5;
+    let cy = py + ph * 0.5;
+    let (scale0, pan0) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!((scale0 - 1.0).abs() < 1e-4);
+    assert_eq!(pan0, [0.0, 0.0]);
+
+    // Header button zoom in + reset.
+    rt.click("lightbox-zoom-in");
+    rt.frame(FRAME);
+    let (scale_btn, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(scale_btn > 1.3, "expected zoom in, got {scale_btn}");
+    let zoomed_img_rect = element(&rt, "lightbox-preview-image").rect;
+    assert!(
+        zoomed_img_rect[2] > pw + 10.0 && zoomed_img_rect[3] > ph + 10.0,
+        "zoomed image should grow inside viewport: {zoomed_img_rect:?} vs {preview_rect:?}"
+    );
+    assert_eq!(element(&rt, "lightbox-preview").rect, preview_rect);
+
+    rt.click("lightbox-zoom-reset");
+    rt.frame(FRAME);
+    let (scale_reset, pan_reset) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!((scale_reset - 1.0).abs() < 1e-4);
+    assert_eq!(pan_reset, [0.0, 0.0]);
+
+    // Mouse wheel zooms in around cursor.
+    let mut wheel = WheelEvent::new(0.0, 24.0);
+    wheel.x = cx + pw * 0.2;
+    wheel.y = cy - ph * 0.2;
+    rt.wheel_event(wheel);
+    rt.frame(FRAME);
+    let (scale_wheel, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(scale_wheel > 1.1, "expected wheel zoom, got {scale_wheel}");
+
+    // Trackpad pinch (magnify) zooms further.
+    let mut pinch = MagnifyEvent::new(0.4);
+    pinch.x = cx;
+    pinch.y = cy;
+    rt.magnify_event(pinch);
+    rt.frame(FRAME);
+    let (scale_pinch, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(
+        scale_pinch > scale_wheel + 0.1,
+        "expected pinch zoom > {scale_wheel}, got {scale_pinch}"
+    );
+
+    // Drag pans clamped strictly within zoomed bounds.
+    rt.pointer_down(cx, cy);
+    rt.pointer_move(cx + 5000.0, cy - 5000.0);
+    rt.pointer_up(cx + 5000.0, cy - 5000.0);
+    rt.frame(FRAME);
+    let (scale_drag, pan_drag) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    let max_x = ((pw * scale_drag - pw) * 0.5).max(0.0);
+    let max_y = ((ph * scale_drag - ph) * 0.5).max(0.0);
+    assert!(
+        pan_drag[0] > 0.0 && pan_drag[0] <= max_x + 0.5,
+        "pan_x out of bounds: {pan_drag:?}, max_x={max_x}"
+    );
+    assert!(
+        pan_drag[1] < 0.0 && pan_drag[1] >= -max_y - 0.5,
+        "pan_y out of bounds: {pan_drag:?}, max_y={max_y}"
+    );
+
+    // Cmd/Ctrl + =/-/0 controls the image lightbox without changing desktop font zoom.
+    let base_font_zoom = rt.state.font_zoom_pct();
+    let cmd_plus = KeyEvent {
+        key: Key::Text("=".into()),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(cmd_plus);
+    rt.frame(FRAME);
+    assert_eq!(rt.state.font_zoom_pct(), base_font_zoom);
+    let (scale_cmd, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(scale_cmd > scale_drag);
+
+    let cmd_zero = KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    rt.key(cmd_zero);
+    rt.frame(FRAME);
+    assert_eq!(rt.state.font_zoom_pct(), base_font_zoom);
+    let (scale_cmd_reset, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!((scale_cmd_reset - 1.0).abs() < 1e-4);
+
+    // Bare keyboard shortcuts (+, -, 0) work immediately with lightbox focused.
+    press(&mut rt, Key::Text("+".into()));
+    rt.frame(FRAME);
+    let (scale_key_in, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(scale_key_in > 1.3);
+    press(&mut rt, Key::Text("-".into()));
+    rt.frame(FRAME);
+    let (scale_key_out, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!((scale_key_out - 1.0).abs() < 1e-4);
+
+    // Double-click toggles zoom centered at click point and double-click again resets to fit.
+    rt.pointer_down(cx + pw * 0.25, cy - ph * 0.25);
+    rt.pointer_up(cx + pw * 0.25, cy - ph * 0.25);
+    rt.frame(0.05);
+    rt.pointer_down(cx + pw * 0.25, cy - ph * 0.25);
+    rt.pointer_up(cx + pw * 0.25, cy - ph * 0.25);
+    rt.frame(FRAME);
+    let (scale_dbl, pan_dbl) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!(
+        scale_dbl >= 1.9,
+        "expected double-click zoom, got {scale_dbl}"
+    );
+    assert!(
+        pan_dbl[0] < 0.0 && pan_dbl[1] > 0.0,
+        "expected pan centered toward top-right tap: {pan_dbl:?}"
+    );
+
+    // At rest while zoomed, zero idle animation wakes are scheduled.
+    rt.frame(0.5);
+    assert!(
+        rt.next_wake().is_none(),
+        "zoomed image lightbox must schedule zero idle wakes"
+    );
+
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(0.05);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(FRAME);
+    let (scale_dbl_reset, _) = rt.state.shell.attachments.lightbox_zoom_for_test().unwrap();
+    assert!((scale_dbl_reset - 1.0).abs() < 1e-4);
+
+    // Spanish labels render cleanly when language is switched.
+    rt.update(|s, _| {
+        s.edit_offline(|w| w.settings.general.language = "es".into());
+    });
+    rt.frame(FRAME);
+    assert_eq!(
+        element(&rt, "lightbox-zoom-reset").label.as_deref(),
+        Some("Restablecer zoom")
+    );
+    assert_eq!(
+        element(&rt, "lightbox-zoom-in").label.as_deref(),
+        Some("Acercar")
+    );
+    assert_eq!(
+        element(&rt, "lightbox-zoom-out").label.as_deref(),
+        Some("Alejar")
+    );
+
+    // Escape closes the lightbox directly.
+    press(&mut rt, Key::Escape);
+    rt.frame(FRAME);
+    assert!(!shown(&rt, "attachment-lightbox"));
+}
