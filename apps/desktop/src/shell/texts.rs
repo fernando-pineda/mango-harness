@@ -26,20 +26,9 @@ pub const MAXIMIZE_WINDOW: Text = Text::new("Maximize window", "Maximizar ventan
 pub const USAGE: Text = Text::new("Usage", "Uso");
 pub const JOURNEYS: Text = Text::new("Journeys", "Journeys");
 pub const SETTINGS: Text = Text::new("Settings", "Configuración");
-pub const TEXT_SIZE: Text = Text::new("Text size", "Tamaño de texto");
-pub const ZOOM_OUT: Text = Text::new("Smaller text", "Texto más pequeño");
-pub const ZOOM_IN: Text = Text::new("Larger text", "Texto más grande");
-pub const ZOOM_RESET: Text = Text::new("Reset to 100%", "Restablecer al 100%");
 pub const CURRENT_WINDOW: Text =
     Text::new("Providers · current window", "Proveedores · ventana actual");
 pub const PROVIDER_USAGE: Text = Text::new("Provider usage", "Uso de proveedores");
-
-pub fn text_size_label(lang: Lang, pct: u16) -> String {
-    match lang {
-        En => format!("Text size: {pct}%"),
-        Es => format!("Tamaño de texto: {pct}%"),
-    }
-}
 
 pub const CONVERSATION: Text = Text::new("Conversation", "Conversación");
 pub const WAITING: Text = Text::new("Waiting", "En espera");

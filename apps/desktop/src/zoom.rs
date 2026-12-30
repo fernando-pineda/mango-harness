@@ -10,7 +10,6 @@ pub const MIN_PCT: u16 = 80;
 pub const MAX_PCT: u16 = 200;
 pub const STEPS: &[u16] = &[80, 90, 100, 110, 120, 130, 140, 150, 175, 200];
 
-const FLASH_SECS: f64 = 1.8;
 const PREFS_FILE: &str = "prefs.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,20 +28,14 @@ struct DesktopPrefs {
 #[derive(Clone, Debug)]
 pub struct ZoomState {
     pub pct: u16,
-    pub popover_open: bool,
-    pub flash_until: Option<f64>,
     prefs_path: Option<PathBuf>,
-    last_clock: f64,
 }
 
 impl Default for ZoomState {
     fn default() -> Self {
         Self {
             pct: DEFAULT_PCT,
-            popover_open: false,
-            flash_until: None,
             prefs_path: None,
-            last_clock: 0.0,
         }
     }
 }
@@ -60,7 +53,6 @@ impl ZoomState {
         Self {
             pct,
             prefs_path: Some(path),
-            ..Self::default()
         }
     }
 
@@ -73,25 +65,8 @@ impl ZoomState {
         scale_for_pct(self.pct)
     }
 
-    pub fn can_zoom_in(&self) -> bool {
-        self.pct < MAX_PCT
-    }
-
-    pub fn can_zoom_out(&self) -> bool {
-        self.pct > MIN_PCT
-    }
-
-    pub fn chip_visible(&self) -> bool {
-        self.pct != DEFAULT_PCT || self.popover_open || self.flash_until.is_some()
-    }
-
-    pub fn set_pct(&mut self, pct: u16, flash: bool, tx: Option<&mut Tx>) -> bool {
+    pub fn set_pct(&mut self, pct: u16) -> bool {
         let next = clamp_pct(pct);
-        if flash && let Some(tx) = tx {
-            let until = self.last_clock + FLASH_SECS;
-            self.flash_until = Some(until);
-            tx.wake_at(until);
-        }
         if self.pct == next {
             return false;
         }
@@ -102,32 +77,18 @@ impl ZoomState {
         true
     }
 
-    pub fn zoom_in(&mut self, flash: bool, tx: Option<&mut Tx>) -> bool {
+    pub fn zoom_in(&mut self) -> bool {
         let next = step_in(self.pct);
-        self.set_pct(next, flash, tx)
+        self.set_pct(next)
     }
 
-    pub fn zoom_out(&mut self, flash: bool, tx: Option<&mut Tx>) -> bool {
+    pub fn zoom_out(&mut self) -> bool {
         let next = step_out(self.pct);
-        self.set_pct(next, flash, tx)
+        self.set_pct(next)
     }
 
-    pub fn reset(&mut self, flash: bool, tx: Option<&mut Tx>) -> bool {
-        self.set_pct(DEFAULT_PCT, flash, tx)
-    }
-
-    pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        self.last_clock = clock;
-        let Some(until) = self.flash_until else {
-            return false;
-        };
-        if clock >= until {
-            self.flash_until = None;
-            true
-        } else {
-            tx.wake_at(until);
-            false
-        }
+    pub fn reset(&mut self) -> bool {
+        self.set_pct(DEFAULT_PCT)
     }
 }
 
@@ -284,11 +245,11 @@ mod tests {
 
         let mut state = ZoomState::from_path(path.clone());
         assert_eq!(state.pct, 130);
-        assert!(state.zoom_in(false, None));
+        assert!(state.zoom_in());
         assert_eq!(state.pct, 140);
         assert_eq!(load_pct(&path), 140);
 
-        assert!(state.reset(false, None));
+        assert!(state.reset());
         assert_eq!(load_pct(&path), 100);
 
         fs::write(&path, "{not valid json").unwrap();
@@ -321,23 +282,8 @@ mod tests {
     }
 
     #[test]
-    fn shortcuts_chip_popover_and_flash_work_in_en_and_es() {
-        for (lang, expected_110, expected_out, expected_in, expected_reset) in [
-            (
-                mh_i18n::Lang::En,
-                "Text size: 110%",
-                "Smaller text",
-                "Larger text",
-                "Reset to 100%",
-            ),
-            (
-                mh_i18n::Lang::Es,
-                "Tamaño de texto: 110%",
-                "Texto más pequeño",
-                "Texto más grande",
-                "Restablecer al 100%",
-            ),
-        ] {
+    fn shortcuts_update_zoom_without_rendering_indicator() {
+        for lang in [mh_i18n::Lang::En, mh_i18n::Lang::Es] {
             let mut state = crate::app::AppState::demo_in(lang);
             state.nav.bots_v2 = true;
             state.demo_fullscreen = Some(false);
@@ -345,58 +291,37 @@ mod tests {
                 crate::app_with(state).headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
             rt.frame(0.0);
 
-            // Hidden at resting 100%, zero duplicate keys.
             assert!(rt.find("topbar-zoom").is_none(), "lang={lang:?}");
+            assert!(rt.find("zoom-popover").is_none(), "lang={lang:?}");
             assert!(rt.duplicate_keys().is_empty(), "lang={lang:?}");
 
-            // Cmd/Ctrl + '=' zooms in to 110% and displays localized chip inside the 36px topbar.
+            // Cmd/Ctrl + '=' zooms in to 110% without rendering a chip or popover.
             rt.key(cmd_key('='));
             rt.frame(0.0);
             assert_eq!(rt.state.font_zoom_pct(), 110);
-            let chip = element_by_key(&rt, "topbar-zoom").expect("zoom chip visible at 110%");
-            assert_eq!(chip.label.as_deref(), Some(expected_110));
-            assert!(chip.rect[1] >= 0.0 && chip.rect[1] + chip.rect[3] <= crate::theme::CHROME_H);
+            assert!(rt.find("topbar-zoom").is_none(), "lang={lang:?}");
+            assert!(rt.find("zoom-popover").is_none(), "lang={lang:?}");
+            assert!(rt.duplicate_keys().is_empty(), "lang={lang:?}");
 
-            // Open popover via click and check localized controls.
-            rt.click("topbar-zoom");
-            rt.frame(0.0);
-            assert!(rt.state.zoom.popover_open);
-            assert_eq!(
-                element_by_key(&rt, "zoom-out").and_then(|e| e.label),
-                Some(expected_out.into())
-            );
-            assert_eq!(
-                element_by_key(&rt, "zoom-in").and_then(|e| e.label),
-                Some(expected_in.into())
-            );
-            assert_eq!(
-                element_by_key(&rt, "zoom-reset").and_then(|e| e.label),
-                Some(expected_reset.into())
-            );
-            assert!(rt.duplicate_keys().is_empty());
-
-            // Click + to 120%, then - back to 110%, then reset to 100%.
-            rt.click("zoom-in");
+            // Step to 120%, back to 110%, and reset to 100%.
+            rt.key(cmd_key('='));
             rt.frame(0.0);
             assert_eq!(rt.state.font_zoom_pct(), 120);
+            assert!(rt.find("topbar-zoom").is_none(), "lang={lang:?}");
+            assert!(rt.find("zoom-popover").is_none(), "lang={lang:?}");
 
-            rt.click("zoom-out");
+            rt.key(cmd_key('-'));
             rt.frame(0.0);
             assert_eq!(rt.state.font_zoom_pct(), 110);
+            assert!(rt.find("topbar-zoom").is_none(), "lang={lang:?}");
+            assert!(rt.find("zoom-popover").is_none(), "lang={lang:?}");
 
-            rt.click("zoom-reset");
+            rt.key(cmd_key('0'));
             rt.frame(0.0);
             assert_eq!(rt.state.font_zoom_pct(), 100);
-
-            // Close popover via toggle click; chip stays visible briefly for flash, then hides cleanly.
-            rt.click("topbar-zoom");
-            rt.frame(0.0);
-            assert!(!rt.state.zoom.popover_open);
-            assert!(rt.find("topbar-zoom").is_some());
-
-            rt.frame(FLASH_SECS + 0.2);
-            assert!(rt.state.zoom.flash_until.is_none());
-            assert!(rt.find("topbar-zoom").is_none());
+            assert!(rt.find("topbar-zoom").is_none(), "lang={lang:?}");
+            assert!(rt.find("zoom-popover").is_none(), "lang={lang:?}");
+            assert!(rt.duplicate_keys().is_empty(), "lang={lang:?}");
         }
     }
 
@@ -421,7 +346,7 @@ mod tests {
             .rect;
 
         rt.update(|s, _| {
-            s.zoom.set_pct(150, false, None);
+            s.zoom.set_pct(150);
         });
         rt.frame(0.0);
 
@@ -448,6 +373,8 @@ mod tests {
             prose_150[3],
             prose_100[3]
         );
+        assert!(rt.find("topbar-zoom").is_none());
+        assert!(rt.find("zoom-popover").is_none());
         assert!(rt.duplicate_keys().is_empty());
     }
 
@@ -484,39 +411,55 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_and_legacy_zoom_chip_never_overlap_chrome() {
-        // Fullscreen bots_v2: chip sits in header left slot and keeps center pill centered.
-        let mut state = crate::app::AppState::demo();
-        state.nav.bots_v2 = true;
-        state.demo_fullscreen = Some(true);
-        state.zoom.set_pct(130, false, None);
-        let mut rt =
-            crate::app_with(state).headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
-        rt.frame(0.0);
+    fn zoom_renders_no_indicator_across_levels_and_modes() {
+        for pct in [80, 110, 130, 150] {
+            // Windowed bots_v2.
+            let mut windowed = crate::app::AppState::demo();
+            windowed.nav.bots_v2 = true;
+            windowed.demo_fullscreen = Some(false);
+            windowed.zoom.set_pct(pct);
+            let mut rt = crate::app_with(windowed)
+                .headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("topbar-zoom").is_none(), "windowed pct={pct}");
+            assert!(rt.find("zoom-popover").is_none(), "windowed pct={pct}");
+            assert!(rt.duplicate_keys().is_empty(), "windowed pct={pct}");
 
-        let chip = element_by_key(&rt, "topbar-zoom").expect("fullscreen zoom chip");
-        let pill = element_by_key(&rt, "bots-v2-head-pill").expect("center pill");
-        let header = element_by_key(&rt, "bots-v2-header").expect("header");
-        let header_center = header.rect[0] + header.rect[2] * 0.5;
-        let pill_center = pill.rect[0] + pill.rect[2] * 0.5;
-        assert!(
-            (pill_center - header_center).abs() <= 1.5,
-            "pill center {pill_center} drifted from header center {header_center}"
-        );
-        assert!(chip.rect[0] + chip.rect[2] <= pill.rect[0]);
-        assert!(rt.duplicate_keys().is_empty());
+            // Fullscreen bots_v2: no indicator and center pill stays centered.
+            let mut fullscreen = crate::app::AppState::demo();
+            fullscreen.nav.bots_v2 = true;
+            fullscreen.demo_fullscreen = Some(true);
+            fullscreen.zoom.set_pct(pct);
+            let mut rt = crate::app_with(fullscreen)
+                .headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("topbar-zoom").is_none(), "fullscreen pct={pct}");
+            assert!(rt.find("zoom-popover").is_none(), "fullscreen pct={pct}");
+            let pill = element_by_key(&rt, "bots-v2-head-pill").expect("center pill");
+            let header = element_by_key(&rt, "bots-v2-header").expect("header");
+            let header_center = header.rect[0] + header.rect[2] * 0.5;
+            let pill_center = pill.rect[0] + pill.rect[2] * 0.5;
+            assert!(
+                (pill_center - header_center).abs() <= 1.5,
+                "pct={pct}: pill center {pill_center} drifted from header center {header_center}"
+            );
+            assert!(rt.duplicate_keys().is_empty(), "fullscreen pct={pct}");
 
-        // Legacy mode: chip sits to the left of usage-halos without breaking topbar order.
-        let mut legacy = crate::app::AppState::demo();
-        legacy.nav.bots_v2 = false;
-        legacy.demo_fullscreen = Some(false);
-        legacy.zoom.set_pct(120, false, None);
-        let mut rt =
-            crate::app_with(legacy).headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
-        rt.frame(0.0);
-        let chip = element_by_key(&rt, "topbar-zoom").expect("legacy zoom chip");
-        let halos = element_by_key(&rt, "usage-halos").expect("usage halos");
-        assert!(chip.rect[0] + chip.rect[2] <= halos.rect[0]);
-        assert!(rt.duplicate_keys().is_empty());
+            // Legacy mode: no indicator rendered in the topbar.
+            let mut legacy = crate::app::AppState::demo();
+            legacy.nav.bots_v2 = false;
+            legacy.demo_fullscreen = Some(false);
+            legacy.zoom.set_pct(pct);
+            let mut rt = crate::app_with(legacy)
+                .headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("topbar-zoom").is_none(), "legacy pct={pct}");
+            assert!(rt.find("zoom-popover").is_none(), "legacy pct={pct}");
+            assert!(
+                element_by_key(&rt, "usage-halos").is_some(),
+                "legacy pct={pct}"
+            );
+            assert!(rt.duplicate_keys().is_empty(), "legacy pct={pct}");
+        }
     }
 }

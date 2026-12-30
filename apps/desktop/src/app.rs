@@ -457,7 +457,6 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     changed |= shell::poll(s, tx);
     changed |= panel::poll(s, tx);
     changed |= s.keep_awake.poll();
-    changed |= s.zoom.poll(clock, tx);
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
     if needs_workspace_live_animation(s) {
@@ -476,13 +475,13 @@ pub fn key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match action {
         zoom::ZoomAction::In => {
-            s.zoom.zoom_in(true, Some(tx));
+            s.zoom.zoom_in();
         }
         zoom::ZoomAction::Out => {
-            s.zoom.zoom_out(true, Some(tx));
+            s.zoom.zoom_out();
         }
         zoom::ZoomAction::Reset => {
-            s.zoom.reset(true, Some(tx));
+            s.zoom.reset();
         }
     }
     true

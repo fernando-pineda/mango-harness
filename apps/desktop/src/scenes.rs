@@ -291,22 +291,17 @@ fn bots_v2_agent_drawer(s: &mut AppState) {
 
 fn bots_v2_zoom_80(s: &mut AppState) {
     bots_v2_home(s);
-    s.zoom.set_pct(80, false, None);
+    s.zoom.set_pct(80);
 }
 
 fn bots_v2_zoom_130(s: &mut AppState) {
     bots_v2_home(s);
-    s.zoom.set_pct(130, false, None);
+    s.zoom.set_pct(130);
 }
 
 fn bots_v2_zoom_150(s: &mut AppState) {
     bots_v2_home(s);
-    s.zoom.set_pct(150, false, None);
-}
-
-fn bots_v2_zoom_popover(s: &mut AppState) {
-    bots_v2_zoom_130(s);
-    s.zoom.popover_open = true;
+    s.zoom.set_pct(150);
 }
 
 pub const SCENES: &[Scene] = scenes! {
@@ -407,7 +402,6 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-zoom-80" => bots_v2_zoom_80,
     "bots-v2-zoom-130" => bots_v2_zoom_130,
     "bots-v2-zoom-150" => bots_v2_zoom_150,
-    "bots-v2-zoom-popover" => bots_v2_zoom_popover,
     "settings-provider-registry" => settings_provider_registry,
     "task-identity-agents" => panel::scenes::task_identity_agents,
     "task-identity-floating" => panel::scenes::task_identity_floating,

@@ -13,11 +13,6 @@ use crate::ui::{self, RingSize, icons};
 
 pub const HALOS: &str = "usage-halos";
 const POPOVER: &str = "usage-popover";
-pub const ZOOM: &str = "topbar-zoom";
-pub const ZOOM_POPOVER: &str = "zoom-popover";
-pub const ZOOM_OUT: &str = "zoom-out";
-pub const ZOOM_RESET: &str = "zoom-reset";
-pub const ZOOM_IN: &str = "zoom-in";
 pub const KEEP_AWAKE: &str = "topbar-keep-awake";
 pub const JOURNEYS: &str = "topbar-journeys";
 pub const SETTINGS: &str = "topbar-settings";
@@ -109,167 +104,6 @@ pub fn usage_halos(
     halos
 }
 
-pub fn zoom_chip(s: &AppState, t: &Tokens, side: Side, align: Align) -> Option<El> {
-    if !s.zoom.chip_visible() {
-        return None;
-    }
-    let pct = s.zoom.pct;
-    let open = s.zoom.popover_open;
-    let label = texts::text_size_label(t.lang, pct);
-    let b = t.board;
-    let can_out = s.zoom.can_zoom_out();
-    let can_in = s.zoom.can_zoom_in();
-    let is_default = pct == crate::zoom::DEFAULT_PCT;
-
-    Some(ui::with_font_scale(1.0, || {
-        let mut chip = row()
-            .key(ZOOM)
-            .role("button")
-            .label(label.clone())
-            .help(label)
-            .expanded(open)
-            .h(24.0)
-            .min_w(46.0)
-            .px(8.0)
-            .center()
-            .shrink()
-            .radius(12.0)
-            .fill(if open {
-                b.background_tertiary_hover
-            } else {
-                b.background_tertiary_default
-            })
-            .hover_fill(b.background_tertiary_hover)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .press_on_return()
-            .press_on_space_release()
-            .focus_ring(2.0, 0.0, b.border_focus_ring)
-            .child(
-                text(format!("{pct}%"))
-                    .font(ui::caption_1_medium())
-                    .color(if open || !is_default {
-                        b.text_primary
-                    } else {
-                        b.text_secondary
-                    })
-                    .a11y_hidden(),
-            )
-            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                if s.zoom.popover_open {
-                    s.zoom.popover_open = false;
-                } else {
-                    s.zoom.popover_open = true;
-                    tx.focus_when_shown(ZOOM_RESET, tx.by_keys());
-                }
-            });
-
-        if open {
-            let step_btn = |key: &'static str,
-                            help: &'static str,
-                            glyph: &'static rune::Icon,
-                            enabled: bool| {
-                el().key(key)
-                    .role("button")
-                    .label(help)
-                    .help(help)
-                    .disabled(!enabled)
-                    .opacity(if enabled { 1.0 } else { 0.4 })
-                    .size(28.0, 28.0)
-                    .center()
-                    .radius(8.0)
-                    .fill(Color::TRANSPARENT)
-                    .hover_fill(if enabled {
-                        b.background_primary_hover
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .cursor(if enabled {
-                        Cursor::Pointer
-                    } else {
-                        Cursor::NotAllowed
-                    })
-                    .focusable(enabled)
-                    .press_on_return()
-                    .press_on_space_release()
-                    .focus_ring(2.0, 0.0, b.border_focus_ring)
-                    .child(
-                        icon(glyph, 14.0)
-                            .color(b.foreground_icon_primary)
-                            .a11y_hidden(),
-                    )
-            };
-
-            let out_btn = step_btn(
-                ZOOM_OUT,
-                texts::ZOOM_OUT.get(t.lang),
-                &icons::MINUS,
-                can_out,
-            )
-            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                s.zoom.zoom_out(true, Some(tx));
-            });
-
-            let reset_help = texts::ZOOM_RESET.get(t.lang);
-            let reset_btn = row()
-                .key(ZOOM_RESET)
-                .role("button")
-                .label(reset_help)
-                .help(reset_help)
-                .h(28.0)
-                .min_w(52.0)
-                .px(8.0)
-                .center()
-                .radius(8.0)
-                .fill(Color::TRANSPARENT)
-                .hover_fill(b.background_primary_hover)
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .press_on_return()
-                .press_on_space_release()
-                .focus_ring(2.0, 0.0, b.border_focus_ring)
-                .child(
-                    text(format!("{pct}%"))
-                        .font(ui::caption_1_medium())
-                        .color(if is_default {
-                            b.text_secondary
-                        } else {
-                            b.text_primary
-                        })
-                        .a11y_hidden(),
-                )
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.zoom.reset(true, Some(tx));
-                });
-
-            let in_btn = step_btn(ZOOM_IN, texts::ZOOM_IN.get(t.lang), &icons::PLUS, can_in)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.zoom.zoom_in(true, Some(tx));
-                });
-
-            let controls = row()
-                .center_y()
-                .gap(4.0)
-                .child(out_btn)
-                .child(reset_btn)
-                .child(in_btn);
-
-            let surface = ui::popover(t, ZOOM_POPOVER, texts::TEXT_SIZE.get(t.lang))
-                .radius(14.0)
-                .padding(6.0)
-                .gap(4.0)
-                .child(controls);
-            let surface = ui::attach(surface, ZOOM, side, align, ui::POPOVER_GAP);
-            let popup = ui::dismissable(surface, ZOOM, |s: &mut AppState, _| {
-                s.zoom.popover_open = false;
-            })
-            .focus_return(ZOOM);
-            chip = chip.portal(ui::POPOVERS, popup);
-        }
-        chip
-    }))
-}
-
 pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     let t = s.tokens();
     let fullscreen = s.demo_fullscreen.unwrap_or_else(|| cx.is_full_screen());
@@ -281,9 +115,6 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
         .child(window_controls(&t));
 
     if s.nav.bots_v2 {
-        let zoom = (!fullscreen)
-            .then(|| zoom_chip(s, &t, Side::Bottom, Align::End))
-            .flatten();
         return row()
             .key("topbar")
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
@@ -291,19 +122,15 @@ pub fn topbar(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
             .pl(18.0)
             .pr(16.0)
             .center_y()
-            .justify_between()
             .fill(t.board.background_full)
             .window_drag()
-            .child(controls_slot)
-            .children(zoom);
+            .child(controls_slot);
     }
 
     let halos = usage_halos(s, &t, now, HALOS, Side::Bottom, Align::End).mr(5.0);
-    let zoom = zoom_chip(s, &t, Side::Bottom, Align::End).map(|el| el.mr(6.0));
     let actions = row()
         .center_y()
         .gap(4.0)
-        .children(zoom)
         .child(halos)
         .children(keep_awake(s, &t))
         .child(
