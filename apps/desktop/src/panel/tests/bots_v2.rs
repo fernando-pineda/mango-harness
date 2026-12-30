@@ -3200,6 +3200,7 @@ fn group_chat_column_padding_and_centering_match_bot_chat_exactly() {
                             status: RunStatus::Done,
                             at: now_ts + 1_000,
                         }),
+                        reply_to: None,
                     });
                     group.messages.push(GroupMessage {
                         id: "align-test-msg".into(),
@@ -3209,6 +3210,7 @@ fn group_chat_column_padding_and_centering_match_bot_chat_exactly() {
                         attachments: Vec::new(),
                         error: None,
                         scheduled_run: None,
+                        reply_to: None,
                     });
                 }
             });
@@ -3384,6 +3386,7 @@ fn deployed_agent_drawer_renders_as_rounded_floating_card_matching_home_panels()
                             error: None,
                             scheduled_run: None,
                             agent_completion: None,
+                            reply_to: None,
                         })
                         .collect();
                 }
