@@ -20,7 +20,7 @@ export interface ScreenshotAsset {
   readonly altEs: string
 }
 
-const DESKTOP_SIZE = { width: 3024, height: 1964 } as const
+const DESKTOP_SIZE = { width: 2880, height: 1800 } as const
 const IOS_SIZE = { width: 1206, height: 2622 } as const
 
 function desktopAsset(
@@ -28,9 +28,9 @@ function desktopAsset(
   copy: Omit<ScreenshotAsset, "id" | "srcDark" | "srcLight" | "width" | "height">,
 ): ScreenshotAsset {
   return {
-    id: `desktop-${name}`,
-    srcDark: `/screenshots/desktop-${name}-dark.webp`,
-    srcLight: `/screenshots/desktop-${name}-light.webp`,
+    id: `bots-${name}`,
+    srcDark: `/screenshots/bots-${name}-dark.webp`,
+    srcLight: `/screenshots/bots-${name}-light.webp`,
     ...DESKTOP_SIZE,
     ...copy,
   }
@@ -50,95 +50,71 @@ function iosAsset(
 }
 
 export const DESKTOP_SCREENSHOTS = {
-  workspace: desktopAsset("workspace", {
-    titleEn: "Chief & deployed agents",
-    titleEs: "Chief y agentes desplegados",
-    subtitleEn: "Chief · Isolated git worktrees · Multi-provider",
-    subtitleEs: "Chief · Worktrees aislados · Multiproveedor",
-    altEn: "Mango Harness desktop showing Chief chat, deployed agent steps, and live Bots sidebar",
-    altEs: "Mango Harness escritorio mostrando el chat de Chief, pasos del agente y barra de Bots",
+  home: desktopAsset("home", {
+    titleEn: "Bots workspace & sidebar",
+    titleEs: "Espacio de Bots y barra lateral",
+    subtitleEn: "Pinned top-3 · Nested groups · Auto-sorted by activity · Sidebar footer controls",
+    subtitleEs: "Top 3 fijados · Grupos anidados · Orden por actividad · Controles en el pie",
+    altEn: "Mango Harness v0.1.3 Bots-only desktop showing the Bots sidebar with pinned top-3 grid, nested Growth and Product bot groups, status dots, sidebar footer controls, and Sol chat",
+    altEs: "Mango Harness v0.1.3 escritorio solo de Bots mostrando barra lateral con top 3 fijados, grupos Growth y Product anidados, puntos de estado y chat de Sol",
   }),
-  bots: desktopAsset("bots", {
-    titleEn: "Persistent bots & bot groups",
-    titleEs: "Bots persistentes y grupos",
-    subtitleEn: "Supervisors · @mentions · Shared memory",
-    subtitleEs: "Supervisores · @menciones · Memoria compartida",
-    altEn: "Mango Harness desktop showing a multi-bot group chat with supervisor and @mentions",
-    altEs: "Mango Harness escritorio mostrando un grupo de bots con supervisor y @menciones",
+  group: desktopAsset("group", {
+    titleEn: "Nested bot groups & @mentions",
+    titleEs: "Grupos anidados y @menciones",
+    subtitleEn: "Supervisor coordination · Collapsible right sidebar · Live member replies",
+    subtitleEs: "Coordinación con supervisor · Barra derecha plegable · Respuestas en vivo",
+    altEn: "Mango Harness desktop Growth bot group chat with Sol supervising, @Vera and @Mateo mentions, and collapsible right sidebar with group options and members",
+    altEs: "Chat grupal de bots Growth en Mango Harness con Sol supervisando, menciones a @Vera y @Mateo y barra derecha plegable",
+  }),
+  drawer: desktopAsset("drawer", {
+    titleEn: "Floating deployed-agent drawer",
+    titleEs: "Cajón flotante de agentes desplegados",
+    subtitleEn: "24px floating card · Grouped tool calls · Collapsible thinking · On-demand only",
+    subtitleEs: "Tarjeta flotante 24px · Herramientas agrupadas · Pensamiento plegable",
+    altEn: "Mango Harness desktop showing a 24px rounded floating deployed-agent drawer with collapsible thinking and grouped tool calls delegated by a bot",
+    altEs: "Mango Harness escritorio mostrando el cajón flotante redondeado de un agente desplegado con pensamiento plegable y llamadas agrupadas",
   }),
   schedules: desktopAsset("schedules", {
-    titleEn: "Recurring tasks",
-    titleEs: "Tareas recurrentes",
-    subtitleEn: "Interval · Daily · Weekly · Monthly",
-    subtitleEs: "Intervalo · Diario · Semanal · Mensual",
-    altEn: "Mango Harness recurring tasks schedule across bots and bot groups",
-    altEs: "Calendario de tareas recurrentes de Mango Harness para bots y grupos",
+    titleEn: "Scheduled tasks & per-bot watchers",
+    titleEs: "Tareas programadas y watchers por bot",
+    subtitleEn: "Interval · Daily · Weekly · Monthly · Scoped to each bot or group",
+    subtitleEs: "Intervalo · Diario · Semanal · Mensual · Propios de cada bot o grupo",
+    altEn: "Mango Harness recurring tasks schedule scoped to a bot group with next run timers and toggles",
+    altEs: "Tareas recurrentes de Mango Harness para un grupo de bots con horarios e interruptores",
   }),
   journeys: desktopAsset("journeys", {
-    titleEn: "UI journeys canvas",
-    titleEs: "Lienzo de journeys UI",
-    subtitleEn: "Light & Dark captures · Pinned comment threads",
-    subtitleEs: "Capturas Claro y Oscuro · Comentarios fijados",
-    altEn: "Mango Harness UI Journeys review canvas with Light and Dark frames and pinned comments",
-    altEs: "Lienzo de revisión de Journeys UI con capturas y comentarios fijados",
-  }),
-  browser: desktopAsset("browser", {
-    titleEn: "Live agent browser",
-    titleEs: "Navegador en vivo",
-    subtitleEn: "Native H.264 stream · Take control anytime",
-    subtitleEs: "Streaming H.264 nativo · Toma el control",
-    altEn: "Mango Harness live browser stream with Take control toolbar",
-    altEs: "Vista en vivo del navegador de un agente con botón Tomar control",
-  }),
-  providers: desktopAsset("providers", {
-    titleEn: "Providers & usage windows",
-    titleEs: "Proveedores y ventanas de uso",
-    subtitleEn: "Claude Code · Codex · Antigravity · OpenCode · ZCode",
-    subtitleEs: "Claude Code · Codex · Antigravity · OpenCode · ZCode",
-    altEn: "Mango Harness Providers panel showing availability and live usage bars",
-    altEs: "Panel de Proveedores mostrando disponibilidad y barras de uso en vivo",
-  }),
-  learning: desktopAsset("learning", {
-    titleEn: "Self-learning Memories & Wiki",
-    titleEs: "Memorias y Wiki autoaprendidos",
-    subtitleEn: "Read-only background review per #project",
-    subtitleEs: "Revisión en segundo plano solo lectura por #proyecto",
-    altEn: "Mango Harness Memories and Wiki popover showing distilled lessons per project",
-    altEs: "Popover de Memorias y Wiki con lecciones destiladas por proyecto",
+    titleEn: "UI journeys review",
+    titleEs: "Revisión de journeys UI",
+    subtitleEn: "Light & Dark captures · Pinned comments · Opened from sidebar footer",
+    subtitleEs: "Capturas Claro y Oscuro · Comentarios fijados · Acceso desde la barra lateral",
+    altEn: "Mango Harness Journeys overview showing real desktop and mobile screen review flows published by bots",
+    altEs: "Vista de Journeys de Mango Harness mostrando flujos de pantallas publicados por bots",
   }),
 } as const
 
 export const IOS_SCREENS = {
-  agents: iosAsset("agents", {
-    titleEn: "Deployed agents",
-    titleEs: "Agentes desplegados",
-    subtitleEn: "Live progress on iPhone",
-    subtitleEs: "Progreso en vivo en iPhone",
-    altEn: "Mango Harness iPhone companion showing active deployed agents",
-    altEs: "App de iPhone Mango Harness mostrando agentes desplegados activos",
+  home: iosAsset("bots-home", {
+    titleEn: "iPhone Bots home",
+    titleEs: "Inicio de Bots en iPhone",
+    subtitleEn: "Top-3 pinned · Nested groups · Sleeping & working avatars",
+    subtitleEs: "Top 3 fijados · Grupos anidados · Avatares activos y dormidos",
+    altEn: "Mango Harness iOS BotsHomeView showing pinned top-3 bots, expanded Growth Squad nested group, and sleeping Fold avatars with status dots",
+    altEs: "App iOS Mango Harness mostrando BotsHomeView con top 3 fijados, grupo Growth Squad expandido y avatares Fold con puntos de estado",
   }),
-  bots: iosAsset("bots", {
-    titleEn: "Bots & schedules",
-    titleEs: "Bots y horarios",
-    subtitleEn: "Pinned groups · Next run timers",
-    subtitleEs: "Grupos fijados · Próxima ejecución",
-    altEn: "Mango Harness iPhone Bots list with upcoming scheduled runs",
-    altEs: "Lista de Bots en iPhone con próximas ejecuciones programadas",
+  dm: iosAsset("bot-dm", {
+    titleEn: "Bot DM on iPhone",
+    titleEs: "Chat con bot en iPhone",
+    subtitleEn: "Real-time Tailscale sync · Push notifications",
+    subtitleEs: "Sync en tiempo real por Tailscale · Notificaciones push",
+    altEn: "Mango Harness iOS direct chat with a persistent bot synced over Tailscale",
+    altEs: "Chat directo con un bot persistente en la app de iPhone sincronizado por Tailscale",
   }),
-  groupChat: iosAsset("group-chat", {
-    titleEn: "Bot group chat",
-    titleEs: "Chat grupal de bots",
-    subtitleEn: "Supervisor · @mentions · Real-time sync",
-    subtitleEs: "Supervisor · @menciones · Sync en tiempo real",
-    altEn: "Mango Harness iPhone multi-bot group chat synced over Tailscale",
-    altEs: "Chat grupal de bots en iPhone sincronizado por Tailscale",
-  }),
-  providers: iosAsset("providers", {
-    titleEn: "Providers on mobile",
-    titleEs: "Proveedores en móvil",
-    subtitleEn: "Live usage bars & resets",
-    subtitleEs: "Barras de uso y reinicios",
-    altEn: "Mango Harness iPhone Providers view with usage windows",
-    altEs: "Vista de Proveedores en iPhone con ventanas de uso",
+  create: iosAsset("bot-create", {
+    titleEn: "Bot identity & Fold avatar",
+    titleEs: "Identidad del bot y avatar Fold",
+    subtitleEn: "9 shapes · 16 expressions · Unified provider picker",
+    subtitleEs: "9 formas · 16 expresiones · Selector unificado de proveedor",
+    altEn: "Mango Harness iOS Create Bot screen with animated Fold avatar picker and unified provider selector",
+    altEs: "Pantalla Crear Bot en iOS con selector animado de avatar Fold y proveedor unificado",
   }),
 } as const

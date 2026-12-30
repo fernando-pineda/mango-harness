@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { createPortal } from "react-dom"
 import {
   FOLD_EYES,
@@ -14,17 +14,8 @@ import { ensureGsap, ScrollTrigger, usePrefersReducedMotion } from "@/lib/motion
 
 const ARCH_OFFSETS_EM = [0, -1.6, -3.2, -1.6, 0] as const
 
-const EN_WORDS = ["Local-first,", "synced", "across", "every", "device"] as const
-const ES_WORDS = ["Local,", "tuyo,", "vivo", "en cada", "equipo"] as const
-
-const GRID_PASTELS = [
-  "rgba(196, 240, 65, 0.11)", // acid lime
-  "rgba(250, 142, 102, 0.10)", // coral
-  "rgba(188, 230, 250, 0.09)", // sky
-  "rgba(170, 194, 170, 0.09)", // sage
-  "rgba(243, 189, 119, 0.09)", // apricot
-  "rgba(180, 148, 240, 0.09)", // lavender
-] as const
+const EN_WORDS = ["Local-first,", "synced", "for", "your", "bots"] as const
+const ES_WORDS = ["Local,", "tuyo,", "vivo", "para tus", "bots"] as const
 
 const FRIENDLY_EYES_POOL: readonly FoldEyesId[] = FOLD_EYES.filter(
   (eye): eye is FoldEyesId =>
@@ -34,7 +25,7 @@ const FRIENDLY_EYES_POOL: readonly FoldEyesId[] = FOLD_EYES.filter(
 interface GridAccentTile {
   readonly col: number
   readonly row: number
-  readonly color: string
+  readonly alpha: number
   readonly phase: number
 }
 
@@ -71,11 +62,10 @@ function buildFlock(width: number, height: number): FlockMember[] {
   for (let i = 0; i < count; i += 1) {
     const shape = FOLD_SHAPES[i % FOLD_SHAPES.length] ?? "slender"
     const swatch = swatches[i % swatches.length] ?? { hex: "#f8c48d" }
-    const eyes =
-      FRIENDLY_EYES_POOL[i % FRIENDLY_EYES_POOL.length] ?? "happy"
+    const eyes = FRIENDLY_EYES_POOL[i % FRIENDLY_EYES_POOL.length] ?? "happy"
     const size = baseMin + rand() * baseSpan
 
-    // Distribute avatars around perimeter + lower/upper bands so backdrop feels lush behind the white card
+    // Distribute floating avatars around perimeter so the living backdrop frames the footer card
     const angle = (i / count) * Math.PI * 2 + rand() * 0.35
     const rx = Math.max(width * 0.42, 120)
     const ry = Math.max(height * 0.42, 120)
@@ -87,8 +77,14 @@ function buildFlock(width: number, height: number): FlockMember[] {
     const dir = rand() * Math.PI * 2
 
     members.push({
-      x: Math.min(Math.max(cx, size * 0.6), Math.max(size * 0.6, width - size * 0.6)),
-      y: Math.min(Math.max(cy, size * 0.6), Math.max(size * 0.6, height - size * 0.6)),
+      x: Math.min(
+        Math.max(cx, size * 0.6),
+        Math.max(size * 0.6, width - size * 0.6),
+      ),
+      y: Math.min(
+        Math.max(cy, size * 0.6),
+        Math.max(size * 0.6, height - size * 0.6),
+      ),
       vx: Math.cos(dir) * speed,
       vy: Math.sin(dir) * speed,
       size,
@@ -104,15 +100,15 @@ function buildFlock(width: number, height: number): FlockMember[] {
   return members
 }
 
-function buildAccentTiles(cols: number, rows: number): GridAccentTile[] {
+function buildNeutralTiles(cols: number, rows: number): GridAccentTile[] {
   const rand = createPrng(987654)
   const tiles: GridAccentTile[] = []
-  const total = Math.max(8, Math.min(26, Math.floor((cols * rows) * 0.08)))
+  const total = Math.max(8, Math.min(24, Math.floor(cols * rows * 0.06)))
   for (let i = 0; i < total; i += 1) {
     tiles.push({
       col: Math.floor(rand() * Math.max(1, cols)),
       row: Math.floor(rand() * Math.max(1, rows)),
-      color: GRID_PASTELS[i % GRID_PASTELS.length] ?? GRID_PASTELS[0],
+      alpha: 0.02 + rand() * 0.025,
       phase: rand() * Math.PI * 2,
     })
   }
@@ -128,7 +124,9 @@ export function OutroFooterSection() {
   const triggerRef = useRef<HTMLElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const [footerVisible, setFooterVisible] = useState(false)
+  const [footerVisible, setFooterVisible] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined",
+  )
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined") return false
     return window.innerWidth <= 479
@@ -146,7 +144,7 @@ export function OutroFooterSection() {
     }
   }, [])
 
-  // Part A: Scroll-scrubbed wave-arch (--px: 1 -> 0)
+  // Part A: Scroll-scrubbed monochrome wave-arch (--px: 1 -> 0)
   useEffect(() => {
     const section = outroSectionRef.current
     const titleEl = outroTitleRef.current
@@ -176,11 +174,10 @@ export function OutroFooterSection() {
     }
   }, [prefersReducedMotion])
 
-  // Track whether the transparent footer runway is in view (0% CPU when hidden)
+  // Track footer viewport intersection so animation pauses at 0% CPU offscreen
   useEffect(() => {
     const triggerEl = triggerRef.current
     if (!triggerEl || typeof IntersectionObserver === "undefined") {
-      setFooterVisible(true)
       return
     }
 
@@ -200,7 +197,7 @@ export function OutroFooterSection() {
     }
   }, [])
 
-  // Part B: Living Canvas2D flock of Mango Harness Fold avatars on dark-and-pastel editorial grid
+  // Part B: Strictly monochrome #1c1c1e grid with 18 floating animated Fold avatars (zero cards)
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !footerVisible) return
@@ -214,7 +211,7 @@ export function OutroFooterSection() {
     let cellSize = width >= 1024 ? 96 : width >= 640 ? 80 : 64
     let cols = Math.ceil(width / cellSize) + 1
     let rows = Math.ceil(height / cellSize) + 1
-    let accentTiles = buildAccentTiles(cols, rows)
+    let neutralTiles = buildNeutralTiles(cols, rows)
     let flock = buildFlock(width, height)
 
     const pointer = {
@@ -234,55 +231,30 @@ export function OutroFooterSection() {
       cellSize = width >= 1024 ? 96 : width >= 640 ? 80 : 64
       cols = Math.ceil(width / cellSize) + 1
       rows = Math.ceil(height / cellSize) + 1
-      accentTiles = buildAccentTiles(cols, rows)
+      neutralTiles = buildNeutralTiles(cols, rows)
       flock = buildFlock(width, height)
     }
 
     const drawBackdropGrid = (timeSec: number) => {
-      // Deep charcoal gallery canvas
-      ctx.fillStyle = "#0e0e10"
+      // Pure deep charcoal surface matching the monochrome chrome palette
+      ctx.fillStyle = "#1c1c1e"
       ctx.fillRect(0, 0, width, height)
 
-      // Subtle breathing radial glows echoing Loopsii acid-lime / coral / sky accents
-      const limeGlow = ctx.createRadialGradient(
-        width * 0.16,
-        height * 0.22,
-        10,
-        width * 0.16,
-        height * 0.22,
-        Math.max(width, height) * 0.5,
-      )
-      limeGlow.addColorStop(0, "rgba(196, 240, 65, 0.11)")
-      limeGlow.addColorStop(1, "rgba(196, 240, 65, 0)")
-      ctx.fillStyle = limeGlow
-      ctx.fillRect(0, 0, width, height)
-
-      const coralGlow = ctx.createRadialGradient(
-        width * 0.85,
-        height * 0.78,
-        10,
-        width * 0.85,
-        height * 0.78,
-        Math.max(width, height) * 0.5,
-      )
-      coralGlow.addColorStop(0, "rgba(250, 142, 102, 0.10)")
-      coralGlow.addColorStop(1, "rgba(250, 142, 102, 0)")
-      ctx.fillStyle = coralGlow
-      ctx.fillRect(0, 0, width, height)
-
-      // Sparse editorial pastel cells
-      for (const tile of accentTiles) {
+      // Subtle monochrome neutral pulsing tiles
+      for (const tile of neutralTiles) {
         const pulse = prefersReducedMotion
-          ? 0.78
-          : 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(timeSec * 0.55 + tile.phase))
-        ctx.save()
-        ctx.globalAlpha = pulse
-        ctx.fillStyle = tile.color
-        ctx.fillRect(tile.col * cellSize + 1, tile.row * cellSize + 1, cellSize - 2, cellSize - 2)
-        ctx.restore()
+          ? 0.72
+          : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 0.5 + tile.phase))
+        ctx.fillStyle = `rgba(255, 255, 255, ${(tile.alpha * pulse).toFixed(4)})`
+        ctx.fillRect(
+          tile.col * cellSize + 1,
+          tile.row * cellSize + 1,
+          cellSize - 2,
+          cellSize - 2,
+        )
       }
 
-      // Crisp architectural hairline grid
+      // Crisp neutral architectural hairline grid
       ctx.strokeStyle = "rgba(255, 255, 255, 0.065)"
       ctx.lineWidth = 1
       ctx.beginPath()
@@ -298,7 +270,7 @@ export function OutroFooterSection() {
       }
       ctx.stroke()
 
-      // Tiny registration dots at every 2nd grid intersection
+      // Neutral registration dots at alternating grid intersections
       ctx.fillStyle = "rgba(255, 255, 255, 0.14)"
       for (let c = 1; c < cols; c += 2) {
         for (let r = 1; r < rows; r += 2) {
@@ -308,11 +280,7 @@ export function OutroFooterSection() {
     }
 
     const stepPhysics = (dt: number) => {
-      for (let i = 0; i < flock.length; i += 1) {
-        const a = flock[i]
-        if (!a) continue
-
-        // Subtle pointer repulsion wave on desktop hover
+      for (const a of flock) {
         if (pointer.active) {
           const dx = a.x - pointer.x
           const dy = a.y - pointer.y
@@ -324,7 +292,6 @@ export function OutroFooterSection() {
           }
         }
 
-        // Soft damping so speed stays calm and playful
         const speed = Math.hypot(a.vx, a.vy)
         const minSpeed = 16
         const maxSpeed = 62
@@ -358,7 +325,6 @@ export function OutroFooterSection() {
         }
       }
 
-      // Pairwise gentle separation + elastic bounce
       for (let i = 0; i < flock.length; i += 1) {
         const a = flock[i]
         if (!a) continue
@@ -423,7 +389,9 @@ export function OutroFooterSection() {
 
         ctx.save()
         ctx.translate(m.x, m.y)
-        const velocityTilt = prefersReducedMotion ? m.tilt : m.tilt + (m.vx / 62) * 0.1
+        const velocityTilt = prefersReducedMotion
+          ? m.tilt
+          : m.tilt + (m.vx / 62) * 0.1
         ctx.rotate(velocityTilt)
         ctx.translate(-m.size / 2, -m.size / 2)
         drawFoldAvatar(ctx, m.size, {
@@ -528,7 +496,7 @@ export function OutroFooterSection() {
       ? createPortal(
           <div
             aria-hidden="true"
-            className="canvas_parent pointer-events-none fixed inset-0 z-0 h-[100lvh] w-full overflow-hidden bg-[#0e0e10]"
+            className="canvas_parent pointer-events-none fixed inset-0 z-0 h-[100lvh] w-full overflow-hidden bg-[#1c1c1e]"
             style={{
               opacity: footerVisible ? 1 : 0,
               visibility: footerVisible ? "visible" : "hidden",
@@ -543,24 +511,24 @@ export function OutroFooterSection() {
 
   return (
     <>
-      {/* Part A: Giant scroll-scrubbed wave-arch outro */}
+      {/* Part A: Giant monochrome scroll-scrubbed wave-arch outro */}
       <section
         ref={outroSectionRef}
         data-nav-stay
-        className="outro relative z-[2] overflow-x-clip bg-[#f0f0f0] pb-[clamp(64px,calc(var(--spacing)*100),110px)]"
+        className="outro relative z-[2] overflow-x-clip bg-white pb-[clamp(64px,calc(var(--u)*100),110px)]"
       >
-        <div className="loopsii-container">
+        <div className="mx-auto w-full max-w-[1480px] px-[var(--cont)]">
           <h2 className="sr-only">{fullPhrase}</h2>
           <div
             ref={outroTitleRef}
             aria-hidden="true"
-            className="outro_title w-full pt-[3.6em] font-sans font-semibold leading-[0.9] tracking-[-0.03em] text-black"
+            className="outro_title w-full pt-[3.6em] font-sans font-semibold leading-[0.9] tracking-[-0.03em] text-[#1c1c1e]"
             style={
               {
                 "--px": 1,
                 "--wave": isMobile ? 0.36 : 1,
                 fontSize: "clamp(17.5px, 4.6vw, 118px)",
-              } as React.CSSProperties
+              } as CSSProperties
             }
           >
             <div className="outro_line flex w-full items-baseline justify-between whitespace-nowrap">
@@ -587,7 +555,7 @@ export function OutroFooterSection() {
         </div>
       </section>
 
-      {/* Part B: Transparent 100lvh scroll runway that reveals the fixed living-avatar backdrop */}
+      {/* Part B: Transparent 100lvh scroll runway revealing the fixed living-avatar backdrop */}
       <section
         ref={triggerRef}
         data-footer-trigger

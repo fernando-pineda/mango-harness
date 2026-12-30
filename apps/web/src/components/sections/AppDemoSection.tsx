@@ -5,7 +5,12 @@ import {
   type FoldEyesId,
   type FoldShapeId,
 } from "@/components/avatars"
-import { AppleIcon, MoonIcon, SunIcon } from "@/components/icons/brand-icons"
+import {
+  AppleIcon,
+  MoonIcon,
+  SmartphoneIcon,
+  SunIcon,
+} from "@/components/icons/brand-icons"
 import { LoopsiiButton } from "@/components/ui/LoopsiiButton"
 import {
   DESKTOP_SCREENSHOTS,
@@ -23,174 +28,182 @@ import {
 } from "@/lib/motion"
 
 type DemoRoomId =
-  | "workspace"
-  | "bots"
+  | "home"
+  | "group"
+  | "drawer"
   | "schedules"
   | "journeys"
-  | "browser"
-  | "providers"
-  | "learning"
-  | "iphone"
+  | "ios"
 
 interface DemoRoomSpec {
   readonly id: DemoRoomId
   readonly labelEn: string
   readonly labelEs: string
+  readonly titleEn: string
+  readonly titleEs: string
+  readonly subtitleEn: string
+  readonly subtitleEs: string
   readonly desktop?: ScreenshotAsset
-  readonly companionIos: ScreenshotAsset
-  readonly badgeColor: string
 }
 
 const DEFAULT_ROOM: DemoRoomSpec = {
-  id: "workspace",
-  labelEn: "Chief & Agents",
-  labelEs: "Chief y Agentes",
-  desktop: DESKTOP_SCREENSHOTS.workspace,
-  companionIos: IOS_SCREENS.agents,
-  badgeColor: "#f8c48d",
+  id: "home",
+  labelEn: "Bots",
+  labelEs: "Bots",
+  titleEn: DESKTOP_SCREENSHOTS.home.titleEn,
+  titleEs: DESKTOP_SCREENSHOTS.home.titleEs,
+  subtitleEn: DESKTOP_SCREENSHOTS.home.subtitleEn,
+  subtitleEs: DESKTOP_SCREENSHOTS.home.subtitleEs,
+  desktop: DESKTOP_SCREENSHOTS.home,
 }
 
 const DEMO_ROOMS: readonly DemoRoomSpec[] = [
   DEFAULT_ROOM,
   {
-    id: "bots",
-    labelEn: "Bots & Groups",
-    labelEs: "Bots y Grupos",
-    desktop: DESKTOP_SCREENSHOTS.bots,
-    companionIos: IOS_SCREENS.groupChat,
-    badgeColor: "#b494f0",
+    id: "group",
+    labelEn: "Group Chat",
+    labelEs: "Chat grupal",
+    titleEn: DESKTOP_SCREENSHOTS.group.titleEn,
+    titleEs: DESKTOP_SCREENSHOTS.group.titleEs,
+    subtitleEn: DESKTOP_SCREENSHOTS.group.subtitleEn,
+    subtitleEs: DESKTOP_SCREENSHOTS.group.subtitleEs,
+    desktop: DESKTOP_SCREENSHOTS.group,
+  },
+  {
+    id: "drawer",
+    labelEn: "Agent Drawer",
+    labelEs: "Cajón de agente",
+    titleEn: DESKTOP_SCREENSHOTS.drawer.titleEn,
+    titleEs: DESKTOP_SCREENSHOTS.drawer.titleEs,
+    subtitleEn: DESKTOP_SCREENSHOTS.drawer.subtitleEn,
+    subtitleEs: DESKTOP_SCREENSHOTS.drawer.subtitleEs,
+    desktop: DESKTOP_SCREENSHOTS.drawer,
   },
   {
     id: "schedules",
-    labelEn: "Recurring Tasks",
-    labelEs: "Tareas Recurrentes",
+    labelEn: "Schedules",
+    labelEs: "Horarios",
+    titleEn: DESKTOP_SCREENSHOTS.schedules.titleEn,
+    titleEs: DESKTOP_SCREENSHOTS.schedules.titleEs,
+    subtitleEn: DESKTOP_SCREENSHOTS.schedules.subtitleEn,
+    subtitleEs: DESKTOP_SCREENSHOTS.schedules.subtitleEs,
     desktop: DESKTOP_SCREENSHOTS.schedules,
-    companionIos: IOS_SCREENS.bots,
-    badgeColor: "#c4f041",
   },
   {
     id: "journeys",
-    labelEn: "UI Journeys",
-    labelEs: "Journeys UI",
+    labelEn: "Journeys",
+    labelEs: "Journeys",
+    titleEn: DESKTOP_SCREENSHOTS.journeys.titleEn,
+    titleEs: DESKTOP_SCREENSHOTS.journeys.titleEs,
+    subtitleEn: DESKTOP_SCREENSHOTS.journeys.subtitleEn,
+    subtitleEs: DESKTOP_SCREENSHOTS.journeys.subtitleEs,
     desktop: DESKTOP_SCREENSHOTS.journeys,
-    companionIos: IOS_SCREENS.bots,
-    badgeColor: "#f3bd77",
   },
   {
-    id: "browser",
-    labelEn: "Live Browser",
-    labelEs: "Navegador en Vivo",
-    desktop: DESKTOP_SCREENSHOTS.browser,
-    companionIos: IOS_SCREENS.agents,
-    badgeColor: "#bce6fa",
-  },
-  {
-    id: "providers",
-    labelEn: "Providers",
-    labelEs: "Proveedores",
-    desktop: DESKTOP_SCREENSHOTS.providers,
-    companionIos: IOS_SCREENS.providers,
-    badgeColor: "#aac2aa",
-  },
-  {
-    id: "learning",
-    labelEn: "Memories & Wiki",
-    labelEs: "Memorias y Wiki",
-    desktop: DESKTOP_SCREENSHOTS.learning,
-    companionIos: IOS_SCREENS.bots,
-    badgeColor: "#fa8e66",
-  },
-  {
-    id: "iphone",
-    labelEn: "iPhone Sync",
-    labelEs: "Sync iPhone",
-    companionIos: IOS_SCREENS.agents,
-    badgeColor: "#91dcf2",
+    id: "ios",
+    labelEn: "iPhone",
+    labelEs: "iPhone",
+    titleEn: "Native SwiftUI companion over Tailscale",
+    titleEs: "App nativa SwiftUI por Tailscale",
+    subtitleEn: "BotsHomeView · Bot DM · Create Bot Fold avatar picker",
+    subtitleEs: "BotsHomeView · Chat con bot · Selector de avatar Fold",
   },
 ]
 
-interface SpecialistSpec {
+interface BotPresenceSpec {
   readonly id: string
   readonly name: string
   readonly shape: FoldShapeId
   readonly color: string
   readonly eyes: FoldEyesId
   readonly hoverEyes: FoldEyesId
-  readonly statusColor: string
-  readonly toastEn: string
-  readonly toastEs: string
+  readonly sleeping: boolean
+  readonly roleEn: string
+  readonly roleEs: string
+  readonly statusEn: string
+  readonly statusEs: string
   readonly roomId: DemoRoomId
 }
 
-const DEFAULT_SPECIALIST: SpecialistSpec = {
-  id: "nori",
-  name: "Nori",
-  shape: "escudo",
-  color: "#a2e2bc",
-  eyes: "focused",
-  hoverEyes: "happy",
-  statusColor: "#22c55e",
-  toastEn: "Nori finished PR checks · 0 errors",
-  toastEs: "Nori terminó las pruebas · 0 errores",
-  roomId: "journeys",
+const DEFAULT_BOT: BotPresenceSpec = {
+  id: "sol",
+  name: "Sol",
+  shape: "flower",
+  color: "#b494f0",
+  eyes: "happy",
+  hoverEyes: "excited",
+  sleeping: false,
+  roleEn: "Growth Supervisor",
+  roleEs: "Supervisora de Growth",
+  statusEn: "Sol delivered the 9:16 morning recap",
+  statusEs: "Sol envió el resumen matutino de las 9:16",
+  roomId: "home",
 }
 
-const PRESENCE_SPECIALISTS: readonly SpecialistSpec[] = [
-  {
-    id: "chief",
-    name: "Chief",
-    shape: "pocket",
-    color: "#f8c48d",
-    eyes: "happy",
-    hoverEyes: "excited",
-    statusColor: "#22c55e",
-    toastEn: "Chief routed 3 tasks to isolated worktrees",
-    toastEs: "Chief enrutó 3 tareas a worktrees aislados",
-    roomId: "workspace",
-  },
-  DEFAULT_SPECIALIST,
-  {
-    id: "sol",
-    name: "Sol",
-    shape: "slender",
-    color: "#b494f0",
-    eyes: "curious",
-    hoverEyes: "focused",
-    statusColor: "#f59e0b",
-    toastEn: "Sol is coordinating #growth bot group",
-    toastEs: "Sol coordina el grupo de bots #growth",
-    roomId: "bots",
-  },
+const BOT_PRESENCE: readonly BotPresenceSpec[] = [
+  DEFAULT_BOT,
   {
     id: "vera",
     name: "Vera",
-    shape: "cloud",
-    color: "#a3e0df",
+    shape: "petal",
+    color: "#b6e37a",
     eyes: "calm",
-    hoverEyes: "curious",
-    statusColor: "#f59e0b",
-    toastEn: "Vera streamed live browser check · 2.1s",
-    toastEs: "Vera transmitió revisión del navegador · 2.1s",
-    roomId: "browser",
+    hoverEyes: "happy",
+    sleeping: false,
+    roleEn: "Media buyer",
+    roleEs: "Compra de medios",
+    statusEn: "Vera answered @Vera in Growth · CPA 13% below avg",
+    statusEs: "Vera respondió a @Vera en Growth · CPA 13% bajo el promedio",
+    roomId: "group",
   },
   {
     id: "mateo",
     name: "Mateo",
-    shape: "star",
-    color: "#8fb3f5",
-    eyes: "wink",
+    shape: "cloud",
+    color: "#f8c48d",
+    eyes: "focused",
     hoverEyes: "excited",
-    statusColor: "#22c55e",
-    toastEn: "Mateo queued daily 9:00 AM digest",
-    toastEs: "Mateo programó el resumen diario 9:00 AM",
+    sleeping: false,
+    roleEn: "Copy & creatives",
+    roleEs: "Copy y creatividades",
+    statusEn: "Mateo scheduled Daily pulse · Mon–Fri 9:00",
+    statusEs: "Mateo programó Daily pulse · Lun–Vie 9:00",
     roomId: "schedules",
+  },
+  {
+    id: "luma",
+    name: "Luma",
+    shape: "star",
+    color: "#a3e0df",
+    eyes: "curious",
+    hoverEyes: "focused",
+    sleeping: false,
+    roleEn: "Product Supervisor",
+    roleEs: "Supervisora de Producto",
+    statusEn: "Luma published 4 visual UI journeys for review",
+    statusEs: "Luma publicó 4 journeys UI para revisión",
+    roomId: "journeys",
+  },
+  {
+    id: "kira",
+    name: "Kira",
+    shape: "heart",
+    color: "#f094d0",
+    eyes: "sleepy",
+    hoverEyes: "shy",
+    sleeping: true,
+    roleEn: "Organic content",
+    roleEs: "Contenido orgánico",
+    statusEn: "Kira is paused · Milo runs inside an on-demand drawer",
+    statusEs: "Kira está en pausa · Milo corre en un cajón bajo demanda",
+    roomId: "drawer",
   },
 ]
 
 const IOS_TRIO: readonly ScreenshotAsset[] = [
-  IOS_SCREENS.agents,
-  IOS_SCREENS.groupChat,
-  IOS_SCREENS.providers,
+  IOS_SCREENS.home,
+  IOS_SCREENS.dm,
+  IOS_SCREENS.create,
 ]
 
 const RING_DELAYS = ["0s", "-0.95s", "-1.9s", "-2.85s"] as const
@@ -204,27 +217,25 @@ export function AppDemoSection() {
   const headingScaleRef = useRef<HTMLHeadingElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const tiltRef = useRef<HTMLDivElement | null>(null)
-  const platesRef = useRef<(HTMLDivElement | null)[]>([])
   const bezelRef = useRef<HTMLDivElement | null>(null)
 
   const inView = useInView(stageRef, "120px 0px")
-  const [activeRoomId, setActiveRoomId] = useState<DemoRoomId>("workspace")
+  const [activeRoomId, setActiveRoomId] = useState<DemoRoomId>("home")
   const [shotTheme, setShotTheme] = useState<"dark" | "light">("dark")
-  const [activeSpecialistId, setActiveSpecialistId] = useState<string>(DEFAULT_SPECIALIST.id)
+  const [activeBotId, setActiveBotId] = useState<string>(DEFAULT_BOT.id)
   const [tourActive, setTourActive] = useState(false)
   const [insideCanvas, setInsideCanvas] = useState(false)
 
   const activeRoom =
     DEMO_ROOMS.find((room) => room.id === activeRoomId) ?? DEFAULT_ROOM
-  const activeSpecialist =
-    PRESENCE_SPECIALISTS.find((item) => item.id === activeSpecialistId) ??
-    DEFAULT_SPECIALIST
+  const activeBot =
+    BOT_PRESENCE.find((bot) => bot.id === activeBotId) ?? DEFAULT_BOT
 
   const rotXToRef = useRef<gsap.QuickToFunc | null>(null)
   const rotYToRef = useRef<gsap.QuickToFunc | null>(null)
   const enteredRef = useRef(false)
 
-  // Sticky 150lvh headline shrink choreography (desktop >= 1024px)
+  // Compact desktop lg:h-[85lvh] sticky heading shrink choreography
   useEffect(() => {
     const track = trackRef.current
     const heading = headingScaleRef.current
@@ -242,8 +253,8 @@ export function AppDemoSection() {
       heading.style.transform = "scale(1) translateZ(0)"
       const rect = heading.getBoundingClientRect()
       if (rect.width <= 0) return 1
-      const targetW = window.innerWidth * 0.88
-      return Math.max(1, Math.min(2.1, targetW / rect.width))
+      const targetW = window.innerWidth * 0.84
+      return Math.max(1, Math.min(1.65, targetW / rect.width))
     }
 
     let maxScale = measureScale()
@@ -258,7 +269,7 @@ export function AppDemoSection() {
           force3D: true,
           scrollTrigger: {
             trigger: track,
-            start: "top top-=20%",
+            start: "top bottom-=10%",
             end: "bottom bottom",
             scrub: true,
             invalidateOnRefresh: true,
@@ -278,48 +289,29 @@ export function AppDemoSection() {
     }
   }, [lang, reducedMotion])
 
-  // Stage entrance stagger for the 5 pastel plates + frosted glass bezel
+  // Entrance transition for the monochrome bezel
   useEffect(() => {
     if (!inView || enteredRef.current) return
     enteredRef.current = true
 
-    const plates = platesRef.current.filter((el): el is HTMLDivElement => el !== null)
     const bezel = bezelRef.current
     if (!bezel) return
 
     if (reducedMotion) {
-      plates.forEach((el) => {
-        el.style.opacity = "1"
-        el.style.transform = "translate3d(0,0,0) scale(1)"
-      })
       bezel.style.opacity = "1"
       bezel.style.transform = "translate3d(0,0,0) scale(1)"
       return
     }
 
     const gsap = ensureGsap()
-    const tl = gsap.timeline()
-    tl.fromTo(
-      plates,
-      { autoAlpha: 0, scale: 0.92, y: 24 },
-      {
-        autoAlpha: 1,
-        scale: 1,
-        y: 0,
-        duration: 0.85,
-        ease: "power3.out",
-        stagger: 0.06,
-      },
-      0,
-    ).fromTo(
+    gsap.fromTo(
       bezel,
-      { autoAlpha: 0, y: 32, scale: 0.97 },
-      { autoAlpha: 1, y: 0, scale: 1, duration: 0.85, ease: "power3.out" },
-      0.06,
+      { autoAlpha: 0, y: 24, scale: 0.985 },
+      { autoAlpha: 1, y: 0, scale: 1, duration: 0.72, ease: "power3.out" },
     )
   }, [inView, reducedMotion])
 
-  // Pointer-driven ±2deg 3D perspective tilt on desktop fine-pointer devices
+  // Subtle fine-pointer ±2° 3D perspective tilt on the monochrome bezel
   useEffect(() => {
     const tilt = tiltRef.current
     if (!tilt) return
@@ -367,16 +359,16 @@ export function AppDemoSection() {
     }
   }, [insideCanvas, reducedMotion, inView, resetTilt])
 
-  // Optional auto-guided tour stepping rooms every 3.8s when enabled
+  // Optional guided tour cycling through all v0.1.3 rooms every 4s
   useEffect(() => {
     if (!tourActive || !inView || reducedMotion) return
     const timer = window.setInterval(() => {
       setActiveRoomId((prev) => {
-        const idx = DEMO_ROOMS.findIndex((r) => r.id === prev)
+        const idx = DEMO_ROOMS.findIndex((room) => room.id === prev)
         const next = DEMO_ROOMS[(idx + 1) % DEMO_ROOMS.length] ?? DEFAULT_ROOM
         return next.id
       })
-    }, 3800)
+    }, 4000)
     return () => {
       window.clearInterval(timer)
     }
@@ -387,11 +379,11 @@ export function AppDemoSection() {
     setActiveRoomId(id)
   }, [])
 
-  const handleSelectSpecialist = useCallback((spec: SpecialistSpec, jumpRoom: boolean) => {
-    setActiveSpecialistId(spec.id)
+  const handleSelectBot = useCallback((bot: BotPresenceSpec, jumpRoom: boolean) => {
+    setActiveBotId(bot.id)
     if (jumpRoom) {
       setTourActive(false)
-      setActiveRoomId(spec.roomId)
+      setActiveRoomId(bot.roomId)
     }
   }, [])
 
@@ -401,21 +393,30 @@ export function AppDemoSection() {
     <section
       ref={sectionRef}
       id="workspace-demo"
-      aria-label={t("Interactive Mango Harness showcase", "Demostración interactiva de Mango Harness")}
-      className="relative z-[2] -mt-[var(--screen-h)] overflow-x-clip pb-[var(--section)] max-[1023px]:mt-0 max-[1023px]:pt-20"
+      aria-label={t(
+        "Interactive Bots-only v0.1.3 showcase",
+        "Demostración interactiva solo de Bots v0.1.3",
+      )}
+      className="relative z-[2] overflow-x-clip bg-[#ffffff] pb-[var(--section)] text-[#1c1c1e]"
     >
-      {/* Desktop 110lvh sticky heading shrink track */}
+      {/* Compact desktop lg:h-[85lvh] sticky heading shrink track */}
       <div
         ref={trackRef}
-        className="relative h-[calc(var(--screen-h)*1.1)] max-[1023px]:h-auto max-[1023px]:px-[var(--cont)] max-[1023px]:pb-10"
+        className="relative lg:h-[85lvh] max-[1023px]:h-auto max-[1023px]:px-[var(--cont)] max-[1023px]:pb-8 max-[1023px]:pt-16"
       >
-        <div className="sticky top-0 flex h-[78lvh] items-center justify-center overflow-hidden px-[var(--cont)] max-[1023px]:static max-[1023px]:h-auto max-[1023px]:px-0">
+        <div className="sticky top-0 flex h-[60lvh] flex-col items-center justify-center overflow-hidden px-[var(--cont)] max-[1023px]:static max-[1023px]:h-auto max-[1023px]:px-0">
           <h2
             ref={headingScaleRef}
-            className="loopsii-h2 origin-center text-center whitespace-nowrap text-black will-change-transform max-[1023px]:whitespace-normal max-[1023px]:text-balance"
+            className="origin-center text-center font-sans text-[clamp(30px,calc(64*var(--u-head)),68px)] font-medium leading-[1.04] tracking-[-0.032em] whitespace-nowrap text-[#1c1c1e] will-change-transform max-[1023px]:whitespace-normal max-[1023px]:text-balance"
           >
-            {t("That's why Mango Harness exists", "Por eso existe Mango Harness")}
+            {t("Meet the Bots-only workspace", "Conoce el espacio solo de Bots")}
           </h2>
+          <p className="mt-3 hidden max-w-[38ch] text-center text-[14.5px] leading-snug text-[#6e6e73] max-[1023px]:block">
+            {t(
+              "Native desktop and iPhone captures from v0.1.3, synced over Tailscale.",
+              "Capturas nativas de escritorio e iPhone v0.1.3, sincronizadas por Tailscale.",
+            )}
+          </p>
         </div>
       </div>
 
@@ -424,115 +425,216 @@ export function AppDemoSection() {
         ref={stageRef}
         onPointerMove={handleStagePointerMove}
         onPointerLeave={resetTilt}
-        className="relative mx-auto w-full max-w-[1460px] px-[clamp(24px,4.5vw,68px)] pb-12 pt-8 max-[1023px]:px-[var(--cont)] max-[1023px]:pt-2"
+        className="relative mx-auto w-full max-w-[1400px] px-[clamp(20px,4vw,56px)] pb-6 pt-2 max-[1023px]:px-[var(--cont)]"
         style={{ perspective: "1400px" }}
       >
+        {/* Top Header Bar ABOVE the bezel — Show tour toggle + live status line */}
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setTourActive((prev) => !prev)
+              }}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1c1e]",
+                tourActive
+                  ? "border-[#1c1c1e] bg-[#1c1c1e] text-[#ffffff]"
+                  : "border-[#e5e5e5] bg-[#f5f5f3] text-[#1c1c1e] hover:border-[#1c1c1e]/35",
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 rounded-full transition-colors",
+                  tourActive
+                    ? "animate-pulse bg-[#ffffff]"
+                    : "bg-[#6e6e73]",
+                )}
+              />
+              {tourActive
+                ? t("Pause tour", "Pausar tour")
+                : t("Show tour", "Ver tour")}
+            </button>
+
+            <span className="font-mono text-[11px] font-medium uppercase tracking-[0.08em] text-[#6e6e73]">
+              {t("v0.1.3 · Real captures", "v0.1.3 · Capturas reales")}
+            </span>
+          </div>
+
+          <AnimatePresence mode="wait">
+            <motion.button
+              key={activeBot.id}
+              type="button"
+              onClick={() => {
+                handleSelectRoom(activeBot.roomId)
+              }}
+              initial={reducedMotion ? undefined : { opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reducedMotion ? undefined : { opacity: 0, y: 4 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="inline-flex max-w-full cursor-pointer items-center gap-2 text-left text-[13px] font-medium text-[#1c1c1e] transition-opacity hover:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1c1c1e]"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  activeBot.sleeping ? "bg-[#a1a1a6]" : "bg-[#1c1c1e]",
+                )}
+              />
+              <span className="truncate">
+                {lang === "es" ? activeBot.statusEs : activeBot.statusEn}
+              </span>
+            </motion.button>
+          </AnimatePresence>
+        </div>
+
+        {/* Interactive Fold Avatar Presence Row — ZERO circle/tile/box cards behind avatars */}
+        <div
+          role="group"
+          aria-label={t(
+            "Select a bot to inspect its workspace view",
+            "Selecciona un bot para ver su espacio",
+          )}
+          className="mb-7 flex flex-wrap items-end justify-center gap-x-8 gap-y-4 px-1 max-[639px]:justify-start max-[639px]:gap-x-5"
+        >
+          {BOT_PRESENCE.map((bot) => {
+            const selected = bot.id === activeBot.id
+            return (
+              <button
+                key={bot.id}
+                type="button"
+                aria-pressed={selected}
+                aria-label={`${bot.name} — ${lang === "es" ? bot.roleEs : bot.roleEn}`}
+                onMouseEnter={() => {
+                  handleSelectBot(bot, false)
+                }}
+                onFocus={() => {
+                  handleSelectBot(bot, false)
+                }}
+                onClick={() => {
+                  handleSelectBot(bot, true)
+                }}
+                className="group flex cursor-pointer flex-col items-center gap-1.5 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1c1c1e]"
+              >
+                <span
+                  className={cn(
+                    "block transition-transform duration-200",
+                    selected
+                      ? "-translate-y-0.5 scale-[1.06]"
+                      : "opacity-85 group-hover:-translate-y-0.5 group-hover:opacity-100",
+                  )}
+                >
+                  <MangoFoldAvatar
+                    shape={bot.shape}
+                    color={bot.color}
+                    eyes={bot.eyes}
+                    hoverEyes={bot.hoverEyes}
+                    sleeping={bot.sleeping}
+                    size={46}
+                    seed={`presence-${bot.id}`}
+                    animated={inView && !reducedMotion}
+                    interactive
+                    trackPointer
+                  />
+                </span>
+                <span
+                  className={cn(
+                    "border-b pb-0.5 text-[12px] leading-none transition-colors",
+                    selected
+                      ? "border-[#1c1c1e] font-semibold text-[#1c1c1e]"
+                      : "border-transparent font-medium text-[#6e6e73] group-hover:text-[#1c1c1e]",
+                  )}
+                >
+                  {bot.name}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        {/* 3D Tilt Wrapper around the Monochrome Bezel */}
         <div
           ref={tiltRef}
           className="relative mx-auto w-full will-change-transform"
           style={{ transformStyle: "preserve-3d" }}
         >
-          {/* 5 Pastel Background Plates bleeding behind the frosted bezel */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -inset-x-[clamp(14px,3.2vw,44px)] -inset-y-[clamp(14px,2.8vw,38px)] grid grid-cols-6 grid-rows-2 gap-3 max-[639px]:-inset-x-2 max-[639px]:-inset-y-3 max-[639px]:gap-2"
-          >
-            <div
-              ref={(el) => {
-                platesRef.current[0] = el
-              }}
-              className="col-span-2 row-span-1 rounded-[22px] bg-[var(--color-sky)] max-[639px]:rounded-[16px]"
-            />
-            <div
-              ref={(el) => {
-                platesRef.current[1] = el
-              }}
-              className="col-span-2 row-span-1 rounded-[22px] bg-[var(--color-main)] max-[639px]:rounded-[16px]"
-            />
-            <div
-              ref={(el) => {
-                platesRef.current[2] = el
-              }}
-              className="col-span-2 row-span-1 rounded-[22px] bg-[var(--color-coral)] max-[639px]:rounded-[16px]"
-            />
-            <div
-              ref={(el) => {
-                platesRef.current[3] = el
-              }}
-              className="col-span-3 row-span-1 rounded-[22px] bg-[var(--color-sage)] max-[639px]:rounded-[16px]"
-            />
-            <div
-              ref={(el) => {
-                platesRef.current[4] = el
-              }}
-              className="col-span-3 row-span-1 rounded-[22px] bg-[var(--color-apricot)] max-[639px]:rounded-[16px]"
-            />
-          </div>
-
-          {/* Floating Guided Tour Toggle Pill (top-left above bezel) */}
-          <button
-            type="button"
-            onClick={() => {
-              setTourActive((prev) => !prev)
-            }}
-            className="absolute -top-12 left-4 z-30 inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-[#1b1b1e] px-3.5 py-1.5 text-[12px] font-medium text-[#fcfcfc] shadow-[0_12px_28px_rgba(0,0,0,0.22)] transition-transform hover:scale-[1.03] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-main)] max-[639px]:hidden"
-          >
-            <span
-              className={cn(
-                "size-1.5 rounded-full transition-colors",
-                tourActive ? "bg-[var(--color-main)] animate-pulse" : "bg-white/50",
-              )}
-            />
-            {tourActive
-              ? t("Pause tour", "Pausar tour")
-              : t("Show tour", "Ver tour")}
-          </button>
-
-          {/* Floating macOS-style Completion Toast Pill (top-right) */}
-          <AnimatePresence mode="wait">
-            <motion.button
-              key={activeSpecialist.id + shotTheme}
-              type="button"
-              onClick={() => {
-                handleSelectRoom(activeSpecialist.roomId)
-              }}
-              initial={reducedMotion ? undefined : { opacity: 0, y: -8, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reducedMotion ? undefined : { opacity: 0, y: -6, scale: 0.97 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute -top-12 right-4 z-30 inline-flex max-w-[340px] cursor-pointer items-center gap-2.5 rounded-full border border-black/10 bg-white/95 py-1.5 pl-1.5 pr-4 text-left text-[12.5px] font-medium text-black shadow-[0_16px_38px_-12px_rgba(0,0,0,0.25)] backdrop-blur-md transition-transform hover:scale-[1.02] max-[639px]:hidden"
-            >
-              <span className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-black/5">
-                <MangoFoldAvatar
-                  shape={activeSpecialist.shape}
-                  color={activeSpecialist.color}
-                  eyes={activeSpecialist.eyes}
-                  hoverEyes={activeSpecialist.hoverEyes}
-                  size={24}
-                  seed={`toast-${activeSpecialist.id}`}
-                  animated={inView && !reducedMotion}
-                  interactive={false}
-                  trackPointer={false}
-                />
-                <span
-                  className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-white"
-                  style={{ backgroundColor: activeSpecialist.statusColor }}
-                />
-              </span>
-              <span className="truncate">
-                {lang === "es"
-                  ? activeSpecialist.toastEs
-                  : activeSpecialist.toastEn}
-              </span>
-            </motion.button>
-          </AnimatePresence>
-
-          {/* Frosted Glass Bezel (12px padding, rounded-[30px]) */}
           <div
             ref={bezelRef}
-            className="relative z-10 rounded-[30px] border border-white/75 bg-white/55 p-3 shadow-[0_40px_90px_-40px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.85)] backdrop-blur-xl max-[639px]:rounded-[22px] max-[639px]:p-2"
+            className="relative z-10 rounded-[28px] border border-[#e5e5e5] bg-[#f5f5f3] p-3 shadow-[0_32px_72px_-36px_rgba(28,28,30,0.18),0_1px_2px_rgba(28,28,30,0.04)] max-[639px]:rounded-[20px] max-[639px]:p-2"
           >
-            {/* Interactive Canvas Viewport */}
+            {/* Monochrome Toolbar: Room Switcher Tabs + Dark/Light Toggle */}
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
+              <div
+                role="tablist"
+                aria-label={t("Workspace views", "Vistas del espacio")}
+                className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {DEMO_ROOMS.map((room) => {
+                  const selected = room.id === activeRoom.id
+                  return (
+                    <button
+                      key={room.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => {
+                        handleSelectRoom(room.id)
+                      }}
+                      className={cn(
+                        "inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1c1e]",
+                        selected
+                          ? "bg-[#1c1c1e] text-[#ffffff]"
+                          : "text-[#6e6e73] hover:bg-[#e5e5e5]/70 hover:text-[#1c1c1e]",
+                      )}
+                    >
+                      {lang === "es" ? room.labelEs : room.labelEn}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div
+                role="group"
+                aria-label={t("Screenshot theme", "Tema de la captura")}
+                className="inline-flex shrink-0 items-center rounded-full border border-[#e5e5e5] bg-[#ffffff] p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-label={t("Light preview", "Vista clara")}
+                  aria-pressed={!isDarkFrame}
+                  onClick={() => {
+                    setShotTheme("light")
+                  }}
+                  className={cn(
+                    "inline-flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1c1c1e]",
+                    !isDarkFrame
+                      ? "bg-[#1c1c1e] text-[#ffffff]"
+                      : "text-[#6e6e73] hover:text-[#1c1c1e]",
+                  )}
+                >
+                  <SunIcon className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("Dark preview", "Vista oscura")}
+                  aria-pressed={isDarkFrame}
+                  onClick={() => {
+                    setShotTheme("dark")
+                  }}
+                  className={cn(
+                    "inline-flex size-7 cursor-pointer items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1c1c1e]",
+                    isDarkFrame
+                      ? "bg-[#1c1c1e] text-[#ffffff]"
+                      : "text-[#6e6e73] hover:text-[#1c1c1e]",
+                  )}
+                >
+                  <MoonIcon className="size-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Screenshot Viewport */}
             <div
               onPointerEnter={() => {
                 setInsideCanvas(true)
@@ -544,125 +646,22 @@ export function AppDemoSection() {
                 resetTilt()
               }}
               className={cn(
-                "relative overflow-hidden rounded-[18px] border transition-colors duration-300 max-[639px]:rounded-[14px]",
+                "relative overflow-hidden rounded-[18px] border transition-colors duration-300 max-[639px]:rounded-[13px]",
                 isDarkFrame
-                  ? "border-white/10 bg-[#0d0d0f] text-[#f4f4f5]"
-                  : "border-black/10 bg-[#f6f6f4] text-[#111113]",
+                  ? "border-[#1c1c1e]/15 bg-[#0e0e10] text-[#ffffff]"
+                  : "border-[#e5e5e5] bg-[#ffffff] text-[#1c1c1e]",
               )}
             >
-              {/* Top Showcase Toolbar: Window Dots + Room Switcher + Theme Toggle */}
-              <div
-                className={cn(
-                  "flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5",
-                  isDarkFrame
-                    ? "border-white/10 bg-[#141417]"
-                    : "border-black/8 bg-white/90",
-                )}
-              >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  {/* Minimal traffic lights */}
-                  <div aria-hidden="true" className="hidden items-center gap-1.5 sm:flex">
-                    <span className="size-2.5 rounded-full bg-[#ff5f57]/90" />
-                    <span className="size-2.5 rounded-full bg-[#febc2e]/90" />
-                    <span className="size-2.5 rounded-full bg-[#28c840]/90" />
-                  </div>
-
-                  {/* Room Switcher Tabs */}
-                  <div
-                    role="tablist"
-                    aria-label={t("Workspace views", "Vistas del espacio")}
-                    className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                  >
-                    {DEMO_ROOMS.map((room) => {
-                      const selected = room.id === activeRoom.id
-                      return (
-                        <button
-                          key={room.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={selected}
-                          onClick={() => {
-                            handleSelectRoom(room.id)
-                          }}
-                          className={cn(
-                            "inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors",
-                            selected
-                              ? isDarkFrame
-                                ? "bg-white text-black"
-                                : "bg-black text-white"
-                              : isDarkFrame
-                                ? "text-white/70 hover:bg-white/10 hover:text-white"
-                                : "text-black/65 hover:bg-black/6 hover:text-black",
-                          )}
-                        >
-                          <span
-                            className="size-1.5 rounded-full"
-                            style={{ backgroundColor: room.badgeColor }}
-                          />
-                          {lang === "es" ? room.labelEs : room.labelEn}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                {/* Light / Dark Screenshot Theme Toggle */}
-                <div
-                  role="group"
-                  aria-label={t("Screenshot theme", "Tema de la captura")}
-                  className={cn(
-                    "inline-flex shrink-0 items-center rounded-full border p-0.5",
-                    isDarkFrame
-                      ? "border-white/15 bg-black/40"
-                      : "border-black/10 bg-black/5",
-                  )}
-                >
-                  <button
-                    type="button"
-                    aria-label={t("Light preview", "Vista clara")}
-                    aria-pressed={!isDarkFrame}
-                    onClick={() => {
-                      setShotTheme("light")
-                    }}
-                    className={cn(
-                      "inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full transition-colors",
-                      !isDarkFrame
-                        ? "bg-white text-black shadow-sm"
-                        : "text-white/60 hover:text-white",
-                    )}
-                  >
-                    <SunIcon className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("Dark preview", "Vista oscura")}
-                    aria-pressed={isDarkFrame}
-                    onClick={() => {
-                      setShotTheme("dark")
-                    }}
-                    className={cn(
-                      "inline-flex size-6.5 cursor-pointer items-center justify-center rounded-full transition-colors",
-                      isDarkFrame
-                        ? "bg-white/15 text-white shadow-sm"
-                        : "text-black/55 hover:text-black",
-                    )}
-                  >
-                    <MoonIcon className="size-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Main Stage Screenshot Area */}
-              <div className="relative aspect-[16/10.4] w-full overflow-hidden max-[639px]:aspect-[4/3.6]">
+              <div className="relative aspect-[16/10] w-full overflow-hidden max-[639px]:aspect-[16/11]">
                 <AnimatePresence mode="wait">
                   {activeRoom.desktop ? (
                     <motion.div
                       key={`${activeRoom.id}-${shotTheme}`}
-                      initial={reducedMotion ? undefined : { opacity: 0, y: 8 }}
+                      initial={reducedMotion ? undefined : { opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={reducedMotion ? undefined : { opacity: 0, y: -4 }}
-                      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-                      className="relative size-full"
+                      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                      className="size-full"
                     >
                       <img
                         src={
@@ -681,244 +680,125 @@ export function AppDemoSection() {
                         decoding="async"
                         className="size-full object-cover object-top"
                       />
-
-                      {/* Subtle bottom gradient so presence dock stays effortlessly readable */}
-                      <div
-                        aria-hidden="true"
-                        className={cn(
-                          "pointer-events-none absolute inset-x-0 bottom-0 h-32",
-                          isDarkFrame
-                            ? "bg-gradient-to-t from-black/70 via-black/25 to-transparent"
-                            : "bg-gradient-to-t from-white/80 via-white/30 to-transparent",
-                        )}
-                      />
-
-                      {/* Floating iPhone Companion Preview (bottom-right, desktop/tablet) */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleSelectRoom("iphone")
-                        }}
-                        aria-label={t("Open iPhone sync view", "Abrir vista de sync en iPhone")}
-                        className={cn(
-                          "group absolute bottom-4 right-4 z-20 hidden w-[clamp(112px,13.5%,168px)] cursor-pointer overflow-hidden rounded-[26px] border-2 p-1 shadow-[0_24px_48px_-14px_rgba(0,0,0,0.45)] transition-transform duration-300 hover:-translate-y-1.5 hover:scale-[1.03] sm:block",
-                          isDarkFrame
-                            ? "border-white/25 bg-[#121215]"
-                            : "border-black/20 bg-white",
-                        )}
-                      >
-                        <img
-                          src={
-                            isDarkFrame
-                              ? activeRoom.companionIos.srcDark
-                              : activeRoom.companionIos.srcLight
-                          }
-                          alt={
-                            lang === "es"
-                              ? activeRoom.companionIos.altEs
-                              : activeRoom.companionIos.altEn
-                          }
-                          width={activeRoom.companionIos.width}
-                          height={activeRoom.companionIos.height}
-                          loading="lazy"
-                          decoding="async"
-                          className="aspect-[1206/2622] w-full rounded-[20px] object-cover"
-                        />
-                        <span className="pointer-events-none absolute inset-x-2 bottom-2.5 rounded-full bg-black/75 px-2 py-0.5 text-center font-mono text-[9.5px] font-medium text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
-                          {t("iPhone sync", "Sync iPhone")}
-                        </span>
-                      </button>
                     </motion.div>
                   ) : (
                     <motion.div
-                      key={`iphone-trio-${shotTheme}`}
-                      initial={reducedMotion ? undefined : { opacity: 0, y: 10 }}
+                      key={`ios-trio-${shotTheme}`}
+                      initial={reducedMotion ? undefined : { opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={reducedMotion ? undefined : { opacity: 0, y: -6 }}
-                      transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+                      transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
                       className={cn(
-                        "flex size-full flex-col items-center justify-center gap-5 px-6 py-8",
-                        isDarkFrame
-                          ? "bg-[radial-gradient(ellipse_at_top,rgba(145,220,242,0.16),transparent_60%),#0e0e11]"
-                          : "bg-[radial-gradient(ellipse_at_top,rgba(145,220,242,0.28),transparent_60%),#f4f4f1]",
+                        "flex size-full flex-col items-center justify-center gap-4 px-5 py-6 sm:gap-6 sm:px-8",
+                        isDarkFrame ? "bg-[#111113]" : "bg-[#f5f5f3]",
                       )}
                     >
                       <div className="text-center">
-                        <p className="loopsii-label opacity-65">
+                        <p
+                          className={cn(
+                            "font-mono text-[10.5px] font-medium uppercase tracking-[0.08em]",
+                            isDarkFrame ? "text-[#a1a1a6]" : "text-[#6e6e73]",
+                          )}
+                        >
                           {t("Real-time Tailscale sync", "Sincronización Tailscale en vivo")}
                         </p>
-                        <p className="mt-1.5 text-[clamp(16px,1.8vw,24px)] font-semibold tracking-[-0.02em]">
+                        <p className="mt-1 text-[clamp(15px,1.7vw,22px)] font-medium tracking-[-0.02em]">
                           {t(
-                            "Every bot, agent & provider on iPhone",
-                            "Cada bot, agente y proveedor en iPhone",
+                            "Your bots, DMs & Fold avatars on iPhone",
+                            "Tus bots, chats y avatares Fold en iPhone",
                           )}
                         </p>
                       </div>
-                      <div className="flex w-full max-w-[780px] items-center justify-center gap-3 sm:gap-6">
+
+                      <div className="flex w-full max-w-[720px] items-center justify-center gap-3 sm:gap-6">
                         {IOS_TRIO.map((screen, idx) => (
-                          <div
+                          <figure
                             key={screen.id}
                             className={cn(
-                              "w-[30%] max-w-[215px] overflow-hidden rounded-[22px] border-2 p-1 shadow-[0_26px_54px_-18px_rgba(0,0,0,0.42)] transition-transform sm:rounded-[30px] sm:p-1.5",
-                              idx === 1 ? "scale-[1.06] z-10" : "opacity-92",
-                              isDarkFrame
-                                ? "border-white/20 bg-[#121215]"
-                                : "border-black/15 bg-white",
+                              "flex w-[30%] max-w-[196px] flex-col items-center gap-2",
+                              idx === 1 ? "z-10 scale-[1.05]" : "opacity-92",
                             )}
                           >
-                            <img
-                              src={isDarkFrame ? screen.srcDark : screen.srcLight}
-                              alt={lang === "es" ? screen.altEs : screen.altEn}
-                              width={screen.width}
-                              height={screen.height}
-                              loading="lazy"
-                              decoding="async"
-                              className="aspect-[1206/2622] w-full rounded-[16px] object-cover sm:rounded-[22px]"
-                            />
-                          </div>
+                            <div
+                              className={cn(
+                                "w-full overflow-hidden rounded-[20px] border p-1 shadow-[0_22px_48px_-18px_rgba(0,0,0,0.34)] sm:rounded-[28px] sm:p-1.5",
+                                isDarkFrame
+                                  ? "border-white/15 bg-[#1c1c1e]"
+                                  : "border-[#d4d4d4] bg-[#ffffff]",
+                              )}
+                            >
+                              <img
+                                src={isDarkFrame ? screen.srcDark : screen.srcLight}
+                                alt={lang === "es" ? screen.altEs : screen.altEn}
+                                width={screen.width}
+                                height={screen.height}
+                                loading="lazy"
+                                decoding="async"
+                                className="aspect-[1206/2622] w-full rounded-[15px] object-cover sm:rounded-[21px]"
+                              />
+                            </div>
+                            <figcaption
+                              className={cn(
+                                "hidden truncate text-[11px] font-medium sm:block",
+                                isDarkFrame ? "text-[#a1a1a6]" : "text-[#6e6e73]",
+                              )}
+                            >
+                              {lang === "es" ? screen.titleEs : screen.titleEn}
+                            </figcaption>
+                          </figure>
                         ))}
                       </div>
                     </motion.div>
                   )}
                 </AnimatePresence>
-
-                {/* Live Animated Mango Fold Avatar Presence Dock (bottom-left) */}
-                <div
-                  className={cn(
-                    "absolute bottom-3.5 left-3.5 z-20 flex items-center gap-1 rounded-full border px-2 py-1.5 shadow-[0_14px_34px_-12px_rgba(0,0,0,0.38)] backdrop-blur-md max-[639px]:hidden",
-                    isDarkFrame
-                      ? "border-white/15 bg-[#151518]/88"
-                      : "border-black/10 bg-white/90",
-                  )}
-                >
-                  {PRESENCE_SPECIALISTS.map((spec) => {
-                    const selected = spec.id === activeSpecialist.id
-                    return (
-                      <button
-                        key={spec.id}
-                        type="button"
-                        onMouseEnter={() => {
-                          handleSelectSpecialist(spec, false)
-                        }}
-                        onFocus={() => {
-                          handleSelectSpecialist(spec, false)
-                        }}
-                        onClick={() => {
-                          handleSelectSpecialist(spec, true)
-                        }}
-                        aria-label={`${spec.name}: ${lang === "es" ? spec.toastEs : spec.toastEn}`}
-                        className={cn(
-                          "group relative inline-flex cursor-pointer items-center gap-1.5 rounded-full p-1 transition-all",
-                          selected
-                            ? isDarkFrame
-                              ? "bg-white/15 pr-2.5"
-                              : "bg-black/8 pr-2.5"
-                            : "hover:bg-black/5",
-                        )}
-                      >
-                        <span className="relative inline-flex size-8 items-center justify-center rounded-full">
-                          <MangoFoldAvatar
-                            shape={spec.shape}
-                            color={spec.color}
-                            eyes={spec.eyes}
-                            hoverEyes={spec.hoverEyes}
-                            size={30}
-                            seed={`dock-${spec.id}`}
-                            animated={inView && !reducedMotion}
-                            interactive
-                            trackPointer
-                          />
-                          <span
-                            className="absolute bottom-0 right-0 size-2.5 rounded-full border-[1.5px] border-[#151518]"
-                            style={{ backgroundColor: spec.statusColor }}
-                          />
-                        </span>
-                        {selected ? (
-                          <span className="whitespace-nowrap text-[11.5px] font-semibold">
-                            {spec.name}
-                          </span>
-                        ) : null}
-                      </button>
-                    )
-                  })}
-                </div>
-
-                {/* Active Room Caption Pill (top-left inside canvas on mobile / compact) */}
-                <div
-                  className={cn(
-                    "pointer-events-none absolute left-3 top-3 z-20 hidden rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md max-[639px]:inline-flex",
-                    isDarkFrame
-                      ? "border-white/15 bg-black/65 text-white"
-                      : "border-black/10 bg-white/85 text-black",
-                  )}
-                >
-                  {lang === "es" ? activeRoom.labelEs : activeRoom.labelEn}
-                </div>
               </div>
+            </div>
 
-              {/* Mobile Presence Dock + Status Readout */}
-              <div
-                className={cn(
-                  "flex flex-col gap-2 border-t px-3 py-2.5 sm:hidden",
-                  isDarkFrame
-                    ? "border-white/10 bg-[#141417]"
-                    : "border-black/10 bg-white",
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {PRESENCE_SPECIALISTS.map((spec) => {
-                      const selected = spec.id === activeSpecialist.id
-                      return (
-                        <button
-                          key={spec.id}
-                          type="button"
-                          onClick={() => {
-                            handleSelectSpecialist(spec, true)
-                          }}
-                          className={cn(
-                            "relative rounded-full p-0.5 transition-transform",
-                            selected && "scale-110 ring-2 ring-[var(--color-main)]",
-                          )}
-                        >
-                          <MangoFoldAvatar
-                            shape={spec.shape}
-                            color={spec.color}
-                            eyes={spec.eyes}
-                            hoverEyes={spec.hoverEyes}
-                            size={28}
-                            seed={`mobile-dock-${spec.id}`}
-                            animated={inView && !reducedMotion}
-                            interactive
-                            trackPointer={false}
-                          />
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <span className="font-mono text-[10px] uppercase tracking-wider opacity-60">
-                    {activeSpecialist.name}
-                  </span>
-                </div>
-                <p className="truncate text-[12px] font-medium opacity-85">
-                  {lang === "es"
-                    ? activeSpecialist.toastEs
-                    : activeSpecialist.toastEn}
+            {/* Clean Footer Caption Bar inside Bezel — zero overlap with real UI */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 px-1.5 pb-0.5">
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-medium tracking-[-0.01em] text-[#1c1c1e]">
+                  {lang === "es" ? activeRoom.titleEs : activeRoom.titleEn}
+                </p>
+                <p className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
+                  {lang === "es" ? activeRoom.subtitleEs : activeRoom.subtitleEn}
                 </p>
               </div>
+
+              {activeRoom.id !== "ios" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectRoom("ios")
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#ffffff] px-3 py-1.5 text-[12px] font-medium text-[#1c1c1e] transition-colors hover:border-[#1c1c1e]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1c1e]"
+                >
+                  <SmartphoneIcon className="size-3.5 text-[#6e6e73]" />
+                  <span>{t("iPhone companion", "App de iPhone")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectRoom("home")
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#e5e5e5] bg-[#ffffff] px-3 py-1.5 text-[12px] font-medium text-[#1c1c1e] transition-colors hover:border-[#1c1c1e]/35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1c1e]"
+                >
+                  <span>{t("Back to desktop", "Volver al escritorio")}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Overlapping Bottom Pulsing CTA with 4 Staggered 3.8s Rings */}
-        <div className="relative z-30 mx-auto -mt-8 flex w-fit max-w-full flex-col items-center justify-center sm:-mt-10">
-          <div className="relative rounded-[26px] border border-black/8 bg-white/75 p-3 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.2)] backdrop-blur-xl sm:rounded-full sm:p-3.5">
-            {/* 4 concentric pulsing rings */}
+        {/* Bottom Pulsing Monochrome CTA */}
+        <div className="relative z-20 mx-auto mt-10 flex w-fit max-w-full flex-col items-center justify-center">
+          <div className="relative rounded-[26px] border border-[#e5e5e5] bg-[#ffffff] p-2.5 shadow-[0_20px_50px_-24px_rgba(28,28,30,0.16)] sm:rounded-full sm:p-3">
             <div aria-hidden="true" className="pointer-events-none absolute inset-0">
               {RING_DELAYS.map((delay) => (
                 <span
                   key={delay}
-                  className="mh-cta-ring absolute inset-0 rounded-[26px] border border-black/22 sm:rounded-full"
+                  className="mh-cta-ring absolute inset-0 rounded-[26px] border border-[rgba(28,28,30,0.16)] sm:rounded-full"
                   style={{
                     animationDelay: delay,
                     animationPlayState:
@@ -932,6 +812,7 @@ export function AppDemoSection() {
               <LoopsiiButton
                 href={RELEASES_URL}
                 external
+                variant="default"
                 size="md"
               >
                 {t("Download Latest Release", "Descargar última versión")}
@@ -941,10 +822,10 @@ export function AppDemoSection() {
                 href={TESTFLIGHT_URL}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-full border border-black/15 bg-white px-5 py-2.5 text-[14.5px] font-medium text-black transition-all hover:border-black/35 hover:bg-[#f7f7f5]"
+                className="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-full border border-[#e5e5e5] bg-[#f5f5f3] px-5 py-2.5 text-[14.5px] font-medium text-[#1c1c1e] transition-colors hover:border-[#1c1c1e]/35 hover:bg-[#ededeb] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c1c1e]"
               >
                 <AppleIcon className="size-4 shrink-0" />
-                <span>{t("iPhone TestFlight", "TestFlight iPhone")}</span>
+                <span>{t("iPhone TestFlight", "iPhone en TestFlight")}</span>
               </a>
             </div>
           </div>

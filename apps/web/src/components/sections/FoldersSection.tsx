@@ -11,16 +11,17 @@ type TabLane = "left" | "center" | "right"
 interface ProjectFolderSpec {
   readonly slug: string
   readonly bg: string
+  readonly dark: boolean
   readonly lane: TabLane
   readonly botName: string
   readonly shape: FoldShapeId
   readonly avatarColor: string
   readonly eyes: FoldEyesId
-  readonly branch: string
+  readonly schedule: LocalizedPair
   readonly lastMemory: LocalizedPair
 }
 
-// Exact Loopsii trapezoidal sloped-tab folder SVG paths (viewBox 0 0 910 337.825)
+// Trapezoidal sloped-tab folder SVG paths (viewBox 0 0 910 337.825)
 const PATH_LEFT_TAB =
   "M0 46.0195H3.23015C7.91154 46.0195 12.2296 43.4966 14.5282 39.4184L31.785 8.80147C34.8498 3.36386 40.6073 0 46.8491 0H234.149C240.39 0 246.148 3.36388 249.213 8.80148L266.469 39.4184C268.768 43.4966 273.086 46.0195 277.767 46.0195H910V337.825H0V46.0195Z"
 
@@ -30,104 +31,114 @@ const PATH_CENTER_TAB =
 const PATH_RIGHT_TAB =
   "M0 46.0195H625.23C629.912 46.0195 634.23 43.4966 636.528 39.4184L653.785 8.8015C656.85 3.36389 662.607 0 668.849 0H856.149C862.39 0 868.148 3.36387 871.213 8.80147L888.469 39.4184C890.768 43.4966 895.086 46.0195 899.768 46.0195H910V337.825H0V46.0195Z"
 
+// Strict Nougat monochrome neutrals; only the floating Fold avatars carry color
 const FOLDER_SPECS: readonly ProjectFolderSpec[] = [
   {
     slug: "#mango-harness",
-    bg: "#c4f041",
+    bg: "#1c1c1e",
+    dark: true,
     lane: "right",
-    botName: "Chief",
-    shape: "pocket",
-    avatarColor: "#f8c48d",
+    botName: "Sol",
+    shape: "slender",
+    avatarColor: "#b494f0",
     eyes: "happy",
-    branch: "feat/chief-worktrees",
+    schedule: ["09:00 recap", "09:00 resumen"],
     lastMemory: ["Memory · 2m ago", "Memoria · hace 2m"],
   },
   {
     slug: "#ios-app",
-    bg: "#aac2aa",
+    bg: "#f5f5f3",
+    dark: false,
     lane: "center",
     botName: "Kira",
     shape: "heart",
     avatarColor: "#f094d0",
     eyes: "wink",
-    branch: "fix/en-es-parity",
+    schedule: ["EN/ES check", "Revisión EN/ES"],
     lastMemory: ["Memory · 9m ago", "Memoria · hace 9m"],
   },
   {
     slug: "#api-core",
-    bg: "#bce6fa",
+    bg: "#dcdcd9",
+    dark: false,
     lane: "left",
     botName: "Nori",
     shape: "escudo",
     avatarColor: "#a2e2bc",
     eyes: "focused",
-    branch: "perf/ws-snapshot",
+    schedule: ["14:00 triage", "14:00 triaje"],
     lastMemory: ["Memory · 14m ago", "Memoria · hace 14m"],
   },
   {
-    slug: "#growth-bot",
-    bg: "#e0f661",
+    slug: "#growth",
+    bg: "#ffffff",
+    dark: false,
     lane: "right",
-    botName: "Sol",
-    shape: "slender",
-    avatarColor: "#b494f0",
-    eyes: "focused",
-    branch: "main · daily-recap",
+    botName: "Vera",
+    shape: "cloud",
+    avatarColor: "#a3e0df",
+    eyes: "curious",
+    schedule: ["Fri digest", "Resumen Vie"],
     lastMemory: ["Memory · 26m ago", "Memoria · hace 26m"],
   },
   {
     slug: "#journeys",
-    bg: "#f3bd77",
+    bg: "#ebebea",
+    dark: false,
     lane: "center",
     botName: "Luma",
     shape: "flower",
     avatarColor: "#f094d0",
     eyes: "calm",
-    branch: "ui/capture-review",
+    schedule: ["UI captures", "Capturas UI"],
     lastMemory: ["Memory · 41m ago", "Memoria · hace 41m"],
   },
   {
     slug: "#connectors",
-    bg: "#9ec3d5",
+    bg: "#1c1c1e",
+    dark: true,
     lane: "left",
-    botName: "Vera",
-    shape: "cloud",
-    avatarColor: "#a3e0df",
-    eyes: "curious",
-    branch: "mcp/tool-toggles",
-    lastMemory: ["Memory · 1h ago", "Memoria · hace 1h"],
-  },
-  {
-    slug: "#docs",
-    bg: "#c4f041",
-    lane: "right",
     botName: "Mateo",
     shape: "star",
     avatarColor: "#8fb3f5",
     eyes: "happy",
-    branch: "docs/daemon-guide",
+    schedule: ["MCP sync", "Sync MCP"],
+    lastMemory: ["Memory · 1h ago", "Memoria · hace 1h"],
+  },
+  {
+    slug: "#docs",
+    bg: "#f5f5f3",
+    dark: false,
+    lane: "right",
+    botName: "Sora",
+    shape: "petal",
+    avatarColor: "#91dcf2",
+    eyes: "focused",
+    schedule: ["Daily notes", "Notas diarias"],
     lastMemory: ["Memory · 2h ago", "Memoria · hace 2h"],
   },
   {
     slug: "#infra",
-    bg: "#aac2aa",
+    bg: "#dcdcd9",
+    dark: false,
     lane: "center",
     botName: "Beto",
     shape: "pocket",
-    avatarColor: "#18181b",
+    avatarColor: "#f8c48d",
     eyes: "calm",
-    branch: "ci/release-bundle",
+    schedule: ["Release gate", "Gate release"],
     lastMemory: ["Memory · 3h ago", "Memoria · hace 3h"],
   },
   {
     slug: "#web",
-    bg: "#bce6fa",
+    bg: "#ebebea",
+    dark: false,
     lane: "left",
     botName: "Tito",
     shape: "diamond",
     avatarColor: "#f29191",
     eyes: "excited",
-    branch: "feat/folders-deck",
+    schedule: ["Deploy ping", "Ping deploy"],
     lastMemory: ["Memory · 4m ago", "Memoria · hace 4m"],
   },
 ] as const
@@ -138,8 +149,8 @@ interface DeckFolderItem {
   readonly initialIndex: number
 }
 
-// 12-item deck ensures slot 0 (-140u) is completely above top edge and slot 11 (828u) is below 812u,
-// so wrapping recycled folders happens 100% outside the overflow-hidden cabinet.
+// 12-item deck keeps slot 0 (-140u) above top edge and slot 11 (828u) below 812u,
+// so recycling wraps outside the overflow-hidden cabinet.
 const DECK_SIZE = 12
 const STACK_PITCH_UNITS = 88
 const BASE_OFFSET_UNITS = -140
@@ -174,7 +185,6 @@ export function FoldersSection() {
   const cabinetRef = useRef<HTMLDivElement>(null)
   const inView = useInView(cabinetRef, "100px 0px")
 
-  // Offset rotates the stack infinitely without remounting nodes or breaking painter's order
   const [rotation, setRotation] = useState(0)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [pinnedId, setPinnedId] = useState<string | null>(null)
@@ -191,11 +201,10 @@ export function FoldersSection() {
     }
   }, [inView, reduced, hoveredId, pinnedId])
 
-  const handleTogglePin = useCallback((slug: string) => {
-    setPinnedId((prev) => (prev === slug ? null : slug))
+  const handleTogglePin = useCallback((deckId: string) => {
+    setPinnedId((prev) => (prev === deckId ? null : deckId))
   }, [])
 
-  // Compute each folder's current visual slot (0 = top-most offscreen, DECK_SIZE-1 = bottom-most offscreen)
   const activeSlot = activeId
     ? (() => {
         const idx = DECK_ITEMS.findIndex((item) => item.deckId === activeId)
@@ -206,28 +215,28 @@ export function FoldersSection() {
   return (
     <section
       id="folders"
-      className="relative z-2 py-[var(--section)]"
+      className="relative z-2 bg-[#f5f5f3] py-[var(--section)]"
       style={{
         paddingInline: "var(--cont)",
       }}
     >
-      <div className="mx-auto flex max-w-[1530px] flex-col items-stretch gap-[clamp(14px,calc(20*var(--spacing)),22px)] lg:flex-row">
-        {/* Left CTA Card */}
-        <div className="flex flex-1 flex-col justify-between gap-12 rounded-[20px] bg-white p-7 sm:p-9 lg:rounded-[20px] lg:p-[clamp(28px,calc(38*var(--spacing)),44px)]">
+      <div className="mx-auto flex max-w-[1530px] flex-col items-stretch gap-[clamp(14px,calc(20*var(--u)),22px)] lg:flex-row">
+        {/* Left monochrome CTA Card */}
+        <div className="flex flex-1 flex-col justify-between gap-12 rounded-[24px] border border-[#e5e5e5] bg-[#ffffff] p-7 sm:p-9 lg:p-[clamp(28px,calc(38*var(--u)),44px)]">
           <div>
-            <p className="loopsii-note mb-3 text-black/50">
+            <p className="loopsii-note mb-3 text-[#6e6e73]">
               {t("Organized by #project", "Organizado por #proyecto")}
             </p>
-            <h2 className="loopsii-h2 max-w-[440px] text-black">
-              {t("Go back to shipping", "Vuelve a construir")}
+            <h2 className="loopsii-h2 max-w-[460px] text-[#1c1c1e]">
+              {t("Every #project, run by your bots.", "Cada #proyecto, operado por tus bots.")}
             </h2>
           </div>
 
           <div className="flex flex-col items-start gap-7">
-            <p className="max-w-[470px] text-[clamp(17px,calc(23*var(--spacing)),25px)] font-medium leading-[1.38] tracking-[-0.025em] text-black/75">
+            <p className="max-w-[470px] text-[clamp(17px,calc(22*var(--u)),24px)] font-medium leading-[1.38] tracking-[-0.025em] text-[#6e6e73]">
               {t(
-                "Every #project folder keeps isolated git worktrees, workspace rules, distilled memories, and dedicated bots in one place automatically.",
-                "Cada carpeta #proyecto mantiene worktrees de git aislados, reglas, memorias destiladas y bots dedicados en un solo lugar automáticamente.",
+                "Dedicated bots, nested groups, per-bot memories, recurring schedules, and workspace rules stay organized inside every #project automatically.",
+                "Bots dedicados, grupos anidados, memorias por bot, horarios recurrentes y reglas del espacio se mantienen organizados en cada #proyecto automáticamente.",
               )}
             </p>
 
@@ -240,7 +249,7 @@ export function FoldersSection() {
                 href={TESTFLIGHT_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group inline-flex items-center gap-2 rounded-full border border-black/15 px-5 py-3 text-[14px] font-medium tracking-[-0.01em] text-black transition-colors hover:border-black hover:bg-black/[0.03]"
+                className="group inline-flex items-center gap-2 rounded-full border border-[#d4d4d4] bg-[#ffffff] px-5 py-3 text-[14px] font-medium tracking-[-0.01em] text-[#1c1c1e] transition-colors hover:border-[#1c1c1e] hover:bg-[#f5f5f3]"
               >
                 <span>{t("iPhone TestFlight", "TestFlight para iPhone")}</span>
                 <svg
@@ -262,16 +271,16 @@ export function FoldersSection() {
               </a>
             </div>
 
-            <p className="font-mono text-[11px] uppercase tracking-[0.06em] text-black/45">
+            <p className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#8e8e93]">
               {t("macOS Apple Silicon DMG · Linux x86_64 · iOS", "DMG macOS Apple Silicon · Linux x86_64 · iOS")}
             </p>
           </div>
         </div>
 
-        {/* Right Infinite Folder Cabinet */}
+        {/* Right Infinite Monochrome Folder Cabinet */}
         <div
           ref={cabinetRef}
-          className="relative aspect-[910/812] w-full shrink-0 overflow-hidden rounded-[20px] bg-white lg:w-[58%] lg:max-w-[910px]"
+          className="relative aspect-[910/812] w-full shrink-0 overflow-hidden rounded-[24px] border border-[#e5e5e5] bg-[#ffffff] lg:w-[58%] lg:max-w-[910px]"
           style={{ containerType: "inline-size" }}
           onMouseLeave={() => {
             setHoveredId(null)
@@ -305,16 +314,21 @@ export function FoldersSection() {
                       : "transform 560ms cubic-bezier(0.22, 1, 0.36, 1)",
                   }}
                 >
-                  {/* Exact Loopsii trapezoidal folder silhouette */}
+                  {/* Trapezoidal sloped-tab monochrome SVG silhouette */}
                   <svg
                     viewBox="0 0 910 337.825"
                     className="pointer-events-none block h-full w-full"
                     aria-hidden="true"
                   >
-                    <path d={lanePath(folder.lane)} fill={folder.bg} />
+                    <path
+                      d={lanePath(folder.lane)}
+                      fill={folder.bg}
+                      stroke="rgba(28,28,30,0.14)"
+                      strokeWidth="1.5"
+                    />
                   </svg>
 
-                  {/* Interactive tab trigger with animated peeking MangoFoldAvatar */}
+                  {/* Interactive tab trigger — Fold avatar floats directly on folder tab */}
                   <button
                     type="button"
                     aria-expanded={isOpen}
@@ -330,47 +344,69 @@ export function FoldersSection() {
                     onClick={() => {
                       handleTogglePin(deckId)
                     }}
-                    className="absolute top-0 flex cursor-pointer items-center gap-2 border-0 bg-transparent px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-black"
+                    className={[
+                      "absolute top-0 flex cursor-pointer items-center gap-2 border-0 bg-transparent px-2 text-left outline-none focus-visible:ring-2",
+                      folder.dark ? "focus-visible:ring-[#ffffff]" : "focus-visible:ring-[#1c1c1e]",
+                    ].join(" ")}
                     style={{
                       left: laneLabelLeftPct(folder.lane),
                       width: "27%",
                       height: "calc(46 * var(--u))",
                     }}
                   >
-                    <span className="shrink-0 -translate-y-0.5 rounded-full bg-white/75 p-0.5 shadow-[0_1px_4px_rgba(0,0,0,0.08)]">
-                      <MangoFoldAvatar
-                        shape={folder.shape}
-                        color={folder.avatarColor}
-                        eyes={isOpen ? "excited" : folder.eyes}
-                        hoverEyes="excited"
-                        size={22}
-                        seed={`folder-${deckId}`}
-                        animated={inView && !reduced}
-                      />
-                    </span>
-                    <span className="truncate font-mono text-[clamp(10px,calc(18*var(--u)),16px)] font-semibold tracking-[-0.02em] text-black">
+                    <MangoFoldAvatar
+                      shape={folder.shape}
+                      color={folder.avatarColor}
+                      eyes={isOpen ? "excited" : folder.eyes}
+                      hoverEyes="excited"
+                      size={22}
+                      seed={`folder-${deckId}`}
+                      animated={inView && !reduced}
+                      className="-translate-y-0.5"
+                    />
+                    <span
+                      className="truncate font-mono text-[clamp(10px,calc(18*var(--u)),16px)] font-semibold tracking-[-0.02em]"
+                      style={{ color: folder.dark ? "#ffffff" : "#1c1c1e" }}
+                    >
                       {folder.slug}
                     </span>
                   </button>
 
-                  {/* Folder pocket info revealed cleanly when pushed open on hover/click */}
+                  {/* Folder pocket metadata revealed cleanly on hover/click */}
                   <div
                     className="pointer-events-none absolute inset-x-0 flex flex-wrap items-center justify-between gap-2 px-[calc(30*var(--u))] transition-opacity duration-300"
                     style={{
                       top: "calc(58 * var(--u))",
-                      opacity: isOpen ? 1 : 0.72,
+                      opacity: isOpen ? 1 : 0.78,
                     }}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-white/65 px-2.5 py-0.5 font-mono text-[clamp(9px,calc(13*var(--u)),12px)] font-medium text-black">
-                        <span className="h-1.5 w-1.5 rounded-full bg-black" />
-                        {folder.branch}
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[clamp(9px,calc(13*var(--u)),12px)] font-medium"
+                        style={
+                          folder.dark
+                            ? { borderColor: "#3a3a3c", color: "#ededeb" }
+                            : { borderColor: "#d4d4d4", color: "#1c1c1e" }
+                        }
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: folder.dark ? "#ffffff" : "#1c1c1e" }}
+                          aria-hidden="true"
+                        />
+                        {lang === "es" ? folder.schedule[1] : folder.schedule[0]}
                       </span>
-                      <span className="text-[clamp(10px,calc(14*var(--u)),13px)] font-medium text-black/80">
+                      <span
+                        className="text-[clamp(10px,calc(14*var(--u)),13px)] font-medium"
+                        style={{ color: folder.dark ? "#d4d4d4" : "#3a3a3c" }}
+                      >
                         @{folder.botName}
                       </span>
                     </div>
-                    <span className="font-mono text-[clamp(9px,calc(13*var(--u)),12px)] text-black/70">
+                    <span
+                      className="font-mono text-[clamp(9px,calc(13*var(--u)),12px)]"
+                      style={{ color: folder.dark ? "#8e8e93" : "#6e6e73" }}
+                    >
                       {lang === "es" ? folder.lastMemory[1] : folder.lastMemory[0]}
                       {pinnedId === deckId ? ` · ${t("Pinned", "Fijada")}` : ""}
                     </span>
