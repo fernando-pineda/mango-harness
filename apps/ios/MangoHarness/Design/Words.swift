@@ -24,15 +24,26 @@ extension Moment {
     }
 
     static func marker(_ at: Int, now: Int, calendar: Calendar, locale: Locale) -> Text {
-        let time = time(at, calendar: calendar)
+        let time = localizedTime(at, calendar: calendar, locale: locale)
         switch day(at, now: now, calendar: calendar) {
         case .today: return Text("Today · \(time)")
         case .yesterday: return Text("Yesterday · \(time)")
         case .earlier:
-            var style = Date.FormatStyle.dateTime.day().month(.abbreviated).locale(locale)
-            style.calendar = calendar
-            style.timeZone = calendar.timeZone
-            return Text(verbatim: "\(Date(milliseconds: at).formatted(style)) · \(time)")
+            let date = shortDate(at, calendar: calendar, locale: locale)
+            return Text(verbatim: "\(date) · \(time)")
+        }
+    }
+
+    static func listTimestamp(_ at: Int, now: Int, calendar: Calendar, locale: Locale) -> Text {
+        switch listBucket(at, now: now, calendar: calendar) {
+        case .today:
+            return Text(verbatim: localizedTime(at, calendar: calendar, locale: locale))
+        case .yesterday:
+            return Text("Yesterday")
+        case .withinWeek:
+            return Text(verbatim: weekdayName(at, calendar: calendar, locale: locale))
+        case .earlier:
+            return Text(verbatim: shortDate(at, calendar: calendar, locale: locale))
         }
     }
 }

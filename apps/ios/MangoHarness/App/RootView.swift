@@ -18,9 +18,11 @@ struct RootView: View {
         Group {
             if let client = app.client {
                 NavigationStack(path: $app.pages) {
-                    ChatView()
+                    BotsHomeView()
                         .navigationDestination(for: AppModel.Page.self) { page in
                             switch page {
+                            case .bot(let id): BotDetailView(id: id)
+                            case .botGroup(let id): BotGroupDetailView(id: id)
                             case .journeys: JourneysView()
                             case .journey(let id): JourneyView(id: id)
                             }
@@ -29,7 +31,6 @@ struct RootView: View {
                 .sheet(item: $app.sheet) { sheet in
                     Group {
                         switch sheet {
-                        case .agents: AgentsSheet()
                         case .settings: SettingsSheet()
                         }
                     }
@@ -48,6 +49,17 @@ struct RootView: View {
                 ) { target in
                     FileViewerSheet(target: target)
                         .preferredColorScheme(client.colorScheme)
+                }
+                .fullScreenCover(
+                    isPresented: Binding(
+                        get: { app.browser != nil },
+                        set: { if !$0 { app.browser = nil } }
+                    )
+                ) {
+                    if let agent = app.browser {
+                        BrowserView(agent: agent)
+                            .preferredColorScheme(client.colorScheme)
+                    }
                 }
                 .environment(client)
                 .preferredColorScheme(client.colorScheme)
@@ -69,7 +81,7 @@ struct RootView: View {
                 ConnectView()
             }
         }
-        .toast(isEnabled: app.sheet == nil)
+        .toast(isEnabled: app.sheet == nil && app.browser == nil)
         .tint(Theme.blue)
         .environment(\.locale, app.locale)
         .onChange(of: app.client?.language, initial: true) { _, language in

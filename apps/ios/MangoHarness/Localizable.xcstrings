@@ -1458,6 +1458,16 @@
         }
       }
     },
+    "Ask %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pregúntale a %@"
+          }
+        }
+      }
+    },
     "Assign a project": {
       "localizations": {
         "es": {
@@ -1648,16 +1658,6 @@
         }
       }
     },
-    "Back to Deployed agents": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Volver a Deployed agents"
-          }
-        }
-      }
-    },
     "Back to Journeys": {
       "localizations": {
         "es": {
@@ -1714,6 +1714,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot inactivo"
+          }
+        }
+      }
+    },
+    "Bot name": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre del bot"
           }
         }
       }
@@ -2658,6 +2668,26 @@
         }
       }
     },
+    "Create": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear"
+          }
+        }
+      }
+    },
+    "Create New Bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Crear nuevo bot"
+          }
+        }
+      }
+    },
     "Create a persistent bot with its own chat, memory and recurring tasks.": {
       "localizations": {
         "es": {
@@ -2954,36 +2984,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Eliminando..."
-          }
-        }
-      }
-    },
-    "Deployed agents": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agentes desplegados"
-          }
-        }
-      }
-    },
-    "Deployed agents %lld": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agentes desplegados %lld"
-          }
-        }
-      }
-    },
-    "Deployed agents, %@ %lld": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Agentes desplegados, %1$@ %2$lld"
           }
         }
       }
@@ -3364,6 +3364,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Expuesto a todos los agentes"
+          }
+        }
+      }
+    },
+    "Expression": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expresión"
           }
         }
       }
@@ -4378,6 +4388,16 @@
         }
       }
     },
+    "Mention a bot": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mencionar un bot"
+          }
+        }
+      }
+    },
     "Mention an agent": {
       "localizations": {
         "es": {
@@ -4728,16 +4748,6 @@
         }
       }
     },
-    "No agents deployed": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No agents deployed"
-          }
-        }
-      }
-    },
     "No bots yet": {
       "localizations": {
         "es": {
@@ -5008,6 +5018,16 @@
         }
       }
     },
+    "Obsidian": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obsidiana"
+          }
+        }
+      }
+    },
     "Off": {
       "localizations": {
         "es": {
@@ -5124,46 +5144,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Abrir Bots"
-          }
-        }
-      }
-    },
-    "Open Deployed agents": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir Deployed agents"
-          }
-        }
-      }
-    },
-    "Open Deployed agents, %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir Agentes desplegados, %@"
-          }
-        }
-      }
-    },
-    "Open Deployed agents, %@, %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir Deployed agents, %1$@, %2$@"
-          }
-        }
-      }
-    },
-    "Open Deployed agents, %@, %@, %@": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Abrir Deployed agents, %1$@, %2$@, %3$@"
           }
         }
       }
@@ -5364,16 +5344,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dispositivos vinculados"
-          }
-        }
-      }
-    },
-    "Panel view": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vista del panel"
           }
         }
       }
@@ -7228,6 +7198,16 @@
         }
       }
     },
+    "Tangerine": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mandarina"
+          }
+        }
+      }
+    },
     "Tap to comment on a point": {
       "localizations": {
         "es": {
@@ -8038,6 +8018,16 @@
         }
       }
     },
+    "Workspace menu": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menú del espacio"
+          }
+        }
+      }
+    },
     "Worried": {
       "localizations": {
         "es": {
@@ -8074,6 +8064,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Escribe a %@"
+          }
+        }
+      }
+    },
+    "Yesterday": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ayer"
           }
         }
       }
@@ -8164,198 +8164,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "antes"
-          }
-        }
-      }
-    },
-    "deployed.pill.completed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completados"
-          }
-        }
-      }
-    },
-    "deployed.pill.completed.one": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completado"
-          }
-        }
-      }
-    },
-    "deployed.pill.failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fallidos"
-          }
-        }
-      }
-    },
-    "deployed.pill.failed.one": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fallido"
-          }
-        }
-      }
-    },
-    "deployed.pill.running": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Corriendo"
-          }
-        }
-      }
-    },
-    "deployed.pill.stopped": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stopped"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detenidos"
-          }
-        }
-      }
-    },
-    "deployed.pill.stopped.one": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stopped"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detenido"
-          }
-        }
-      }
-    },
-    "deployed.status.completed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completado"
-          }
-        }
-      }
-    },
-    "deployed.status.failed": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Failed"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Falló"
-          }
-        }
-      }
-    },
-    "deployed.status.planning": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Planning"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Planeando"
-          }
-        }
-      }
-    },
-    "deployed.status.running": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Corriendo"
-          }
-        }
-      }
-    },
-    "deployed.status.stopped": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Stopped"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Detenido"
           }
         }
       }

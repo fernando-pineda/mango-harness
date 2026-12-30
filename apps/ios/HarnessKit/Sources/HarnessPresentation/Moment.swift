@@ -18,6 +18,10 @@ public enum Moment {
         case today, yesterday, earlier
     }
 
+    public enum ListBucket: Equatable, Sendable {
+        case today, yesterday, withinWeek, earlier
+    }
+
     public static func elapsed(from start: Int, to end: Int) -> String {
         let seconds = max(end - start, 0) / 1000
         return switch seconds {
@@ -60,9 +64,44 @@ public enum Moment {
         }
     }
 
+    public static func listBucket(_ at: Int, now: Int, calendar: Calendar) -> ListBucket {
+        let days =
+            calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: Date(milliseconds: at)),
+                to: calendar.startOfDay(for: Date(milliseconds: now))
+            ).day ?? 0
+        return switch days {
+        case ..<1: .today
+        case 1: .yesterday
+        case 2...6: .withinWeek
+        default: .earlier
+        }
+    }
+
     public static func time(_ at: Int, calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.hour, .minute], from: Date(milliseconds: at))
         return "\(parts.hour ?? 0):\(padded(parts.minute ?? 0))"
+    }
+
+    public static func localizedTime(_ at: Int, calendar: Calendar, locale: Locale) -> String {
+        var style = Date.FormatStyle.dateTime.hour().minute().locale(locale)
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return Date(milliseconds: at).formatted(style)
+    }
+
+    public static func weekdayName(_ at: Int, calendar: Calendar, locale: Locale) -> String {
+        var style = Date.FormatStyle.dateTime.weekday(.wide).locale(locale)
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return Date(milliseconds: at).formatted(style)
+    }
+
+    public static func shortDate(_ at: Int, calendar: Calendar, locale: Locale) -> String {
+        var style = Date.FormatStyle.dateTime.month(.abbreviated).day().locale(locale)
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return Date(milliseconds: at).formatted(style)
     }
 
     public static func stopwatch(_ seconds: Int) -> String {

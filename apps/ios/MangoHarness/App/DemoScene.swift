@@ -16,13 +16,16 @@
             }
             guard let scene = value("-scene"), let folder = value("-demo") else { return nil }
             let demo = URL(filePath: folder, directoryHint: .isDirectory)
-            let isEmpty = ["empty-idle", "agents-empty"].contains(scene)
+            let isEmpty = ["empty-idle", "bots-empty"].contains(scene)
             let data = try! Data(
                 contentsOf: demo.appending(path: isEmpty ? "empty.json" : "demo.json"))
             var state = try! Wire.decoder().decode(WorkspaceState.self, from: data)
-            if value("-theme") == "light" { state.settings.general.theme = .light }
+            if value("-theme") == "light" {
+                state.settings.general.theme = .light
+            } else if value("-theme") == "dark" {
+                state.settings.general.theme = .dark
+            }
             state.settings.general.language = value("-lang") ?? "es"
-            if scene.hasPrefix("chief-") { state.learning.activeTasks = ["tito", "nori"] }
             if scene == "browser-control" { state.browser.sessions[0].controller = .owner }
 
             let storage = URL.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
@@ -47,44 +50,23 @@
             switch scene {
             case "offline":
                 client.start()
-                say(.text("Sí, aterrízalo en tres pantallas."))
-            case "message-actions": settled { self.chat.focused = "m6" }
-            case "voice-recording":
-                chat.recorder.pose(
-                    seconds: 4,
-                    levels: (0..<38).map { Float(3 + $0 * 7 % 17) / 20 })
-            case "usage-popover": chat.isUsageOpen = true
-            case "watchers-popover": chat.isWatchersOpen = true
-            case "chief-memory-wiki": chat.isLearningOpen = true
-            case "composer-dispatch":
-                chat.draft = "#kinal-web "
-                chat.isPickerOpen = true
-                settled {
-                    self.shown(UIView.self).first { $0 is any UITextInput }?.becomeFirstResponder()
-                }
-            case "agents-sheet", "agents-empty": sheet = .agents
-            case "bots-home":
-                agentsTab = .bots
-                sheet = .agents
-            case "bot-chat": show(bot: "bot-sol")
-            case "bot-group-chat": show(botGroup: "bot-group-growth")
-            case "filter-open": (sheet, isFilterOpen) = (.agents, true)
-            case "filtered-active":
-                agentFilter.status = .active
-                sheet = .agents
-            case "agent-pr": show(agent: "brisa")
-            case "agent-visual": show(agent: "tito")
-            case "agent-gate": show(agent: "nori")
-            case "agent-request-changes":
-                show(agent: "nori")
-                try! client.requests.open("nori", gate: "gate-rls-audit")
-                try! client.requests.write(
-                    .text(
-                        "Falta política explícita de DELETE solo para admin y validar que service_role siga leyendo audit_exports."
-                    ), for: "nori")
-            case "browser-live", "browser-control": (sheet, browser) = (.agents, "nico")
-            case "journeys-list": pages = [.journeys]
-            case "journey-viewer": pages = [.journeys, .journey("kinal-onboarding")]
+            case "usage-popover":
+                chat.isUsageOpen = true
+            case "bots-home", "bots-empty", "empty-idle":
+                pages = []
+            case "create-bot":
+                pages = []
+                isCreateBotOpen = true
+            case "bot-chat":
+                show(bot: "bot-sol")
+            case "bot-group-chat":
+                show(botGroup: "bot-group-growth")
+            case "browser-live", "browser-control":
+                browser = "bot-sol"
+            case "journeys-list":
+                pages = [.journeys]
+            case "journey-viewer":
+                pages = [.journeys, .journey("kinal-onboarding")]
             case _ where scene.hasPrefix("settings-"):
                 sheet = .settings
                 settingsPath =
@@ -101,21 +83,6 @@
                     }
             default: break
             }
-        }
-
-        private func settled(_ action: @escaping () -> Void) {
-            Task {
-                try? await Task.sleep(for: .seconds(1))
-                action()
-            }
-        }
-
-        private func shown<Kind: UIView>(_ kind: Kind.Type) -> [Kind] {
-            func search(_ view: UIView) -> [Kind] {
-                [view as? Kind].compactMap(\.self) + view.subviews.flatMap(search)
-            }
-            return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows).flatMap(search)
         }
     }
 #endif
