@@ -4,7 +4,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use mh_client::{Client, Endpoint};
-use mh_daemon::{Config, Daemon};
+use mh_daemon::{Config, Daemon, TailscaleMode};
 use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::journeys::{Command, Journey, JourneyStatus};
@@ -19,6 +19,7 @@ async fn boot(dir: &Path) -> (Daemon, Endpoint) {
     let config = Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
         public_url: None,
+        tailscale: TailscaleMode::Disabled,
         data_dir: dir.join("data"),
         token: token.clone(),
         build: BUILD.into(),

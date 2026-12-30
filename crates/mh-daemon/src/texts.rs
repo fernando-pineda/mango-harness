@@ -1,8 +1,16 @@
 use mh_i18n::Text;
 
 pub const NO_ADDRESS: Text = Text::new(
-    "Your phone cannot reach this daemon. Add the tailnet address to `bind` or set `public_url` in daemon.toml.",
-    "Tu teléfono no puede llegar a este daemon. Agrega la dirección del tailnet a `bind` o define `public_url` en daemon.toml.",
+    "Tailscale is not connected on this computer. Open or install Tailscale, sign in, and try again.",
+    "Tailscale no está conectado en esta computadora. Abre o instala Tailscale, inicia sesión y vuelve a intentarlo.",
+);
+pub const TAILSCALE_NOT_CONNECTED: Text = Text::new(
+    "Tailscale is installed but not connected. Open Tailscale and sign in on this computer, then try again.",
+    "Tailscale está instalado pero no está conectado. Abre Tailscale e inicia sesión en esta computadora, y vuelve a intentarlo.",
+);
+pub const TAILSCALE_BIND_FAILED: Text = Text::new(
+    "Tailscale is connected, but this port could not be opened. Close any other app using it or set public_url in daemon.toml.",
+    "Tailscale está conectado, pero no se pudo abrir este puerto. Cierra otra app que lo use o define public_url en daemon.toml.",
 );
 pub const PHONE_CANNOT_PAIR: Text = Text::new(
     "A paired phone cannot pair another one. Do it from the computer.",

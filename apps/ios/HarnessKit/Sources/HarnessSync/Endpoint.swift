@@ -32,9 +32,10 @@ public struct PairingLink: Equatable, Sendable {
     public init?(_ text: String) {
         guard
             let link = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-            link.scheme == "mangoharness", link.host == "connect",
+            link.scheme?.lowercased() == "mangoharness", link.host?.lowercased() == "connect",
             let daemon = link.value(of: "url").flatMap(URL.init(string:)),
-            ["http", "https"].contains(daemon.scheme), daemon.host() != nil,
+            daemon.scheme.map({ ["http", "https"].contains($0.lowercased()) }) == true,
+            daemon.host() != nil,
             let code = link.value(of: "code"), !code.isEmpty
         else { return nil }
         self.daemon = daemon

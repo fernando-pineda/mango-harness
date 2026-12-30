@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use mh_daemon::{Config, Daemon};
+use mh_daemon::{Config, Daemon, TailscaleMode};
 use reqwest::{Client, StatusCode};
 
 const TOKEN: &str = "only-for-the-tokens-test";
@@ -12,6 +12,7 @@ async fn an_agent_token_opens_its_own_tools_and_no_stream() {
     let config = Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
         public_url: None,
+        tailscale: TailscaleMode::Disabled,
         data_dir: dir.clone(),
         token: TOKEN.into(),
         build: "test-build".into(),

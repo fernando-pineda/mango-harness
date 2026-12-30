@@ -2246,3 +2246,91 @@ fn connectors_has_no_global_watchers_tab_or_editor() {
         );
     }
 }
+
+#[test]
+fn mobile_code_shows_endpoint_host_without_changing_tab_order() {
+    assert_eq!(
+        mobile::endpoint_host(
+            "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=4f1d2c3b"
+        )
+        .as_deref(),
+        Some("100.64.0.7:4870")
+    );
+    assert_eq!(
+        mobile::endpoint_host(
+            "mangoharness://connect?url=https%3A%2F%2Fmy-mac.tail1234.ts.net%2F&code=4f1d2c3b"
+        )
+        .as_deref(),
+        Some("my-mac.tail1234.ts.net")
+    );
+    assert_eq!(
+        mobile::endpoint_host("mangoharness://connect?url=HTTPS%3A%2F%2Fmac.ts.net%2F").as_deref(),
+        Some("mac.ts.net")
+    );
+    assert_eq!(mobile::endpoint_host("mangoharness://connect"), None);
+    assert_eq!(
+        mobile::endpoint_host("mangoharness://connect?url=javascript%3Aalert(1)"),
+        None
+    );
+    assert_eq!(mobile::endpoint_host("mangoharness://connect?url="), None);
+
+    let mut rt = at(SettingsSection::General);
+    press_on(&mut rt, "mobile-code", true);
+    assert!(rt.find("mobile-qr").is_some());
+    assert!(shows(&rt, "100.64.0.7:4870"));
+    let endpoint = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("mobile-endpoint"))
+        .expect("mobile-endpoint caption");
+    assert!(!endpoint.focusable);
+    assert!(rt.find("mobile-copy").is_some());
+
+    for _ in 0..2 {
+        assert!(focused(&rt).contains("mobile-popover"), "{}", focused(&rt));
+        press(&mut rt, Key::Tab);
+    }
+    assert!(focused(&rt).ends_with("mobile-copy"), "{}", focused(&rt));
+}
+
+#[test]
+fn phone_code_and_error_scenes_render_in_both_languages() {
+    let find_scene = |name: &str| {
+        crate::scenes::SCENES
+            .iter()
+            .find(|(scene, _)| *scene == name)
+            .map(|(_, apply)| *apply)
+            .unwrap_or_else(|| panic!("missing scene {name}"))
+    };
+    for lang in Lang::ALL {
+        for scene in ["settings-phone-code", "settings-phone-code-light"] {
+            let mut code_state = AppState::demo_in(lang);
+            find_scene(scene)(&mut code_state);
+            let mut code_rt =
+                Runtime::new(code_state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+            code_rt.frame(0.0);
+            assert!(code_rt.find("mobile-popover").is_some(), "{scene} {lang:?}");
+            assert!(code_rt.find("mobile-qr").is_some(), "{scene} {lang:?}");
+            assert!(shows(&code_rt, "100.64.0.7:4870"), "{scene} {lang:?}");
+            assert!(code_rt.find("mobile-copy").is_some(), "{scene} {lang:?}");
+            assert!(code_rt.find("mobile-retry").is_none(), "{scene} {lang:?}");
+        }
+
+        for scene in ["settings-phone-error", "settings-phone-error-light"] {
+            let mut err_state = AppState::demo_in(lang);
+            find_scene(scene)(&mut err_state);
+            let mut err_rt =
+                Runtime::new(err_state, app::view, (1440.0, 900.0), Env::new(true, 1.0));
+            err_rt.frame(0.0);
+            assert!(err_rt.find("mobile-popover").is_some(), "{scene} {lang:?}");
+            assert!(err_rt.find("mobile-qr").is_none(), "{scene} {lang:?}");
+            assert!(err_rt.find("mobile-copy").is_none(), "{scene} {lang:?}");
+            assert!(err_rt.find("mobile-retry").is_some(), "{scene} {lang:?}");
+            assert!(shows(&err_rt, texts::NO_CODE.get(lang)), "{scene} {lang:?}");
+            assert!(
+                shows(&err_rt, texts::NO_TAILSCALE_DEMO.get(lang)),
+                "{scene} {lang:?}"
+            );
+        }
+    }
+}

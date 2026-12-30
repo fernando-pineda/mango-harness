@@ -8,6 +8,7 @@ use mh_update::paths;
 use serde::Deserialize;
 
 use crate::auth;
+use crate::tailscale::TailscaleMode;
 use crate::update::UpdateConfig;
 
 pub const DEFAULT_PORT: u16 = 4870;
@@ -18,6 +19,7 @@ const QUIET: Duration = Duration::from_secs(60);
 pub struct Config {
     pub bind: Vec<SocketAddr>,
     pub public_url: Option<String>,
+    pub tailscale: TailscaleMode,
     pub data_dir: PathBuf,
     pub token: String,
     pub build: String,
@@ -91,11 +93,14 @@ impl Config {
                 }
             }
         };
+        let bind = file
+            .bind
+            .unwrap_or_else(|| vec![(Ipv4Addr::LOCALHOST, DEFAULT_PORT).into()]);
+        let tailscale = tailscale_mode_for(&bind, file.public_url.as_deref());
         Ok(Self {
-            bind: file
-                .bind
-                .unwrap_or_else(|| vec![(Ipv4Addr::LOCALHOST, DEFAULT_PORT).into()]),
+            bind,
             public_url: file.public_url,
+            tailscale,
             data_dir: file
                 .data_dir
                 .or_else(paths::data_dir)
@@ -107,6 +112,15 @@ impl Config {
             runtime: mh_runtime::Options::default(),
             push: file.push.map(PushSection::resolve).transpose()?,
         })
+    }
+}
+
+fn tailscale_mode_for(bind: &[SocketAddr], public_url: Option<&str>) -> TailscaleMode {
+    let has_explicit_remote_bind = bind.iter().any(|addr| !addr.ip().is_loopback());
+    if public_url.is_none() && !has_explicit_remote_bind {
+        TailscaleMode::Auto
+    } else {
+        TailscaleMode::Disabled
     }
 }
 
@@ -182,5 +196,36 @@ mod tests {
     #[test]
     fn a_misspelled_key_is_an_error() {
         assert!(toml::from_str::<ConfigFile>("binds = []").is_err());
+    }
+
+    #[test]
+    fn tailscale_auto_mode_respects_explicit_remote_bind_and_public_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode_for = |toml_text: &str| {
+            let path = dir.path().join("daemon.toml");
+            std::fs::write(&path, toml_text).unwrap();
+            let file = read(&path).unwrap();
+            let bind = file
+                .bind
+                .unwrap_or_else(|| vec![(Ipv4Addr::LOCALHOST, DEFAULT_PORT).into()]);
+            match tailscale_mode_for(&bind, file.public_url.as_deref()) {
+                TailscaleMode::Auto => "auto",
+                TailscaleMode::Disabled => "disabled",
+                TailscaleMode::Custom(_) => "custom",
+            }
+        };
+
+        assert_eq!(mode_for(""), "auto");
+        assert_eq!(mode_for(r#"bind = ["127.0.0.1:4870"]"#), "auto");
+        assert_eq!(mode_for(r#"bind = ["[::1]:4870"]"#), "auto");
+        assert_eq!(
+            mode_for(r#"bind = ["127.0.0.1:4870", "100.117.74.1:4870"]"#),
+            "disabled"
+        );
+        assert_eq!(mode_for(r#"bind = ["0.0.0.0:4870"]"#), "disabled");
+        assert_eq!(
+            mode_for(r#"public_url = "https://my-mac.tail1234.ts.net""#),
+            "disabled"
+        );
     }
 }

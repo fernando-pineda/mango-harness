@@ -83,6 +83,10 @@ pub const NO_CODE: Text = Text::new(
     "The code could not be created",
     "No se pudo crear el código",
 );
+pub const NO_TAILSCALE_DEMO: Text = Text::new(
+    "Tailscale is not connected on this computer. Open or install Tailscale, sign in, and try again.",
+    "Tailscale no está conectado en esta computadora. Abre o instala Tailscale, inicia sesión y vuelve a intentarlo.",
+);
 pub const QR: Text = Text::new(
     "QR code to connect the phone",
     "Código QR para conectar el teléfono",

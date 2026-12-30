@@ -92,8 +92,12 @@ pub async fn machines(State(app): State<Arc<App>>) -> Json<MachinesResponse> {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             build: app.build.clone(),
-            addrs: app.addrs.iter().map(ToString::to_string).collect(),
-            public_url: app.public_url.clone(),
+            addrs: app
+                .bound_addrs()
+                .into_iter()
+                .map(|addr| addr.to_string())
+                .collect(),
+            public_url: app.effective_public_url(),
             data_dir: app.data_dir.display().to_string(),
             started_at: app.started_at,
         },

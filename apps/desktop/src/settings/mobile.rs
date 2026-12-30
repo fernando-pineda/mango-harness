@@ -6,19 +6,20 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use rune::{Align, Color, Cx, El, Shape, Side, Tx, canvas, col, el};
 
 use super::drafts;
-use super::parts::{help, item, value};
+use super::parts::{help, item, line, value};
 use super::texts;
 use crate::app::AppState;
 use crate::theme::Tokens;
 use crate::ui::{
-    Button, ButtonKind, ButtonSize, POPOVER_GAP, POPOVERS, attach, dismissable, field_label, icons,
-    popover,
+    Button, ButtonKind, ButtonSize, POPOVER_GAP, POPOVERS, attach, caption_1_regular, dismissable,
+    field_label, icons, popover,
 };
 
 const TRIGGER: &str = "mobile-code";
 const POPOVER: &str = "mobile-popover";
 const RENEWAL_GAP_MS: i64 = 60_000;
 const WAITING_SIDE: f32 = 196.0;
+const POPOVER_TEXT_W: f32 = 272.0;
 const MODULE: f32 = 4.0;
 const QUIET_ZONE: i32 = 4;
 
@@ -82,8 +83,15 @@ pub fn code(s: &AppState, cx: &Cx<AppState>, t: &Tokens, pairing: &Pairing) -> E
             cx.wake_at_unix(renew_at);
             let renewal = (s.now_ms(cx) >= renew_at)
                 .then(|| el().key("mobile-renew").a11y_hidden().on_mount(request));
+            let endpoint = endpoint_host(link).map(|host| {
+                line(host, caption_1_regular().mono(), t.board.text_tertiary)
+                    .key("mobile-endpoint")
+                    .max_w(POPOVER_TEXT_W)
+                    .truncate()
+            });
             surface
                 .children(qr(t, link))
+                .children(endpoint)
                 .child(copy(t, link.clone()))
                 .children(renewal)
         }
@@ -115,11 +123,33 @@ fn refused(t: &Tokens, reason: &str) -> El {
         .self_start()
         .on_press(request);
     col()
-        .w(240.0)
+        .w(POPOVER_TEXT_W)
         .gap(8.0)
         .child(field_label(t, texts::NO_CODE.get(t.lang)))
         .child(help(reason, t))
         .child(retry)
+}
+
+pub(super) fn endpoint_host(link: &str) -> Option<String> {
+    let parsed = url::Url::parse(link).ok()?;
+    if parsed.scheme() != "mangoharness" || parsed.host_str() != Some("connect") {
+        return None;
+    }
+    let raw = parsed.query_pairs().find(|(k, _)| k == "url")?.1;
+    let endpoint = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(endpoint.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = endpoint.host_str()?;
+    let mut display = match endpoint.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let path = endpoint.path().trim_end_matches('/');
+    if !path.is_empty() {
+        display.push_str(path);
+    }
+    (!display.is_empty()).then_some(display)
 }
 
 fn qr(t: &Tokens, link: &str) -> Option<El> {

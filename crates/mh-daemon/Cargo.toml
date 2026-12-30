@@ -20,6 +20,7 @@ mh-core.workspace = true
 mh-curator.workspace = true
 mh-i18n.workspace = true
 mh-journeys.workspace = true
+mh-net.workspace = true
 mh-push.workspace = true
 mh-protocol.workspace = true
 mh-runtime.workspace = true
