@@ -51,7 +51,9 @@ pub use button::{
     Button, ButtonKind, ButtonSize, CloseSize, LinkButton, LinkKind, close_button, icon_button,
     shadowed,
 };
-pub use chat_tool::{ChatToolSpec, chat_tool_row};
+pub use chat_tool::{
+    ActivityGroupGlyph, ActivityGroupSpec, ChatToolSpec, activity_group_row, chat_tool_row,
+};
 pub use chip::{ChipColor, chip, chip_button};
 pub use composer::{
     composer_add, composer_card, composer_mic, composer_send, composer_stop, with_tokens,

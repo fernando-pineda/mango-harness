@@ -155,6 +155,98 @@ pub fn thought_for(lang: Lang, duration: &str) -> String {
     }
 }
 
+pub fn activity_group_primary(
+    lang: Lang,
+    tool_count: usize,
+    running_tool_count: usize,
+    failed_tool_count: usize,
+    thinking_count: usize,
+    active_thinking_count: usize,
+) -> String {
+    if tool_count > 0 && running_tool_count == tool_count && failed_tool_count == 0 {
+        match (lang, tool_count) {
+            (En, 1) => "Running 1 tool".into(),
+            (En, n) => format!("Running {n} tools"),
+            (Es, 1) => "Ejecutando 1 herramienta".into(),
+            (Es, n) => format!("Ejecutando {n} herramientas"),
+        }
+    } else if tool_count > 0 {
+        match (lang, tool_count) {
+            (En, 1) => "1 tool".into(),
+            (En, n) => format!("{n} tools"),
+            (Es, 1) => "1 herramienta".into(),
+            (Es, n) => format!("{n} herramientas"),
+        }
+    } else if active_thinking_count > 0 {
+        THINKING_ACTIVE.get(lang).to_owned()
+    } else {
+        activity_group_thoughts(lang, thinking_count)
+    }
+}
+
+pub fn activity_group_running(lang: Lang, running_count: usize) -> String {
+    match lang {
+        En => format!("{running_count} running"),
+        Es => format!("{running_count} en curso"),
+    }
+}
+
+pub fn activity_group_failed(lang: Lang, failed_count: usize) -> String {
+    match (lang, failed_count) {
+        (En, n) => format!("{n} failed"),
+        (Es, 1) => "1 falló".into(),
+        (Es, n) => format!("{n} fallaron"),
+    }
+}
+
+pub fn activity_group_thoughts(lang: Lang, thinking_count: usize) -> String {
+    match (lang, thinking_count) {
+        (En, 1) => "1 thought".into(),
+        (En, n) => format!("{n} thoughts"),
+        (Es, 1) => "1 pensamiento".into(),
+        (Es, n) => format!("{n} pensamientos"),
+    }
+}
+
+pub fn activity_group_a11y(
+    lang: Lang,
+    done_tools: usize,
+    failed_tools: usize,
+    running_tools: usize,
+    thinking_count: usize,
+    duration: Option<&str>,
+) -> String {
+    let prefix = match lang {
+        En => "Activity group",
+        Es => "Grupo de actividad",
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if done_tools > 0 {
+        parts.push(match (lang, done_tools) {
+            (En, n) => format!("{n} done"),
+            (Es, 1) => "1 lista".into(),
+            (Es, n) => format!("{n} listas"),
+        });
+    }
+    if failed_tools > 0 {
+        parts.push(activity_group_failed(lang, failed_tools));
+    }
+    if running_tools > 0 {
+        parts.push(activity_group_running(lang, running_tools));
+    }
+    if thinking_count > 0 {
+        parts.push(activity_group_thoughts(lang, thinking_count));
+    }
+    if let Some(dur) = duration {
+        parts.push(dur.to_owned());
+    }
+    if parts.is_empty() {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}, {}", parts.join(", "))
+    }
+}
+
 pub fn default_tool_title(lang: Lang, kind: mh_protocol::chat::ActivityKind) -> &'static str {
     use mh_protocol::chat::ActivityKind;
     match kind {

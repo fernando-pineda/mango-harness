@@ -678,7 +678,7 @@ pub mod scenes {
         s.shell.working.agent_elapsed = 6.4;
         s.edit_offline(|state| {
             if let Some(milo) = state.agents.agents.iter_mut().find(|a| a.id == "milo") {
-                milo.tool_count = 3;
+                milo.tool_count = 7;
                 milo.thinking_count = 2;
                 milo.activity_rev = 5;
             }
@@ -720,17 +720,30 @@ pub mod scenes {
                         after_message: Some("milo-1".into()),
                     },
                     AgentToolCall {
-                        id: "tc-2".into(),
-                        kind: ActivityKind::Running,
-                        title: "run_command".into(),
-                        target: Some(texts::DEMO_TOOL_GRADLE_TARGET.get(lang).into()),
+                        id: "tc-4".into(),
+                        kind: ActivityKind::Searching,
+                        title: "search".into(),
+                        target: Some("AndroidManifest.xml".into()),
                         targets: Vec::new(),
-                        detail: Some("./gradlew :app:assembleRelease --stacktrace".into()),
+                        detail: None,
                         output: None,
-                        status: ToolCallStatus::Running,
-                        started_at: mh_fixtures::NOW_MS - 6_400,
-                        finished_at: None,
-                        after_message: Some("milo-2".into()),
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 13_800,
+                        finished_at: Some(mh_fixtures::NOW_MS - 13_100),
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-5".into(),
+                        kind: ActivityKind::Editing,
+                        title: "edit_file".into(),
+                        target: Some("signing.properties".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 13_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 12_200),
+                        after_message: Some("milo-1".into()),
                     },
                     AgentToolCall {
                         id: "tc-3".into(),
@@ -745,14 +758,50 @@ pub mod scenes {
                         finished_at: Some(mh_fixtures::NOW_MS - 11_400),
                         after_message: Some("milo-1".into()),
                     },
+                    AgentToolCall {
+                        id: "tc-6".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("gradle.properties".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 8_200,
+                        finished_at: Some(mh_fixtures::NOW_MS - 7_500),
+                        after_message: Some("milo-2".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-7".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some("bundletool-check".into()),
+                        targets: Vec::new(),
+                        detail: Some("./gradlew :app:validateSigning".into()),
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 7_400,
+                        finished_at: Some(mh_fixtures::NOW_MS - 6_600),
+                        after_message: Some("milo-2".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-2".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some(texts::DEMO_TOOL_GRADLE_TARGET.get(lang).into()),
+                        targets: Vec::new(),
+                        detail: Some("./gradlew :app:assembleRelease --stacktrace".into()),
+                        output: None,
+                        status: ToolCallStatus::Running,
+                        started_at: mh_fixtures::NOW_MS - 6_400,
+                        finished_at: None,
+                        after_message: Some("milo-2".into()),
+                    },
                 ],
                 subagents_count: 2,
                 revision: 5,
             },
         );
-        s.panel.activity.toggle_thinking("milo:th-1".into());
-        s.panel.activity.toggle_tool("milo:tc-1".into());
-        s.panel.activity.toggle_tool("milo:tc-3".into());
     }
 
     pub fn bot_group_working(s: &mut AppState) {

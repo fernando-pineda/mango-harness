@@ -723,25 +723,51 @@ fn deployed_agent_chat_renders_collapsible_thinking_tools_and_load_older_but_bot
         );
     });
     ui.click(&list::row_key("milo"));
+    let settled_grp = "grp:6:milo-1:t:th-done";
+    let live_grp = "grp:6:milo-2:c:tc-run";
+    let settled_head = format!("agent-group-{settled_grp}");
+    let live_head = format!("agent-group-{live_grp}");
     assert!(ui.shows("load-older-agent-milo"));
-    assert!(ui.shows("agent-thinking-th-done"));
-    assert!(ui.shows("agent-thinking-th-active"));
-    assert!(ui.shows("agent-tool-tc-read"));
-    assert!(ui.shows("agent-tool-tc-run"));
-    assert!(ui.shows("agent-tool-tc-fail"));
+    assert!(ui.shows(&settled_head));
+    assert!(ui.shows(&live_head));
     assert!(ui.shows("agent-composer-subagents-milo"));
 
-    // Collapsed by default: reasoning text and tool details stay hidden until clicked
+    // Settled group starts collapsed: inner rows stay hidden until expanded
+    assert!(!ui.shows("agent-thinking-th-done"));
+    assert!(!ui.shows("agent-tool-tc-read"));
+    assert!(!ui.shows("agent-tool-tc-fail"));
+    // All-live group auto-expands so live items stay visible immediately
+    assert!(ui.shows("agent-tool-tc-run"));
+    assert!(ui.shows("agent-thinking-th-active"));
+
+    let summary_text = drawn_text(&ui);
+    assert!(
+        summary_text.contains("Load older messages"),
+        "{summary_text}"
+    );
+    assert!(summary_text.contains("2 tools"), "{summary_text}");
+    assert!(summary_text.contains("1 failed"), "{summary_text}");
+    assert!(summary_text.contains("1 thought"), "{summary_text}");
+    assert!(summary_text.contains("3.4s"), "{summary_text}");
+    assert!(summary_text.contains("Running 1 tool"), "{summary_text}");
+    assert!(summary_text.contains("Thinking"), "{summary_text}");
+    assert!(
+        !summary_text.contains("ACP") && !summary_text.contains("acp:"),
+        "{summary_text}"
+    );
+
+    // Expanding settled group reveals inner rows (still collapsed individually)
+    ui.click(&settled_head);
+    assert!(ui.shows("agent-thinking-th-done"));
+    assert!(ui.shows("agent-tool-tc-read"));
+    assert!(ui.shows("agent-tool-tc-fail"));
     assert!(!ui.shows("agent-thinking-th-done-body"));
     assert!(!ui.shows("agent-tool-tc-read-details"));
     assert!(!ui.shows("agent-tool-tc-fail-details"));
 
     let text = drawn_text(&ui);
-    assert!(text.contains("Load older messages"), "{text}");
     assert!(text.contains("Thought for 2.4s"), "{text}");
-    assert!(text.contains("Thinking"), "{text}");
     assert!(text.contains("build.gradle.kts"), "{text}");
-    assert!(!text.contains("ACP") && !text.contains("acp:"), "{text}");
 
     // Clicking thinking row expands reasoning text and clicking again collapses it
     ui.click("agent-thinking-th-done");
@@ -764,15 +790,19 @@ fn deployed_agent_chat_renders_collapsible_thinking_tools_and_load_older_but_bot
     assert!(ui.shows("agent-tool-tc-fail-details"));
     assert!(drawn_text(&ui).contains("missing v3 block"));
 
-    // Spanish localization updates thinking labels cleanly
+    // Spanish localization updates group and thinking labels cleanly
     ui.update(|s| {
         s.edit_offline(|state| state.settings.general.language = "es".into());
     });
     let es_text = drawn_text(&ui);
+    assert!(es_text.contains("2 herramientas"), "{es_text}");
+    assert!(es_text.contains("1 falló"), "{es_text}");
+    assert!(es_text.contains("1 pensamiento"), "{es_text}");
+    assert!(es_text.contains("Ejecutando 1 herramienta"), "{es_text}");
     assert!(es_text.contains("Pensó durante 2.4s"), "{es_text}");
     assert!(es_text.contains("Pensando"), "{es_text}");
 
-    // Bot chats stay clean: no tool calls, no thinking rows, no subagents/steps pills
+    // Bot chats stay clean: no tool calls, no thinking rows, no groups, no subagents/steps pills
     let mut bot_ui = Harness::new(|s| {
         s.panel.bots.tab = super::super::bots::PanelTab::Bots;
         s.panel.bots.open_bot("bot-sol".into());
@@ -788,29 +818,667 @@ fn deployed_agent_chat_renders_collapsible_thinking_tools_and_load_older_but_bot
                     active: false,
                     after_message: None,
                 }],
-                tool_calls: vec![AgentToolCall {
-                    id: "bot-tc".into(),
-                    kind: ActivityKind::Running,
-                    title: "bash".into(),
-                    target: Some("ls".into()),
-                    targets: Vec::new(),
-                    detail: None,
-                    output: None,
-                    status: ToolCallStatus::Done,
-                    started_at: mh_fixtures::NOW_MS - 2_000,
-                    finished_at: Some(mh_fixtures::NOW_MS - 1_000),
-                    after_message: None,
-                }],
+                tool_calls: vec![
+                    AgentToolCall {
+                        id: "bot-tc-1".into(),
+                        kind: ActivityKind::Running,
+                        title: "bash".into(),
+                        target: Some("ls".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 2_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 1_000),
+                        after_message: None,
+                    },
+                    AgentToolCall {
+                        id: "bot-tc-2".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read".into(),
+                        target: Some("README.md".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 900,
+                        finished_at: Some(mh_fixtures::NOW_MS - 500),
+                        after_message: None,
+                    },
+                ],
                 subagents_count: 1,
                 revision: 1,
             },
         );
     });
     assert!(!bot_ui.shows("agent-thinking-bot-th"));
-    assert!(!bot_ui.shows("agent-tool-bot-tc"));
+    assert!(!bot_ui.shows("agent-tool-bot-tc-1"));
+    assert!(!bot_ui.shows("agent-tool-bot-tc-2"));
+    assert!(
+        !bot_ui.0.elements().iter().any(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-group-"))
+        }),
+        "bot chats must never render activity groups"
+    );
     assert!(!bot_ui.shows("agent-composer-subagents"));
     assert!(!bot_ui.shows("agent-composer-progress"));
     let _ = &mut bot_ui;
+}
+
+#[test]
+fn activity_grouping_boundaries_singletons_and_unloaded_anchors() {
+    use super::super::drawer::{ActivityItemRef, TimelineEntry, build_timeline};
+    use mh_protocol::agents::{AgentCompletionNotice, RunStatus, ScheduledRunNotice};
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
+    let make_tool = |id: &str, started_at: i64, after: Option<&str>| AgentToolCall {
+        id: id.into(),
+        kind: ActivityKind::Reading,
+        title: "read_file".into(),
+        target: Some(format!("{id}.rs")),
+        targets: Vec::new(),
+        detail: None,
+        output: None,
+        status: ToolCallStatus::Done,
+        started_at,
+        finished_at: Some(started_at + 100),
+        after_message: after.map(str::to_owned),
+    };
+    let make_think = |id: &str, started_at: i64, after: Option<&str>| AgentThinkingSegment {
+        id: id.into(),
+        text: "thinking".into(),
+        started_at,
+        finished_at: Some(started_at + 100),
+        active: false,
+        after_message: after.map(str::to_owned),
+    };
+
+    let mut base = mh_fixtures::demo().agents.agents[0].clone();
+    base.task = "Initial task".into();
+    base.answer = String::new();
+    base.inspector = Some(mh_protocol::agents::Inspector::Task {
+        note: "Fallback note".into(),
+    });
+    let mut sched = message("m-sched", AgentMessageSender::Chief, "");
+    sched.scheduled_run = Some(ScheduledRunNotice {
+        task_id: "t1".into(),
+        task_name: "Nightly".into(),
+        run_id: "r1".into(),
+        status: RunStatus::Done,
+        at: 100,
+    });
+    let mut comp = message("m-comp", AgentMessageSender::Chief, "");
+    comp.agent_completion = Some(AgentCompletionNotice {
+        agent_id: "sub-1".into(),
+        agent_name: "Sub".into(),
+        folder: "proj".into(),
+        task: "Check".into(),
+        status: RunStatus::Done,
+        duration_ms: Some(1_000),
+        pr_number: None,
+        pr_url: None,
+        summary: "ok".into(),
+        at: 200,
+    });
+    let mut err_msg = message("m-err", AgentMessageSender::Agent, "");
+    err_msg.error = Some("boom".into());
+    base.messages = vec![
+        message("m-owner", AgentMessageSender::Owner, "hi"),
+        message("m-chief", AgentMessageSender::Chief, "go"),
+        sched,
+        comp,
+        err_msg,
+        message("m-agent", AgentMessageSender::Agent, "done"),
+    ];
+    base.status = Status::Done;
+
+    let act = AgentActivityResponse {
+        agent_id: base.id.clone(),
+        thinking: vec![
+            make_think("th-solo", 500, Some("m-owner")),
+            make_think("th-h3", 300, Some("unloaded-b")),
+        ],
+        tool_calls: vec![
+            // Different unloaded anchors in head must never merge
+            make_tool("tc-h1", 100, Some("unloaded-a")),
+            make_tool("tc-h2", 200, Some("unloaded-a")),
+            make_tool("tc-h4", 400, Some("unloaded-c")),
+            // Single tool call stays standalone
+            make_tool("tc-solo", 600, Some("m-chief")),
+            // Separate groups broken by scheduled_run, completion, and error messages
+            make_tool("tc-s1", 700, Some("m-sched")),
+            make_tool("tc-s2", 800, Some("m-sched")),
+            make_tool("tc-c1", 900, Some("m-comp")),
+            make_tool("tc-c2", 1000, Some("m-comp")),
+            make_tool("tc-e1", 1100, Some("m-err")),
+            make_tool("tc-e2", 1200, Some("m-err")),
+        ],
+        subagents_count: 0,
+        revision: 1,
+    };
+
+    let (timeline, _) = build_timeline(&base, Some(&act), true, true);
+    assert!(matches!(timeline[0], TimelineEntry::Task));
+    // Head: [unloaded-a (2 -> group), unloaded-b (1 -> thinking), unloaded-c (1 -> tool)]
+    match &timeline[1] {
+        TimelineEntry::ActivityGroup(g) => {
+            assert_eq!(g.id, "grp:10:unloaded-a:c:tc-h1");
+            assert_eq!(
+                g.items,
+                vec![ActivityItemRef::ToolCall(0), ActivityItemRef::ToolCall(1)]
+            );
+        }
+        other => panic!("expected unloaded-a group, got {other:?}"),
+    }
+    assert_eq!(timeline[2], TimelineEntry::Thinking(1));
+    assert_eq!(timeline[3], TimelineEntry::ToolCall(2));
+    assert_eq!(timeline[4], TimelineEntry::Message(0)); // m-owner
+    assert_eq!(timeline[5], TimelineEntry::Thinking(0)); // single thinking stays standalone
+    assert_eq!(timeline[6], TimelineEntry::Message(1)); // m-chief
+    assert_eq!(timeline[7], TimelineEntry::ToolCall(3)); // single tool stays standalone
+    assert_eq!(timeline[8], TimelineEntry::Message(2)); // m-sched
+    assert!(matches!(
+        &timeline[9],
+        TimelineEntry::ActivityGroup(g) if g.id == "grp:7:m-sched:c:tc-s1"
+    ));
+    assert_eq!(timeline[10], TimelineEntry::Message(3)); // m-comp
+    assert!(matches!(
+        &timeline[11],
+        TimelineEntry::ActivityGroup(g) if g.id == "grp:6:m-comp:c:tc-c1"
+    ));
+    assert_eq!(timeline[12], TimelineEntry::Message(4)); // m-err
+    assert!(matches!(
+        &timeline[13],
+        TimelineEntry::ActivityGroup(g) if g.id == "grp:5:m-err:c:tc-e1"
+    ));
+    assert_eq!(timeline[14], TimelineEntry::Message(5)); // m-agent
+    assert_eq!(timeline.len(), 15);
+
+    // Task, Answer, and Note also frame and break head activity cleanly
+    let mut fallback_only = base.clone();
+    fallback_only.messages.clear();
+    fallback_only.answer = "Final answer".into();
+    let fallback_act = AgentActivityResponse {
+        agent_id: fallback_only.id.clone(),
+        thinking: Vec::new(),
+        tool_calls: vec![make_tool("tc-a", 10, None), make_tool("tc-b", 20, None)],
+        subagents_count: 0,
+        revision: 1,
+    };
+    let (fb_timeline, fb_note) = build_timeline(&fallback_only, Some(&fallback_act), true, true);
+    assert_eq!(fb_note, Some("Fallback note"));
+    assert_eq!(fb_timeline.len(), 4);
+    assert!(matches!(fb_timeline[0], TimelineEntry::Task));
+    assert!(matches!(
+        &fb_timeline[1],
+        TimelineEntry::ActivityGroup(g) if g.id == "grp:-:c:tc-a"
+    ));
+    assert!(matches!(fb_timeline[2], TimelineEntry::Answer));
+    assert!(matches!(fb_timeline[3], TimelineEntry::Note));
+}
+
+#[test]
+fn activity_group_duration_merges_intervals_and_respects_effective_status() {
+    use super::super::drawer::{
+        ActivityItemRef, effective_thinking_active, effective_tool_status, group_duration_ms,
+    };
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
+    assert_eq!(
+        effective_tool_status(ToolCallStatus::Running, Status::Running),
+        ToolCallStatus::Running
+    );
+    assert_eq!(
+        effective_tool_status(ToolCallStatus::Running, Status::Failed),
+        ToolCallStatus::Failed
+    );
+    assert_eq!(
+        effective_tool_status(ToolCallStatus::Running, Status::Done),
+        ToolCallStatus::Done
+    );
+    assert_eq!(
+        effective_tool_status(ToolCallStatus::Failed, Status::Done),
+        ToolCallStatus::Failed
+    );
+    assert!(effective_thinking_active(true, Status::Planning));
+    assert!(!effective_thinking_active(true, Status::Done));
+    assert!(!effective_thinking_active(true, Status::Failed));
+
+    let act = AgentActivityResponse {
+        agent_id: "milo".into(),
+        thinking: vec![AgentThinkingSegment {
+            id: "th-1".into(),
+            text: "hmm".into(),
+            started_at: 1_000,
+            finished_at: Some(2_500),
+            active: false,
+            after_message: None,
+        }],
+        tool_calls: vec![
+            // Overlaps th-1 [1_000, 2_500] and touches tc-2 [4_000, 5_000]
+            AgentToolCall {
+                id: "tc-1".into(),
+                kind: ActivityKind::Reading,
+                title: "read".into(),
+                target: None,
+                targets: Vec::new(),
+                detail: None,
+                output: None,
+                status: ToolCallStatus::Done,
+                started_at: 1_500,
+                finished_at: Some(4_000),
+                after_message: None,
+            },
+            AgentToolCall {
+                id: "tc-2".into(),
+                kind: ActivityKind::Editing,
+                title: "edit".into(),
+                target: None,
+                targets: Vec::new(),
+                detail: None,
+                output: None,
+                status: ToolCallStatus::Done,
+                started_at: 4_000,
+                finished_at: Some(5_000),
+                after_message: None,
+            },
+            // Disjoint sequential interval [7_000, 8_500] (gap [5_000, 7_000] excluded)
+            AgentToolCall {
+                id: "tc-3".into(),
+                kind: ActivityKind::Running,
+                title: "run".into(),
+                target: None,
+                targets: Vec::new(),
+                detail: None,
+                output: None,
+                status: ToolCallStatus::Running,
+                started_at: 7_000,
+                finished_at: Some(8_500),
+                after_message: None,
+            },
+            // Missing started_at produces None alone
+            AgentToolCall {
+                id: "tc-zero".into(),
+                kind: ActivityKind::Reading,
+                title: "zero".into(),
+                target: None,
+                targets: Vec::new(),
+                detail: None,
+                output: None,
+                status: ToolCallStatus::Done,
+                started_at: 0,
+                finished_at: Some(500),
+                after_message: None,
+            },
+        ],
+        subagents_count: 0,
+        revision: 1,
+    };
+    let items = [
+        ActivityItemRef::Thinking(0),
+        ActivityItemRef::ToolCall(0),
+        ActivityItemRef::ToolCall(1),
+        ActivityItemRef::ToolCall(2),
+    ];
+    // Settled: [1_000, 5_000] (4_000) + [7_000, 8_500] (1_500) = 5_500ms
+    assert_eq!(
+        group_duration_ms(&act, &items, 10_000, Status::Done),
+        Some(5_500)
+    );
+    // Live: tc-3 extends to now_ms=10_000 -> [1_000, 5_000] (4_000) + [7_000, 10_000] (3_000) = 7_000ms
+    assert_eq!(
+        group_duration_ms(&act, &items, 10_000, Status::Running),
+        Some(7_000)
+    );
+    assert_eq!(
+        group_duration_ms(&act, &[ActivityItemRef::ToolCall(3)], 10_000, Status::Done),
+        None
+    );
+}
+
+#[test]
+fn activity_group_keyboard_toggle_preserves_inner_expand_state_and_prunes_overrides() {
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
+    let grp_head = "agent-group-grp:6:milo-1:t:th-k";
+    let mut ui = Harness::new(|s| {
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.status = Status::Done;
+            milo.tool_count = 1;
+            milo.thinking_count = 1;
+            milo.activity_rev = 2;
+        });
+        s.panel.activity.seed(
+            "milo",
+            AgentActivityResponse {
+                agent_id: "milo".into(),
+                thinking: vec![AgentThinkingSegment {
+                    id: "th-k".into(),
+                    text: "Keyboard thought detail".into(),
+                    started_at: mh_fixtures::NOW_MS - 3_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - 2_000),
+                    active: false,
+                    after_message: Some("milo-1".into()),
+                }],
+                tool_calls: vec![AgentToolCall {
+                    id: "tc-k".into(),
+                    kind: ActivityKind::Reading,
+                    title: "read_file".into(),
+                    target: Some("  ".into()),
+                    targets: vec!["   ".into(), "  Cargo.toml  ".into()],
+                    detail: Some("Read workspace manifest".into()),
+                    output: Some("ok".into()),
+                    status: ToolCallStatus::Done,
+                    started_at: mh_fixtures::NOW_MS - 1_900,
+                    finished_at: Some(mh_fixtures::NOW_MS - 1_200),
+                    after_message: Some("milo-1".into()),
+                }],
+                subagents_count: 0,
+                revision: 2,
+            },
+        );
+    });
+    ui.click(&list::row_key("milo"));
+    assert!(ui.shows(grp_head));
+    assert!(!ui.shows("agent-thinking-th-k"));
+
+    // Toggle via keyboard Enter
+    ui.0.update(|_, tx| tx.focus(grp_head, true));
+    ui.0.frame(1.0);
+    ui.press(Key::Enter);
+    assert!(ui.shows("agent-thinking-th-k"));
+    assert!(ui.shows("agent-tool-tc-k"));
+    // Whitespace target falls back to trimmed entry from tc.targets; blank/duplicate chips are omitted
+    let k_text = drawn_text(&ui);
+    assert!(k_text.contains("Cargo.toml"), "{k_text}");
+    assert_eq!(k_text.matches("Cargo.toml").count(), 1, "{k_text}");
+
+    // Expand both inner rows, collapse the group with Enter, re-expand with Enter: inner state persists
+    ui.click("agent-thinking-th-k");
+    ui.click("agent-tool-tc-k");
+    assert!(ui.shows("agent-thinking-th-k-body"));
+    assert!(ui.shows("agent-tool-tc-k-details"));
+    ui.0.update(|_, tx| tx.focus(grp_head, true));
+    ui.0.frame(1.0);
+    ui.press(Key::Enter);
+    assert!(!ui.shows("agent-thinking-th-k"));
+    assert!(!ui.shows("agent-tool-tc-k"));
+    ui.press(Key::Enter);
+    assert!(ui.shows("agent-thinking-th-k-body"));
+    assert!(ui.shows("agent-tool-tc-k-details"));
+
+    // prune_if_needed removes evicted agent's group_overrides alongside tool/thinking toggles
+    let mut cache = super::super::activity::ActivityState::default();
+    for i in 0..26 {
+        let id = format!("ag-{i}");
+        cache.seed(
+            id.clone(),
+            AgentActivityResponse {
+                agent_id: id.clone(),
+                revision: 1,
+                ..AgentActivityResponse::default()
+            },
+        );
+        cache.toggle_tool(format!("{id}:tc"));
+        cache.toggle_thinking(format!("{id}:th"));
+        cache.set_group_override(format!("{id}:grp"), true);
+    }
+    cache.prune_if_needed("ag-25");
+    assert!(!cache.is_tool_expanded("ag-0:tc"));
+    assert!(!cache.is_thinking_expanded("ag-0:th"));
+    assert_eq!(cache.group_override("ag-0:grp"), None);
+    assert_eq!(cache.group_override("ag-25:grp"), Some(true));
+}
+
+#[test]
+fn activity_group_active_pinned_live_settles_and_all_live_collapses_on_click() {
+    use mh_protocol::chat::ActivityKind;
+    use mh_protocol::history::{
+        AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+    };
+
+    let mixed_head = "agent-group-grp:6:milo-1:c:tc-done-1";
+    let all_live_head = "agent-group-grp:6:milo-2:t:th-zero";
+    let mut ui = Harness::new(|s| {
+        s.shell.working.agent_elapsed = 5.0;
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.status = Status::Running;
+            milo.tool_count = 3;
+            milo.thinking_count = 2;
+            milo.activity_rev = 3;
+        });
+        s.panel.activity.seed(
+            "milo",
+            AgentActivityResponse {
+                agent_id: "milo".into(),
+                thinking: vec![
+                    AgentThinkingSegment {
+                        id: "th-live-1".into(),
+                        text: "Checking output".into(),
+                        started_at: mh_fixtures::NOW_MS - 1_200,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-1".into()),
+                    },
+                    // started_at == 0 must not fabricate "0.0s"
+                    AgentThinkingSegment {
+                        id: "th-zero".into(),
+                        text: "No timestamp".into(),
+                        started_at: 0,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-2".into()),
+                    },
+                ],
+                tool_calls: vec![
+                    AgentToolCall {
+                        id: "tc-done-1".into(),
+                        kind: ActivityKind::Reading,
+                        title: "read_file".into(),
+                        target: Some("a.rs".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Done,
+                        started_at: mh_fixtures::NOW_MS - 4_000,
+                        finished_at: Some(mh_fixtures::NOW_MS - 3_500),
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentToolCall {
+                        id: "tc-live-2".into(),
+                        kind: ActivityKind::Running,
+                        title: "run_command".into(),
+                        target: Some("cargo".into()),
+                        targets: Vec::new(),
+                        detail: None,
+                        output: None,
+                        status: ToolCallStatus::Running,
+                        started_at: mh_fixtures::NOW_MS - 2_000,
+                        finished_at: None,
+                        after_message: Some("milo-2".into()),
+                    },
+                ],
+                subagents_count: 0,
+                revision: 3,
+            },
+        );
+    });
+    ui.click(&list::row_key("milo"));
+
+    // Mixed group (settled prefix + live tail): collapsed summary + ONLY live item pinned underneath
+    assert!(ui.shows(mixed_head));
+    assert!(!ui.shows("agent-tool-tc-done-1"));
+    assert!(ui.shows("agent-thinking-th-live-1"));
+
+    // All-live group auto-expands; th-zero does not fabricate "0.0s"
+    assert!(ui.shows(all_live_head));
+    assert!(ui.shows("agent-tool-tc-live-2"));
+    assert!(ui.shows("agent-thinking-th-zero"));
+    assert!(!drawn_text(&ui).contains("0.0s"), "{}", drawn_text(&ui));
+
+    // Clicking mixed group expands settled prefix as well; clicking again restores pinned-only view
+    ui.click(mixed_head);
+    assert!(ui.shows("agent-tool-tc-done-1"));
+    assert!(ui.shows("agent-thinking-th-live-1"));
+    ui.click(mixed_head);
+    assert!(!ui.shows("agent-tool-tc-done-1"));
+    assert!(ui.shows("agent-thinking-th-live-1"));
+
+    // All-live group collapses cleanly on click
+    ui.click(all_live_head);
+    assert!(!ui.shows("agent-tool-tc-live-2"));
+    assert!(!ui.shows("agent-thinking-th-zero"));
+
+    // Without a manual override, an active mixed group auto-collapses to 1 summary row when the agent settles
+    let mut settling_ui = Harness::new(|s| {
+        s.shell.working.agent_elapsed = 5.0;
+        s.edit_offline(|state| {
+            let milo = agent(&mut state.agents, "milo");
+            milo.status = Status::Running;
+            milo.tool_count = 1;
+            milo.thinking_count = 2;
+            milo.activity_rev = 3;
+            // Add a third message so standalone th-zero can also be verified
+            milo.messages.push(message(
+                "milo-3",
+                AgentMessageSender::Agent,
+                "Standalone check",
+            ));
+        });
+        s.panel.activity.seed(
+            "milo",
+            AgentActivityResponse {
+                agent_id: "milo".into(),
+                thinking: vec![
+                    AgentThinkingSegment {
+                        id: "th-live-1".into(),
+                        text: "Checking output".into(),
+                        started_at: mh_fixtures::NOW_MS - 1_200,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-1".into()),
+                    },
+                    AgentThinkingSegment {
+                        id: "th-solo-zero".into(),
+                        text: "No timestamp".into(),
+                        started_at: 0,
+                        finished_at: None,
+                        active: true,
+                        after_message: Some("milo-3".into()),
+                    },
+                ],
+                tool_calls: vec![AgentToolCall {
+                    id: "tc-done-1".into(),
+                    kind: ActivityKind::Reading,
+                    title: "read_file".into(),
+                    target: Some("a.rs".into()),
+                    targets: Vec::new(),
+                    detail: None,
+                    output: None,
+                    status: ToolCallStatus::Done,
+                    started_at: mh_fixtures::NOW_MS - 4_000,
+                    finished_at: Some(mh_fixtures::NOW_MS - 3_500),
+                    after_message: Some("milo-1".into()),
+                }],
+                subagents_count: 0,
+                revision: 3,
+            },
+        );
+    });
+    settling_ui.click(&list::row_key("milo"));
+    assert!(settling_ui.shows(mixed_head));
+    assert!(!settling_ui.shows("agent-tool-tc-done-1"));
+    assert!(settling_ui.shows("agent-thinking-th-live-1"));
+    assert!(settling_ui.shows("agent-thinking-th-solo-zero"));
+    assert!(
+        !drawn_text(&settling_ui).contains("0.0s"),
+        "{}",
+        drawn_text(&settling_ui)
+    );
+    replace(&mut settling_ui, "milo", |milo| milo.status = Status::Done);
+    assert!(settling_ui.shows(mixed_head));
+    assert!(!settling_ui.shows("agent-tool-tc-done-1"));
+    assert!(!settling_ui.shows("agent-thinking-th-live-1"));
+}
+
+#[test]
+fn activity_group_localization_en_and_es_singular_and_plural() {
+    use super::super::texts;
+    use mh_i18n::Lang::{En, Es};
+
+    // Running-only tools
+    assert_eq!(
+        texts::activity_group_primary(En, 1, 1, 0, 0, 0),
+        "Running 1 tool"
+    );
+    assert_eq!(
+        texts::activity_group_primary(En, 3, 3, 0, 0, 0),
+        "Running 3 tools"
+    );
+    assert_eq!(
+        texts::activity_group_primary(Es, 1, 1, 0, 0, 0),
+        "Ejecutando 1 herramienta"
+    );
+    assert_eq!(
+        texts::activity_group_primary(Es, 3, 3, 0, 0, 0),
+        "Ejecutando 3 herramientas"
+    );
+
+    // Mixed / settled tools
+    assert_eq!(texts::activity_group_primary(En, 1, 0, 0, 1, 0), "1 tool");
+    assert_eq!(texts::activity_group_primary(En, 4, 1, 1, 1, 0), "4 tools");
+    assert_eq!(
+        texts::activity_group_primary(Es, 1, 0, 0, 1, 0),
+        "1 herramienta"
+    );
+    assert_eq!(
+        texts::activity_group_primary(Es, 4, 1, 1, 1, 0),
+        "4 herramientas"
+    );
+
+    // Thinking-only groups
+    assert_eq!(texts::activity_group_primary(En, 0, 0, 0, 2, 1), "Thinking");
+    assert_eq!(texts::activity_group_primary(Es, 0, 0, 0, 2, 1), "Pensando");
+    assert_eq!(
+        texts::activity_group_primary(En, 0, 0, 0, 2, 0),
+        "2 thoughts"
+    );
+    assert_eq!(
+        texts::activity_group_primary(Es, 0, 0, 0, 2, 0),
+        "2 pensamientos"
+    );
+
+    // Badges
+    assert_eq!(texts::activity_group_running(En, 2), "2 running");
+    assert_eq!(texts::activity_group_running(Es, 2), "2 en curso");
+    assert_eq!(texts::activity_group_failed(En, 1), "1 failed");
+    assert_eq!(texts::activity_group_failed(Es, 1), "1 falló");
+    assert_eq!(texts::activity_group_failed(Es, 2), "2 fallaron");
+    assert_eq!(texts::activity_group_thoughts(En, 1), "1 thought");
+    assert_eq!(texts::activity_group_thoughts(Es, 1), "1 pensamiento");
+
+    // Accessible summaries
+    assert_eq!(
+        texts::activity_group_a11y(En, 2, 1, 1, 1, Some("4.2s")),
+        "Activity group, 2 done, 1 failed, 1 running, 1 thought, 4.2s"
+    );
+    assert_eq!(
+        texts::activity_group_a11y(Es, 1, 1, 2, 2, None),
+        "Grupo de actividad, 1 lista, 1 falló, 2 en curso, 2 pensamientos"
+    );
 }
 
 #[test]
