@@ -182,6 +182,26 @@ public enum GroupAvatarStackMetrics {
 }
 
 public enum ChatScrollStickiness {
+    public static func distanceFromBottom(
+        contentHeight: Double,
+        contentInsetBottom: Double,
+        offsetY: Double,
+        containerHeight: Double
+    ) -> Double {
+        guard
+            contentHeight.isFinite,
+            contentInsetBottom.isFinite,
+            offsetY.isFinite,
+            containerHeight.isFinite,
+            containerHeight > 0,
+            contentHeight >= 0
+        else { return .infinity }
+        let maxY = contentHeight + contentInsetBottom
+        if maxY <= containerHeight { return 0 }
+        let visibleBottom = offsetY + containerHeight
+        return max(0, maxY - visibleBottom)
+    }
+
     public static func isNearBottom(
         contentHeight: Double,
         contentInsetBottom: Double,
@@ -189,6 +209,14 @@ public enum ChatScrollStickiness {
         containerHeight: Double,
         threshold: Double = 64
     ) -> Bool {
+        guard
+            contentHeight.isFinite,
+            contentInsetBottom.isFinite,
+            offsetY.isFinite,
+            containerHeight.isFinite,
+            containerHeight > 0,
+            contentHeight >= 0
+        else { return false }
         let maxY = contentHeight + contentInsetBottom
         if maxY <= containerHeight + 16 { return true }
         let visibleBottom = offsetY + containerHeight
@@ -203,10 +231,51 @@ public enum ChatScrollStickiness {
         isPinnedToBottom: Bool,
         isUserScrolling: Bool
     ) -> Bool {
-        guard isPinnedToBottom, !isUserScrolling else { return false }
-        let shrunk = previousContainerHeight > 0 && containerHeight < previousContainerHeight - 1
+        guard
+            isPinnedToBottom,
+            !isUserScrolling,
+            containerHeight.isFinite,
+            contentHeight.isFinite,
+            containerHeight > 0,
+            contentHeight > 0
+        else { return false }
+        let containerChanged =
+            previousContainerHeight > 0 && abs(containerHeight - previousContainerHeight) > 1
         let grew = previousContentHeight > 0 && contentHeight > previousContentHeight + 2
-        return shrunk || grew
+        return containerChanged || grew
+    }
+
+    public static func shouldReanchor(
+        previousContainerHeight: Double,
+        containerHeight: Double,
+        previousContentHeight: Double,
+        contentHeight: Double,
+        distanceFromBottom: Double,
+        isPinnedToBottom: Bool,
+        isUserScrolling: Bool,
+        isLoadingOlder: Bool = false
+    ) -> Bool {
+        guard
+            isPinnedToBottom,
+            !isUserScrolling,
+            !isLoadingOlder,
+            distanceFromBottom.isFinite,
+            containerHeight.isFinite,
+            contentHeight.isFinite,
+            containerHeight > 0,
+            contentHeight > 0
+        else { return false }
+        // Already settled at the bottom edge: avoid redundant geometry-feedback scrolls.
+        if distanceFromBottom <= 2 { return false }
+        // Any unexpected drift away from bottom while pinned (including jump-to-top) must reanchor.
+        if distanceFromBottom > 4 { return true }
+        return shouldReanchor(
+            previousContainerHeight: previousContainerHeight,
+            containerHeight: containerHeight,
+            previousContentHeight: previousContentHeight,
+            contentHeight: contentHeight,
+            isPinnedToBottom: isPinnedToBottom,
+            isUserScrolling: isUserScrolling)
     }
 }
 

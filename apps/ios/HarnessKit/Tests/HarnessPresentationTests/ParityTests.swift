@@ -201,6 +201,47 @@ struct ParityTests {
                 previousContainerHeight: 600, containerHeight: 600,
                 previousContentHeight: 900, contentHeight: 2400,
                 isPinnedToBottom: true, isUserScrolling: true))
+        // Container height growth (e.g. composer shrinking after send or keyboard dismiss) also reanchors.
+        #expect(
+            ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 380, containerHeight: 540,
+                previousContentHeight: 2400, contentHeight: 2400,
+                isPinnedToBottom: true, isUserScrolling: false))
+        // Distance-aware reanchor prevents feedback loops when already settled at bottom,
+        // recovers from unexpected jump-to-top drift while pinned, and respects loading older history.
+        #expect(
+            ChatScrollStickiness.distanceFromBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 1400, containerHeight: 600)
+                == 0)
+        #expect(
+            ChatScrollStickiness.distanceFromBottom(
+                contentHeight: 2000, contentInsetBottom: 0, offsetY: 0, containerHeight: 600)
+                == 1400)
+        #expect(
+            ChatScrollStickiness.distanceFromBottom(
+                contentHeight: .nan, contentInsetBottom: 0, offsetY: 0, containerHeight: 600)
+                == .infinity)
+        #expect(
+            !ChatScrollStickiness.isNearBottom(
+                contentHeight: .nan, contentInsetBottom: 0, offsetY: 0, containerHeight: 600))
+        #expect(
+            !ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 2000, contentHeight: 2080,
+                distanceFromBottom: 1,
+                isPinnedToBottom: true, isUserScrolling: false))
+        #expect(
+            ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 2000, contentHeight: 2000,
+                distanceFromBottom: 1400,
+                isPinnedToBottom: true, isUserScrolling: false))
+        #expect(
+            !ChatScrollStickiness.shouldReanchor(
+                previousContainerHeight: 600, containerHeight: 600,
+                previousContentHeight: 2000, contentHeight: 2400,
+                distanceFromBottom: 1400,
+                isPinnedToBottom: true, isUserScrolling: false, isLoadingOlder: true))
     }
 
     @Test func botFormattingAvoidsDoubleHashAndEmptyRoleDot() {
