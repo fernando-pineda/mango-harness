@@ -954,6 +954,7 @@ private extension Agents.Group {
 private struct BotRow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.locale) private var locale
+    @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let canMoveUp: Bool
     let canMoveDown: Bool
@@ -965,10 +966,15 @@ private struct BotRow: View {
     let onAssignToGroup: (String) -> Void
     let onDropPayload: (BotDragPayload) -> Bool
 
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
+
     var body: some View {
         let pinned = bot.isBotPinned
         let preview = MessagePreview.botPreview(
-            bot, attachmentHint: app.words("Attachment"))
+            bot, attachmentHint: app.words("Attachment"), lang: lang)
 
         HStack(spacing: 14) {
             BotAvatarBadge(bot: bot, size: 46, ringColor: Board.backgroundFull)
@@ -1179,6 +1185,7 @@ private struct BotGroupRow: View {
 private struct NestedBotRow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.locale) private var locale
+    @Environment(SyncClient.self) private var client
     let bot: Agents.Agent
     let group: Agents.Group
     let canMoveUp: Bool
@@ -1192,11 +1199,16 @@ private struct NestedBotRow: View {
     let onMoveToGroup: (String) -> Void
     let onDropPayload: (BotDragPayload) -> Bool
 
+    private var lang: String {
+        let synced = client.workspace.settings.general.language
+        return synced.isEmpty ? app.language : synced
+    }
+
     var body: some View {
         let isSupervisor = group.matchesChief(bot)
         let pinned = bot.isBotPinned
         let preview = MessagePreview.botPreview(
-            bot, attachmentHint: app.words("Attachment"))
+            bot, attachmentHint: app.words("Attachment"), lang: lang)
 
         HStack(spacing: 12) {
             BotAvatarBadge(bot: bot, size: 32, ringColor: Board.backgroundFull)
@@ -2661,160 +2673,74 @@ struct ScheduledRunNoticePill: View {
     }
 }
 
-struct AgentCompletionNoticePill: View {
+struct AgentNoticeRow: View {
     @Environment(AppModel.self) private var app
     @Environment(SyncClient.self) private var client
-    let notice: Agents.AgentCompletionNotice
+    let avatar: Settings.Avatar
+    let kind: AgentNoticePresentation.Kind
+    let name: String
 
     private var lang: String {
         let synced = client.workspace.settings.general.language
         return synced.isEmpty ? app.language : synced
     }
 
-    private var taskLine: String {
-        notice.task
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty }) ?? ""
+    private var clean: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var folderClean: String {
-        notice.folder.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var statusText: String {
-        switch notice.status {
-        case .done: lang == "es" ? "Completado" : "Completed"
-        case .failed: lang == "es" ? "Fallido" : "Failed"
-        case .running: lang == "es" ? "En curso" : "Running"
-        }
-    }
-
-    private var statusColor: Color {
-        switch notice.status {
-        case .done: Theme.green
-        case .failed: Theme.red
-        case .running: Theme.amber
-        }
-    }
-
-    private var statusSymbol: String {
-        switch notice.status {
-        case .failed: "xmark"
-        case .running: "clock"
-        case .done: "checkmark"
-        }
-    }
-
-    private var accessibilitySummary: String {
-        var parts: [String] = [
-            lang == "es" ? "Agente terminado" : "Agent finished",
-            notice.agentName,
-        ]
-        if !folderClean.isEmpty {
-            parts.append("#\(folderClean)")
-        }
-        if !taskLine.isEmpty {
-            parts.append(taskLine)
-        }
-        if let pr = notice.prNumber {
-            parts.append("PR #\(pr)")
-        }
-        if let ms = notice.durationMs {
-            parts.append(Self.formatDuration(ms))
-        }
-        parts.append(statusText)
-        return parts.joined(separator: ", ")
-    }
-
-    private static func formatDuration(_ ms: Int) -> String {
-        let secs = max(0, ms) / 1000
-        if secs == 0 { return "<1s" }
-        let hours = secs / 3600
-        let mins = (secs % 3600) / 60
-        let remSecs = secs % 60
-        if hours > 0 {
-            return String(format: "%dh %02dm", hours, mins)
-        } else if mins > 0 {
-            return String(format: "%dm %02ds", mins, remSecs)
-        } else {
-            return "\(remSecs)s"
-        }
-    }
-
-    private var dot: some View {
-        Text(verbatim: "·")
-            .type(11.5)
-            .foregroundStyle(Theme.text3)
-            .fixedSize()
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private func pillContent(showFolder: Bool, showTask: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text("Agent finished")
-                .type(11.5, .medium)
-                .foregroundStyle(Theme.text2)
-                .fixedSize()
-            dot
-            Text(verbatim: notice.agentName)
-                .type(11.5, .semibold)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .layoutPriority(2)
-            if showFolder && !folderClean.isEmpty {
-                dot
-                Text(verbatim: "#\(folderClean)")
-                    .type(11)
-                    .foregroundStyle(Theme.text2)
-                    .lineLimit(1)
-                    .layoutPriority(1)
+    private var noticeText: Text {
+        if clean.isEmpty {
+            switch kind {
+            case .done: return Text("Task is done")
+            case .failed: return Text("Task failed")
+            case .running: return Text("Task is running")
+            case .message: return Text("Task sent a message")
             }
-            if showTask && !taskLine.isEmpty {
-                dot
-                Text(verbatim: taskLine)
-                    .type(11.5)
-                    .foregroundStyle(Theme.text2)
-                    .lineLimit(1)
-            }
-            if let pr = notice.prNumber {
-                dot
-                Text(verbatim: "PR #\(pr)")
-                    .type(11, .medium)
-                    .foregroundStyle(Theme.text)
-                    .fixedSize()
-            }
-            if let ms = notice.durationMs {
-                dot
-                Text(verbatim: Self.formatDuration(ms))
-                    .type(11)
-                    .foregroundStyle(Theme.text2)
-                    .fixedSize()
-            }
-            dot
-            Image(systemName: statusSymbol)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(statusColor)
-                .fixedSize()
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Theme.chip, in: .rect(cornerRadius: 9))
+        switch kind {
+        case .done: return Text("Task \(clean) is done")
+        case .failed: return Text("Task \(clean) failed")
+        case .running: return Text("Task \(clean) is running")
+        case .message: return Text("Task \(clean) sent a message")
+        }
     }
 
     var body: some View {
-        HStack {
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                pillContent(showFolder: true, showTask: true)
-                pillContent(showFolder: true, showTask: false)
-                pillContent(showFolder: false, showTask: false)
-            }
+        HStack(alignment: .center, spacing: 8) {
+            ChiefAvatar(avatar: avatar, size: 20)
+                .frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+            noticeText
+                .type(12.5, .medium)
+                .foregroundStyle(Theme.text2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
+        .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilitySummary)
+        .accessibilityLabel(
+            AgentNoticePresentation.sentence(kind: kind, name: clean, lang: lang)
+        )
+    }
+}
+
+struct AgentCompletionNoticePill: View {
+    @Environment(SyncClient.self) private var client
+    let notice: Agents.AgentCompletionNotice
+
+    var body: some View {
+        let avatar = AgentNoticePresentation.foldAvatar(
+            for: notice,
+            agents: client.workspace.agents.agents,
+            profiles: client.workspace.settings.agents
+        )
+        AgentNoticeRow(
+            avatar: avatar,
+            kind: AgentNoticePresentation.kind(for: notice.status),
+            name: AgentNoticePresentation.displayName(for: notice)
+        )
     }
 }
 

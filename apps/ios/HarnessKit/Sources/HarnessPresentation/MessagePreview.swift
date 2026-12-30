@@ -142,12 +142,18 @@ public enum MessagePreview: Sendable {
     }
 
     /// Resolve the single-line sidebar preview for a bot: latest non-empty formatted message
-    /// (or attachment filename/hint), falling back to the bot's role, then its project folder.
-    public static func botPreview(_ bot: Agents.Agent, attachmentHint: String) -> String {
+    /// (or completion notice, or attachment filename/hint), falling back to the bot's role, then
+    /// its project folder.
+    public static func botPreview(
+        _ bot: Agents.Agent, attachmentHint: String, lang: String = "en"
+    ) -> String {
         for msg in bot.messages.reversed() {
             let formatted = format(msg.text, attachmentHint: attachmentHint)
             if !formatted.isEmpty {
                 return formatted
+            }
+            if let notice = msg.agentCompletion {
+                return AgentNoticePresentation.sentence(for: notice, lang: lang)
             }
             if let att = msg.attachments.first {
                 let name = att.name.trimmingCharacters(in: .whitespacesAndNewlines)

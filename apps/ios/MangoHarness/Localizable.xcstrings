@@ -7218,12 +7218,92 @@
         }
       }
     },
+    "Task %@ failed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea %@ falló"
+          }
+        }
+      }
+    },
+    "Task %@ is done": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea %@ está lista"
+          }
+        }
+      }
+    },
+    "Task %@ is running": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea %@ está en curso"
+          }
+        }
+      }
+    },
+    "Task %@ sent a message": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea %@ envió un mensaje"
+          }
+        }
+      }
+    },
+    "Task failed": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea falló"
+          }
+        }
+      }
+    },
+    "Task is done": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea está lista"
+          }
+        }
+      }
+    },
+    "Task is running": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea está en curso"
+          }
+        }
+      }
+    },
     "Task saved": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Tarea guardada"
+          }
+        }
+      }
+    },
+    "Task sent a message": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La tarea envió un mensaje"
           }
         }
       }

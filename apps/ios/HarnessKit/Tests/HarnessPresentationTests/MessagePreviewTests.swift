@@ -141,4 +141,47 @@ struct MessagePreviewTests {
                 """.utf8))
         #expect(MessagePreview.botPreview(noRole, attachmentHint: "Attachment") == "sonata")
     }
+
+    @Test func botPreviewFormatsAgentCompletionNoticesInEnglishAndSpanish() throws {
+        let withDoneNotice = try Wire.decoder().decode(
+            Agents.Agent.self,
+            from: Data(
+                """
+                {"id":"bot-5","name":"Sol","folder":"sonata","provider":"google","status":"done",
+                 "messages":[
+                   {"id":"m1","sender":"agent","text":"Earlier update","at":1},
+                   {"id":"m2","sender":"chief","text":"","at":2,
+                    "agent_completion":{"agent_id":"a1","agent_name":"Nori","folder":"sonata","task":"Ship","status":"done","at":2}}
+                 ],
+                 "bot":{"role":"Growth analyst","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
+                """.utf8))
+        #expect(
+            MessagePreview.botPreview(withDoneNotice, attachmentHint: "Attachment")
+                == "Task Nori is done"
+        )
+        #expect(
+            MessagePreview.botPreview(withDoneNotice, attachmentHint: "Archivo adjunto", lang: "es")
+                == "La tarea Nori está lista"
+        )
+
+        let withFailedNotice = try Wire.decoder().decode(
+            Agents.Agent.self,
+            from: Data(
+                """
+                {"id":"bot-6","name":"Sol","folder":"sonata","provider":"google","status":"done",
+                 "messages":[
+                   {"id":"m1","sender":"chief","text":"  ","at":1,
+                    "agent_completion":{"agent_id":"a2","agent_name":"Milo","folder":"sonata","task":"Fix CI","status":"failed","at":1}}
+                 ],
+                 "bot":{"role":"Growth analyst","soul":"","instructions":"","expression":"neutral","notifications":true,"paused":false}}
+                """.utf8))
+        #expect(
+            MessagePreview.botPreview(withFailedNotice, attachmentHint: "Attachment", lang: "en")
+                == "Task Milo failed"
+        )
+        #expect(
+            MessagePreview.botPreview(withFailedNotice, attachmentHint: "Archivo adjunto", lang: "es")
+                == "La tarea Milo falló"
+        )
+    }
 }

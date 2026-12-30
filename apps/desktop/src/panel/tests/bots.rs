@@ -1151,9 +1151,9 @@ fn bot_group_and_supervisor_show_working_indicators_without_composer_pills() {
 fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
     use mh_protocol::agents::{AgentCompletionNotice, AgentMessage, AgentMessageSender, RunStatus};
 
-    for (lang, expected_label, expected_done, expected_failed) in [
-        ("en", "Agent finished", "Completed", "Failed"),
-        ("es", "Agente terminado", "Completado", "Fallido"),
+    for (lang, expected_done_sentence, expected_failed_sentence) in [
+        ("en", "Task Nori is done", "Task Milo failed"),
+        ("es", "La tarea Nori está lista", "La tarea Milo falló"),
     ] {
         let ui = Harness::new(|s| {
             s.nav.bots_v2 = true;
@@ -1209,7 +1209,7 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
                         at: 2000,
                     }),
                 });
-                // Also verify loose sidebar bot row renders trailing completion preview.
+                // Also verify loose sidebar bot row renders minimal completion sentence preview.
                 if let Some(kira) = st.agents.agents.iter_mut().find(|a| a.id == "bot-kira") {
                     kira.messages.push(AgentMessage {
                         id: "ac-kira".into(),
@@ -1235,31 +1235,360 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
                 }
             });
         });
-        let all_text: String =
-            ui.0.elements()
-                .iter()
-                .filter_map(|e| e.text.as_deref())
-                .collect::<Vec<_>>()
-                .join(" ");
-        assert!(all_text.contains(expected_label), "{lang}: {all_text}");
-        assert!(all_text.contains("Nori"), "{lang}: {all_text}");
-        assert!(all_text.contains("#sonata"), "{lang}: {all_text}");
+        let elements = ui.0.elements();
+        let all_text: String = elements
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            all_text.contains("Audit spend metrics"),
+            all_text.contains(expected_done_sentence),
             "{lang}: {all_text}"
         );
-        assert!(!all_text.contains("Second line"), "{lang}: {all_text}");
-        assert!(all_text.contains("PR #482"), "{lang}: {all_text}");
-        assert!(all_text.contains("42s"), "{lang}: {all_text}");
-        assert!(all_text.contains(expected_done), "{lang}: {all_text}");
-        assert!(all_text.contains("Milo"), "{lang}: {all_text}");
-        assert!(all_text.contains(expected_failed), "{lang}: {all_text}");
         assert!(
-            all_text.contains(&format!("Milo · {expected_failed}")),
-            "sidebar preview should show trailing agent completion ({lang}): {all_text}"
+            all_text.contains(expected_failed_sentence),
+            "{lang}: {all_text}"
         );
-        assert!(!all_text.contains("ACP"), "{lang}: {all_text}");
+        let kira_preview = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("bots-v2-row-preview-bot-kira"))
+            .and_then(|e| e.text.as_deref());
+        assert_eq!(
+            kira_preview,
+            Some(expected_failed_sentence),
+            "sidebar preview should show minimal completion sentence ({lang})"
+        );
+        let listitem_labels: Vec<&str> = elements
+            .iter()
+            .filter(|e| e.role == "listitem")
+            .filter_map(|e| e.label.as_deref())
+            .collect();
+        assert!(
+            listitem_labels.contains(&expected_done_sentence),
+            "{lang}: listitem labels {listitem_labels:?}"
+        );
+        assert!(
+            listitem_labels.contains(&expected_failed_sentence),
+            "{lang}: listitem labels {listitem_labels:?}"
+        );
+        for label in &listitem_labels {
+            if label.contains("Nori") || label.contains("Milo") {
+                for forbidden in [
+                    "Agent finished",
+                    "Agente terminado",
+                    "#sonata",
+                    "PR #482",
+                    "42s",
+                    "Completed",
+                    "Completado",
+                ] {
+                    assert!(
+                        !label.contains(forbidden),
+                        "{lang}: unexpected metadata {forbidden:?} in notice label {label:?}"
+                    );
+                }
+            }
+        }
+        for forbidden in [
+            "Agent finished",
+            "Agente terminado",
+            "#sonata",
+            "Audit spend metrics",
+            "Run migration",
+            "PR #482",
+            "42s",
+            "Milo · Failed",
+            "Milo · Fallido",
+            "Second line",
+            "ACP",
+        ] {
+            assert!(
+                !all_text.contains(forbidden),
+                "{lang}: unexpected metadata {forbidden:?} in {all_text}"
+            );
+        }
     }
+}
+
+#[test]
+fn agent_notice_sentence_covers_all_kinds_languages_and_empty_name_fallback() {
+    use super::super::bots::texts::{
+        AgentNoticeKind, agent_completion_display_name, agent_completion_sentence,
+        agent_notice_sentence,
+    };
+    use mh_i18n::Lang;
+    use mh_protocol::agents::{AgentCompletionNotice, RunStatus};
+
+    assert_eq!(
+        AgentNoticeKind::from(RunStatus::Done),
+        AgentNoticeKind::Done
+    );
+    assert_eq!(
+        AgentNoticeKind::from(RunStatus::Failed),
+        AgentNoticeKind::Failed
+    );
+    assert_eq!(
+        AgentNoticeKind::from(RunStatus::Running),
+        AgentNoticeKind::Running
+    );
+
+    let cases = [
+        (AgentNoticeKind::Done, Lang::En, "Nori", "Task Nori is done"),
+        (AgentNoticeKind::Done, Lang::En, "", "Task is done"),
+        (
+            AgentNoticeKind::Done,
+            Lang::Es,
+            "Nori",
+            "La tarea Nori está lista",
+        ),
+        (
+            AgentNoticeKind::Done,
+            Lang::Es,
+            "   ",
+            "La tarea está lista",
+        ),
+        (
+            AgentNoticeKind::Failed,
+            Lang::En,
+            "Milo",
+            "Task Milo failed",
+        ),
+        (AgentNoticeKind::Failed, Lang::En, "", "Task failed"),
+        (
+            AgentNoticeKind::Failed,
+            Lang::Es,
+            "Milo",
+            "La tarea Milo falló",
+        ),
+        (AgentNoticeKind::Failed, Lang::Es, "", "La tarea falló"),
+        (
+            AgentNoticeKind::Running,
+            Lang::En,
+            "Koda",
+            "Task Koda is running",
+        ),
+        (AgentNoticeKind::Running, Lang::En, "", "Task is running"),
+        (
+            AgentNoticeKind::Running,
+            Lang::Es,
+            "Koda",
+            "La tarea Koda está en curso",
+        ),
+        (
+            AgentNoticeKind::Running,
+            Lang::Es,
+            "",
+            "La tarea está en curso",
+        ),
+        (
+            AgentNoticeKind::Message,
+            Lang::En,
+            "Vera",
+            "Task Vera sent a message",
+        ),
+        (
+            AgentNoticeKind::Message,
+            Lang::En,
+            "",
+            "Task sent a message",
+        ),
+        (
+            AgentNoticeKind::Message,
+            Lang::Es,
+            "Vera",
+            "La tarea Vera envió un mensaje",
+        ),
+        (
+            AgentNoticeKind::Message,
+            Lang::Es,
+            "",
+            "La tarea envió un mensaje",
+        ),
+    ];
+    for (kind, lang, name, expected) in cases {
+        assert_eq!(agent_notice_sentence(lang, kind, name), expected);
+    }
+
+    let task_line_notice = AgentCompletionNotice {
+        agent_id: "a-1".into(),
+        agent_name: "   ".into(),
+        folder: "sonata".into(),
+        task: "\n  Audit spend metrics  \nMore details".into(),
+        status: RunStatus::Done,
+        duration_ms: None,
+        pr_number: None,
+        pr_url: None,
+        summary: String::new(),
+        at: 1,
+    };
+    assert_eq!(
+        agent_completion_display_name(&task_line_notice),
+        "Audit spend metrics"
+    );
+    assert_eq!(
+        agent_completion_sentence(Lang::En, &task_line_notice),
+        "Task Audit spend metrics is done"
+    );
+    assert_eq!(
+        agent_completion_sentence(Lang::Es, &task_line_notice),
+        "La tarea Audit spend metrics está lista"
+    );
+
+    let empty_notice = AgentCompletionNotice {
+        agent_name: String::new(),
+        task: " \n\t ".into(),
+        status: RunStatus::Failed,
+        ..task_line_notice
+    };
+    assert_eq!(agent_completion_display_name(&empty_notice), "");
+    assert_eq!(
+        agent_completion_sentence(Lang::En, &empty_notice),
+        "Task failed"
+    );
+    assert_eq!(
+        agent_completion_sentence(Lang::Es, &empty_notice),
+        "La tarea falló"
+    );
+}
+
+#[test]
+fn resolve_notice_fold_avatar_handles_live_task_avatar_profile_and_missing_agent() {
+    use super::super::bots::pane::resolve_notice_fold_avatar;
+    use crate::avatar;
+    use mh_protocol::WorkspaceState;
+    use mh_protocol::agents::{Agent, AgentAvatar, AgentCompletionNotice, RunStatus, Status};
+    use mh_protocol::settings::{AgentProfile, Avatar};
+
+    let mut state = WorkspaceState::default();
+    state.settings.agents.push(AgentProfile {
+        id: "prof-nori".into(),
+        name: "Nori".into(),
+        avatar: Avatar {
+            expression: "happy".into(),
+            shape: "heart".into(),
+            color: "#f094d0".into(),
+        },
+        provider: "anthropic".into(),
+        model: String::new(),
+        effort: String::new(),
+        instructions: String::new(),
+        default_project: None,
+    });
+
+    // Live deployed agent with task-specific Fold avatar wins over profile name match.
+    state.agents.agents.push(Agent {
+        id: "nori-live".into(),
+        name: "Nori".into(),
+        folder: "sonata".into(),
+        provider: "anthropic".into(),
+        model: None,
+        effort: None,
+        task: "Check metrics".into(),
+        status: Status::Done,
+        started_at: 1,
+        finished_at: Some(2),
+        progress: None,
+        output: String::new(),
+        answer: String::new(),
+        approved: false,
+        parent: None,
+        avatar: AgentAvatar {
+            shape: "shield".into(),
+            color: "#a3e0df".into(),
+            expression: Some("focused".into()),
+        },
+        inspector: None,
+        profile_id: Some("prof-nori".into()),
+        group: None,
+        activity: None,
+        plan: Vec::new(),
+        archived: false,
+        recovered: false,
+        messages: Vec::new(),
+        total_messages: 0,
+        has_more_messages: false,
+        bot: None,
+        activity_rev: 0,
+        thinking_count: 0,
+        tool_count: 0,
+    });
+
+    let base_notice = AgentCompletionNotice {
+        agent_id: "nori-live".into(),
+        agent_name: "Nori".into(),
+        folder: "sonata".into(),
+        task: "Check metrics".into(),
+        status: RunStatus::Done,
+        duration_ms: None,
+        pr_number: None,
+        pr_url: None,
+        summary: String::new(),
+        at: 2,
+    };
+    assert_eq!(
+        resolve_notice_fold_avatar(&state, &base_notice),
+        Avatar {
+            shape: "shield".into(),
+            color: "#a3e0df".into(),
+            expression: "focused".into(),
+        }
+    );
+
+    // Live deployed agent with non-Fold shape and no profile falls back to safe Fold avatar.
+    state.agents.agents.push(Agent {
+        id: "custom-live".into(),
+        name: "Custom".into(),
+        avatar: AgentAvatar {
+            shape: "duna".into(),
+            color: "   ".into(),
+            expression: None,
+        },
+        profile_id: None,
+        ..state.agents.agents[0].clone()
+    });
+    let custom_notice = AgentCompletionNotice {
+        agent_id: "custom-live".into(),
+        agent_name: "Custom".into(),
+        ..base_notice.clone()
+    };
+    assert_eq!(
+        resolve_notice_fold_avatar(&state, &custom_notice),
+        Avatar {
+            shape: "pocket".into(),
+            expression: "neutral".into(),
+            color: avatar::DEFAULT_HEX.into(),
+        }
+    );
+
+    // Missing live agent falls back to case-insensitive profile name match.
+    let profile_notice = AgentCompletionNotice {
+        agent_id: "nori-gone".into(),
+        agent_name: "  nOrI  ".into(),
+        ..base_notice.clone()
+    };
+    assert_eq!(
+        resolve_notice_fold_avatar(&state, &profile_notice),
+        Avatar {
+            expression: "happy".into(),
+            shape: "heart".into(),
+            color: "#f094d0".into(),
+        }
+    );
+
+    // Missing live agent with no matching profile returns safe Fold fallback.
+    let missing_notice = AgentCompletionNotice {
+        agent_id: "ghost-1".into(),
+        agent_name: "Ghost".into(),
+        ..base_notice
+    };
+    assert_eq!(
+        resolve_notice_fold_avatar(&state, &missing_notice),
+        Avatar {
+            expression: "neutral".into(),
+            shape: "pocket".into(),
+            color: avatar::DEFAULT_HEX.into(),
+        }
+    );
 }
 
 #[test]
