@@ -73,10 +73,75 @@ enum Backend {
     },
 }
 
+enum PendingChange {
+    Event(Event),
+    BotProvider {
+        id: mh_protocol::AgentId,
+        provider: String,
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    AgentEffort {
+        agent: mh_protocol::AgentId,
+        effort: String,
+    },
+}
+
+impl PendingChange {
+    fn apply(&self, state: &mut WorkspaceState) {
+        match self {
+            Self::Event(event) => state.apply(event),
+            Self::BotProvider {
+                id,
+                provider,
+                model,
+                effort,
+            } => {
+                let canonical = mh_protocol::providers::canonical_id(provider).to_owned();
+                let next_model = model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned);
+                let default_effort = state
+                    .settings
+                    .providers
+                    .iter()
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical)
+                    .map(|p| p.default_effort.trim().to_owned())
+                    .filter(|e| !e.is_empty());
+                if let Some(bot) = state.agents.agents.iter_mut().find(|a| a.id == *id) {
+                    let provider_changed =
+                        canonical != mh_protocol::providers::canonical_id(&bot.provider);
+                    let next_effort = effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|e| !e.is_empty())
+                        .map(str::to_owned)
+                        .or(if provider_changed {
+                            default_effort
+                        } else {
+                            None
+                        });
+                    bot.provider = canonical;
+                    bot.model = next_model;
+                    bot.effort = next_effort;
+                }
+            }
+            Self::AgentEffort { agent, effort } => {
+                let next_effort = effort.trim();
+                if let Some(item) = state.agents.agents.iter_mut().find(|a| a.id == *agent) {
+                    item.effort = (!next_effort.is_empty()).then(|| next_effort.to_owned());
+                }
+            }
+        }
+    }
+}
+
 pub struct Client {
     state: WorkspaceState,
     confirmed: Option<Box<WorkspaceState>>,
-    pending: Vec<(u64, Event)>,
+    pending: Vec<(u64, PendingChange)>,
     unanswered: Vec<(u64, Command)>,
     revision: u64,
     online: bool,
@@ -635,8 +700,8 @@ impl Client {
     pub fn send(&mut self, command: Command) {
         match &mut self.backend {
             Backend::Offline { sent } => {
-                if let Some(event) = simulated_event(&command, &self.state) {
-                    self.state.apply(&event);
+                if let Some(change) = simulated_change(&command, &self.state) {
+                    change.apply(&mut self.state);
                     self.revision += 1;
                 }
                 sent.push(command);
@@ -700,29 +765,55 @@ impl Client {
         if updates.is_empty() {
             return Vec::new();
         }
-        self.revision += 1;
+        let mut changed = false;
         let mut events = Vec::new();
         for update in updates {
             match update {
-                Update::Online(online) => self.online = online,
+                Update::Online(online) => {
+                    if self.online != online {
+                        self.online = online;
+                        changed = true;
+                    }
+                }
                 Update::Snapshot(mut state) => {
                     state.normalize();
                     *self.daemon_state() = *state;
+                    changed = true;
                 }
                 Update::Event(event) => {
                     self.daemon_state().apply(&event);
                     events.push(*event);
+                    changed = true;
                 }
-                Update::Pairing(pairing) => self.pairing = pairing,
-                Update::Installing(installing) => self.installing = installing,
-                Update::Outdated(outdated) => self.outdated = outdated,
+                Update::Pairing(pairing) => {
+                    self.pairing = pairing;
+                    changed = true;
+                }
+                Update::Installing(installing) => {
+                    if self.installing != installing {
+                        self.installing = installing;
+                        changed = true;
+                    }
+                }
+                Update::Outdated(outdated) => {
+                    self.outdated = outdated;
+                    changed = true;
+                }
                 Update::Settled { id, failure } => {
+                    if failure.is_some() {
+                        changed = true;
+                    }
                     self.failures.extend(failure.map(|failure| *failure));
-                    self.settle(id);
+                    if self.settle(id) {
+                        changed = true;
+                    }
                 }
             }
         }
-        self.rebuild();
+        if changed {
+            self.rebuild();
+            self.revision += 1;
+        }
         events
     }
 
@@ -744,19 +835,25 @@ impl Client {
 
     fn expect(&mut self, id: u64, command: &Command) -> bool {
         self.unanswered.push((id, command.clone()));
-        if let Some(event) = expected_event(command) {
+        if let Some(change) = expected_change(command) {
             self.confirmed
                 .get_or_insert_with(|| Box::new(self.state.clone()));
-            self.state.apply(&event);
-            self.pending.push((id, event));
+            change.apply(&mut self.state);
+            self.pending.push((id, change));
             return true;
         }
         waits_forever(command)
     }
 
-    fn settle(&mut self, id: u64) {
+    fn settle(&mut self, id: u64) -> bool {
+        let had_pending = self.pending.iter().any(|(pending, _)| *pending == id);
+        let was_queued = self
+            .unanswered
+            .iter()
+            .any(|(unanswered, command)| *unanswered == id && waits_forever(command));
         self.pending.retain(|(pending, _)| *pending != id);
         self.unanswered.retain(|(unanswered, _)| *unanswered != id);
+        had_pending || was_queued
     }
 
     fn rebuild(&mut self) {
@@ -766,8 +863,8 @@ impl Client {
             }
         } else if let Some(confirmed) = &self.confirmed {
             self.state = (**confirmed).clone();
-            for (_, event) in &self.pending {
-                self.state.apply(event);
+            for (_, change) in &self.pending {
+                change.apply(&mut self.state);
             }
         }
     }
@@ -787,9 +884,26 @@ fn transmit(outgoing: &UnboundedSender<ClientMsg>, message: ClientMsg) {
     assert!(outgoing.send(message).is_ok(), "the sync thread stopped");
 }
 
-fn expected_event(command: &Command) -> Option<Event> {
+fn expected_change(command: &Command) -> Option<PendingChange> {
     match command {
-        Command::Settings(command) => Some(Event::Settings(command.event())),
+        Command::Settings(command) => Some(PendingChange::Event(Event::Settings(command.event()))),
+        Command::Agents(agents::Command::SetBotProvider {
+            id,
+            provider,
+            model,
+            effort,
+        }) => Some(PendingChange::BotProvider {
+            id: id.clone(),
+            provider: provider.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+        }),
+        Command::Agents(agents::Command::SetEffort { agent, effort }) => {
+            Some(PendingChange::AgentEffort {
+                agent: agent.clone(),
+                effort: effort.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -807,10 +921,12 @@ fn percent_encode_header(name: &str) -> String {
     out
 }
 
-fn simulated_event(command: &Command, state: &WorkspaceState) -> Option<Event> {
+fn simulated_change(command: &Command, state: &WorkspaceState) -> Option<PendingChange> {
     match command {
-        Command::Connectors(command) => command.event(&state.connectors).map(Event::Connectors),
-        _ => expected_event(command),
+        Command::Connectors(command) => command
+            .event(&state.connectors)
+            .map(|e| PendingChange::Event(Event::Connectors(e))),
+        _ => expected_change(command),
     }
 }
 
@@ -984,5 +1100,106 @@ mod tests {
         });
         assert!(fetch_remote_url_inner(&format!("http://{small_addr}/big.png"), 8, true).is_err());
         small_handle.join().unwrap();
+    }
+
+    #[test]
+    fn set_bot_provider_and_effort_apply_optimistically_without_clobbering_messages() {
+        let (mut client, updates, _sent) = linked();
+        let mut initial = WorkspaceState::default();
+        let bot: agents::Agent = serde_json::from_value(serde_json::json!({
+            "id": "bot-sol",
+            "name": "Sol",
+            "folder": "mango",
+            "task": "",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4.6",
+            "effort": "high",
+            "status": "running",
+            "started_at": 1,
+            "finished_at": null,
+            "progress": null,
+            "output": "",
+            "parent": null,
+            "avatar": {
+                "shape": "slender",
+                "color": "#5b8def"
+            },
+            "inspector": null,
+            "bot": {
+                "role": "Research",
+                "soul": "",
+                "instructions": ""
+            }
+        }))
+        .unwrap();
+        initial.agents.agents.push(bot.clone());
+        updates.send(Update::Snapshot(Box::new(initial))).unwrap();
+        client.poll();
+
+        let rev_before = client.revision();
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: Some("amazon-bedrock/claude-fable-5-opus".into()),
+            effort: Some("medium".into()),
+        }));
+        assert_eq!(client.revision(), rev_before + 1);
+        assert_eq!(client.state().agents.agents[0].provider, "opencode");
+        assert_eq!(
+            client.state().agents.agents[0].model.as_deref(),
+            Some("amazon-bedrock/claude-fable-5-opus")
+        );
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("medium")
+        );
+
+        // A live agent event arriving before SetBotProvider settles must NOT be clobbered
+        // when the optimistic patch replays.
+        let mut confirmed_with_msg = bot;
+        confirmed_with_msg.messages.push(agents::AgentMessage {
+            id: "m-live".into(),
+            sender: agents::AgentMessageSender::Agent,
+            text: "streaming reply".into(),
+            at: 2,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: None,
+        });
+        updates
+            .send(Update::Event(Box::new(Event::Agents(
+                agents::Event::AgentUpserted(Box::new(confirmed_with_msg.clone())),
+            ))))
+            .unwrap();
+        client.poll();
+        assert_eq!(client.state().agents.agents[0].messages.len(), 1);
+        assert_eq!(client.state().agents.agents[0].provider, "opencode");
+        assert_eq!(
+            client.state().agents.agents[0].model.as_deref(),
+            Some("amazon-bedrock/claude-fable-5-opus")
+        );
+
+        // SetEffort applies optimistically too.
+        client.send(Command::Agents(agents::Command::SetEffort {
+            agent: "bot-sol".into(),
+            effort: "xhigh".into(),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("xhigh")
+        );
+
+        // Settling an unrelated non-pending command does not trigger a redundant revision bump.
+        client.send(Command::Providers(providers::Command::RefreshUsage));
+        let rev_before_noop = client.revision();
+        updates
+            .send(Update::Settled {
+                id: 3,
+                failure: None,
+            })
+            .unwrap();
+        client.poll();
+        assert_eq!(client.revision(), rev_before_noop);
     }
 }

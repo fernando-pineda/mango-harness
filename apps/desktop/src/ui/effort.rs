@@ -120,6 +120,7 @@ pub fn effort_slider<S: 'static>(
         let step_choose = choose.clone();
         let drag_levels = levels.to_vec();
         let drag_choose = choose.clone();
+        let last_drag_idx = std::cell::Cell::new(active_idx);
         step_targets = step_targets.child(
             el().key(format!("{key_prefix}-{level}"))
                 .role("radio")
@@ -135,7 +136,10 @@ pub fn effort_slider<S: 'static>(
                         let global_x = idx as f32 * cell_w + drag.x;
                         let total_w = cell_w * count as f32;
                         let picked = step_from_x(global_x, total_w, drag_levels.len());
-                        if let Some(level) = drag_levels.get(picked) {
+                        if picked != last_drag_idx.get()
+                            && let Some(level) = drag_levels.get(picked)
+                        {
+                            last_drag_idx.set(picked);
                             drag_choose(s, level.clone());
                         }
                     }

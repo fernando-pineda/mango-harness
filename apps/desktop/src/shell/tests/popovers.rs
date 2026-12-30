@@ -401,3 +401,319 @@ fn opencode_provider_picker_disambiguates_duplicate_model_display_names() {
         "expected full-id EU disambiguator caption, got {visible_texts:?}"
     );
 }
+
+fn populate_320_opencode_models(state: &mut mh_protocol::WorkspaceState) {
+    let sub_providers = [
+        ("amazon-bedrock", "Amazon Bedrock"),
+        ("openrouter/anthropic", "OpenRouter / Anthropic"),
+        ("openrouter/google", "OpenRouter / Google"),
+        ("openrouter/openai", "OpenRouter / OpenAI"),
+        ("fireworks-ai", "Fireworks AI"),
+        ("deepseek", "DeepSeek"),
+        ("together-ai", "Together AI"),
+        ("groq", "Groq"),
+    ];
+    let families = [
+        ("claude-fable-5-sonnet", "Claude Fable 5 Sonnet"),
+        ("claude-fable-5-opus", "Claude Fable 5 Opus"),
+        ("claude-fable-5-haiku", "Claude Fable 5 Haiku"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        ("gpt-5-codex", "GPT-5 Codex"),
+        ("deepseek-r1-0528", "DeepSeek R1 0528"),
+        ("qwen3-coder-480b", "Qwen3 Coder 480B"),
+        ("kimi-k2-thinking", "Kimi K2 Thinking"),
+        ("llama-4-maverick", "Llama 4 Maverick"),
+    ];
+    let mut models = Vec::with_capacity(320);
+    let mut model_names = std::collections::BTreeMap::new();
+    for i in 0..320usize {
+        let (sub_id, sub_label) = sub_providers[i % sub_providers.len()];
+        let (fam_id, fam_label) = families[(i / sub_providers.len()) % families.len()];
+        let rev = i / (sub_providers.len() * families.len());
+        let id = format!("{sub_id}/us.{fam_id}-20260{:02}-v{rev}:0", (i % 9) + 1);
+        // Deliberately introduce periodic display collisions to exercise disambiguation.
+        let display = if rev.is_multiple_of(2) {
+            format!("{sub_label} / {fam_label} (20260{})", (i % 9) + 1)
+        } else {
+            format!("{sub_label} / {fam_label}")
+        };
+        models.push(id.clone());
+        model_names.insert(id, display);
+    }
+    if let Some(p) = state
+        .providers
+        .providers
+        .iter_mut()
+        .find(|p| p.id == "opencode")
+    {
+        p.models = models;
+        p.model_names = model_names;
+    } else {
+        state
+            .providers
+            .providers
+            .push(mh_protocol::providers::Provider {
+                id: "opencode".into(),
+                label: "OpenCode".into(),
+                available: true,
+                models,
+                model_names,
+                efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                commands: Vec::new(),
+                usage: None,
+            });
+    }
+    if let Some(cfg) = state
+        .settings
+        .providers
+        .iter_mut()
+        .find(|p| p.id == "opencode")
+    {
+        cfg.enabled = true;
+    }
+    if let Some(bot) = state.agents.agents.iter_mut().find(|a| a.is_bot()) {
+        bot.provider = "opencode".into();
+        bot.model = Some("amazon-bedrock/us.claude-fable-5-sonnet-202601-v0:0".into());
+        bot.effort = Some("high".into());
+    }
+}
+
+#[test]
+#[ignore = "performance benchmark run manually before/after optimization"]
+fn bot_model_picker_perf_bench_320_models() {
+    use std::time::Instant;
+
+    fn median_ms(samples: &mut [f64]) -> f64 {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        samples[samples.len() / 2]
+    }
+
+    let mut state = AppState::demo();
+    state.edit_offline(populate_320_opencode_models);
+    let mut rt =
+        crate::app_with(state).headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(FRAME);
+
+    // 1. Open/close timing (5 iterations)
+    let mut open_ms = Vec::new();
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        rt.click("agent-composer-provider");
+        rt.frame(FRAME);
+        open_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        rt.settle_all();
+        rt.frame(FRAME);
+        // Close via Escape for next sample
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(FRAME);
+        rt.settle_all();
+        rt.frame(FRAME);
+    }
+
+    // Re-open and inspect element counts
+    rt.click("agent-composer-provider");
+    rt.frame(FRAME);
+    rt.settle_all();
+    rt.frame(FRAME);
+
+    let all_elements = rt.elements();
+    let total_els = all_elements.iter().filter(|e| !e.exiting).count();
+    let model_row_els = all_elements
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-composer-model-"))
+        })
+        .count();
+
+    // 2. Focus search input and hover sweep across visible rows
+    rt.click("agent-composer-model-search");
+    rt.frame(FRAME);
+    let focus_before_hover = focused(&rt);
+    let menu_rect = element(&rt, "agent-composer-provider-menu").rect;
+    let visible_rows: Vec<(f32, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-composer-model-"))
+                && e.rect[3] > 0.0
+                && e.rect[1] >= menu_rect[1]
+                && e.rect[1] + e.rect[3] <= menu_rect[1] + menu_rect[3]
+        })
+        .take(8)
+        .map(|e| (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5))
+        .collect();
+
+    let mut hover_samples = Vec::new();
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        for &(x, y) in &visible_rows {
+            rt.pointer_move(x, y);
+            rt.frame(FRAME);
+        }
+        hover_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    let focus_after_hover = focused(&rt);
+
+    // 3. Typing incremental search query (12 keystrokes + clear)
+    let mut type_samples = Vec::new();
+    let chars = ["b", "e", "d", "r", "o", "c", "k", " ", "o", "p", "u", "s"];
+    for _ in 0..5 {
+        rt.click("agent-composer-model-search");
+        rt.frame(FRAME);
+        let t0 = Instant::now();
+        for ch in chars {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.into()),
+                mods: Mods::default(),
+            });
+            rt.frame(FRAME);
+        }
+        rt.click("agent-composer-model-search-clear");
+        rt.frame(FRAME);
+        type_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 4. Scroll sweep (12 wheel steps down)
+    let scroll_point = visible_rows
+        .first()
+        .copied()
+        .unwrap_or((menu_rect[0] + 120.0, menu_rect[1] + 200.0));
+    let mut scroll_samples = Vec::new();
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        for _ in 0..12 {
+            rt.wheel_xy(scroll_point.0, scroll_point.1, 0.0, -48.0);
+            rt.frame(FRAME);
+        }
+        scroll_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    println!(
+        "PICKER_BENCH total_els={total_els} model_row_els={model_row_els} \
+         visible_rows={} focus_before={focus_before_hover} focus_after_hover={focus_after_hover} \
+         open_med_ms={:.2} hover8_med_ms={:.2} type12_med_ms={:.2} scroll12_med_ms={:.2}",
+        visible_rows.len(),
+        median_ms(&mut open_ms),
+        median_ms(&mut hover_samples),
+        median_ms(&mut type_samples),
+        median_ms(&mut scroll_samples),
+    );
+}
+
+#[test]
+fn bot_model_picker_virtualizes_large_catalog_caches_index_and_keeps_search_focus_on_hover() {
+    let mut state = AppState::demo();
+    state.edit_offline(populate_320_opencode_models);
+    let mut rt =
+        crate::app_with(state).headless_runtime((1440.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+
+    crate::ui::provider_picker::reset_catalog_build_count();
+
+    // Open bot composer model picker with 320 OpenCode models.
+    rt.click("agent-composer-provider");
+    settle(&mut rt);
+    assert!(shown(&rt, "agent-composer-provider-menu"));
+    assert!(rt.duplicate_keys().is_empty());
+
+    // Virtualization must keep mounted model rows bounded instead of mounting all 321 rows.
+    let mounted_rows = rt
+        .elements()
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-composer-model-"))
+        })
+        .count();
+    assert!(
+        mounted_rows > 0 && mounted_rows <= 28,
+        "expected virtualized picker to mount a bounded window of rows, got {mounted_rows}"
+    );
+    let builds_after_open = crate::ui::provider_picker::catalog_build_count();
+    assert!(
+        builds_after_open <= 1,
+        "expected at most 1 catalog build on open, got {builds_after_open}"
+    );
+
+    // Focus search input and sweep pointer across visible rows: hover must NOT steal search focus
+    // and must NOT rebuild the catalog.
+    rt.click("agent-composer-model-search");
+    rt.frame(FRAME);
+    assert_eq!(focused(&rt), "agent-composer-model-search");
+
+    let menu_rect = element(&rt, "agent-composer-provider-menu").rect;
+    let visible_rows: Vec<(f32, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-composer-model-"))
+                && e.rect[3] > 0.0
+                && e.rect[1] >= menu_rect[1]
+                && e.rect[1] + e.rect[3] <= menu_rect[1] + menu_rect[3]
+        })
+        .take(5)
+        .map(|e| (e.rect[0] + e.rect[2] * 0.5, e.rect[1] + e.rect[3] * 0.5))
+        .collect();
+    assert!(!visible_rows.is_empty());
+    for &(x, y) in &visible_rows {
+        rt.pointer_move(x, y);
+        rt.frame(FRAME);
+    }
+    assert_eq!(
+        focused(&rt),
+        "agent-composer-model-search",
+        "hovering model rows must not steal focus from the search input"
+    );
+
+    // Incremental typing and scrolling must reuse the cached catalog without rebuilding it.
+    for ch in ["b", "e", "d", "r", "o", "c", "k", " ", "o", "p", "u", "s"] {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.into()),
+            mods: Mods::default(),
+        });
+        rt.frame(FRAME);
+    }
+    settle(&mut rt);
+    assert_eq!(
+        crate::ui::provider_picker::catalog_build_count(),
+        builds_after_open,
+        "typing search queries must not rebuild the prepared model catalog"
+    );
+
+    // Picking a filtered model updates the bot model optimistically right away.
+    let target_key = "agent-composer-model-amazon-bedrock-us.claude-fable-5-opus-2026009-v0:0";
+    assert!(shown(&rt, target_key));
+    rt.click(target_key);
+    settle(&mut rt);
+    let updated_model = rt
+        .state
+        .client
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.is_bot())
+        .and_then(|a| a.model.as_deref());
+    assert_eq!(
+        updated_model,
+        Some("amazon-bedrock/us.claude-fable-5-opus-2026009-v0:0")
+    );
+}

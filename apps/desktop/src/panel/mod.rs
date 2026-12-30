@@ -67,6 +67,10 @@ pub struct PanelState {
 }
 
 impl PanelState {
+    pub(crate) fn open_provider_picker(&mut self) {
+        self.provider_open = true;
+    }
+
     pub(crate) fn agent_composer(&self, id: &str) -> &TextEdit {
         self.agent_composers.get(id).unwrap_or(&self.empty_composer)
     }

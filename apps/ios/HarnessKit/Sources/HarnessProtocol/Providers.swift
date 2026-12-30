@@ -72,14 +72,39 @@ public enum Providers {
     }
 
     private static let effortSuffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
+    private static let effortSuffixBytes: [[UInt8]] = [
+        Array("-minimal".utf8),
+        Array("-low".utf8),
+        Array("-medium".utf8),
+        Array("-high".utf8),
+        Array("-xhigh".utf8),
+        Array("-max".utf8),
+    ]
+
+    private static func asciiLower(_ byte: UInt8) -> UInt8 {
+        (byte >= 65 && byte <= 90) ? (byte &+ 32) : byte
+    }
 
     private static func stripEffortSuffix(_ model: String) -> String {
-        for suffix in effortSuffixes {
-            let token = "-\(suffix)"
-            if let range = model.range(of: token, options: [.anchored, .backwards, .caseInsensitive]),
-                range.lowerBound > model.startIndex
-            {
-                return String(model[..<range.lowerBound])
+        let utf8 = model.utf8
+        let total = utf8.count
+        for suffix in effortSuffixBytes {
+            let suffixLen = suffix.count
+            guard total > suffixLen else { continue }
+            let start = utf8.index(utf8.endIndex, offsetBy: -suffixLen)
+            var matched = true
+            var i = start
+            var j = 0
+            while j < suffixLen {
+                if asciiLower(utf8[i]) != suffix[j] {
+                    matched = false
+                    break
+                }
+                i = utf8.index(after: i)
+                j += 1
+            }
+            if matched {
+                return String(model[..<start])
             }
         }
         return model
@@ -116,6 +141,7 @@ public enum Providers {
         let parts = base.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
         guard !parts.isEmpty else { return "" }
         var out: [String] = []
+        out.reserveCapacity(parts.count)
         var i = 0
         while i < parts.count {
             let part = parts[i]
@@ -169,13 +195,19 @@ public enum Providers {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ModelDisplay(name: "") }
         let base = stripEffortSuffix(trimmed)
-        if let provider {
-            let named = [trimmed, base].compactMap { key -> String? in
-                guard let value = provider.modelNames[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !value.isEmpty
-                else { return nil }
-                return value
-            }.first
+        if let provider, !provider.modelNames.isEmpty {
+            let direct = provider.modelNames[trimmed]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let named: String?
+            if let direct, !direct.isEmpty {
+                named = direct
+            } else if base != trimmed,
+                let fallback = provider.modelNames[base]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !fallback.isEmpty
+            {
+                named = fallback
+            } else {
+                named = nil
+            }
             if let named {
                 let cleaned = cleanDisplayName(named)
                 if !cleaned.isEmpty {
@@ -211,6 +243,144 @@ public enum Providers {
             }
         }
         return ModelDisplay(name: base, subProvider: nil, full: base)
+    }
+
+    public struct ModelCatalogEntry: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let display: ModelDisplay
+        public let caption: String?
+        public let accessibleLabel: String
+        public let searchHaystack: String
+
+        public init(
+            id: String,
+            display: ModelDisplay,
+            caption: String?,
+            accessibleLabel: String,
+            searchHaystack: String
+        ) {
+            self.id = id
+            self.display = display
+            self.caption = caption
+            self.accessibleLabel = accessibleLabel
+            self.searchHaystack = searchHaystack
+        }
+    }
+
+    public struct ModelCatalogIndex: Equatable, Sendable {
+        public let providerId: String
+        public let entries: [ModelCatalogEntry]
+
+        public init(providerId: String = "", entries: [ModelCatalogEntry] = []) {
+            self.providerId = providerId
+            self.entries = entries
+        }
+
+        private static func tailOf(_ raw: String) -> String {
+            raw.split(separator: "/").last.map(String.init) ?? raw
+        }
+
+        public static func build(for provider: Provider?) -> ModelCatalogIndex {
+            guard let provider else { return ModelCatalogIndex() }
+            let all = provider.models
+            guard !all.isEmpty else {
+                return ModelCatalogIndex(providerId: canonicalId(provider.id), entries: [])
+            }
+
+            var seen: Set<String> = []
+            seen.reserveCapacity(all.count)
+            var unique: [String] = []
+            unique.reserveCapacity(all.count)
+            for model in all where seen.insert(model).inserted {
+                unique.append(model)
+            }
+
+            struct LabelKey: Hashable {
+                let name: String
+                let sub: String?
+            }
+
+            struct TailKey: Hashable {
+                let label: LabelKey
+                let tail: String
+            }
+
+            struct Resolved {
+                let model: String
+                let display: ModelDisplay
+                let labelKey: LabelKey
+                let tail: String
+                let tailKey: TailKey
+            }
+
+            var resolved: [Resolved] = []
+            resolved.reserveCapacity(unique.count)
+            var counts: [LabelKey: Int] = [:]
+            counts.reserveCapacity(unique.count)
+            var tailCounts: [TailKey: Int] = [:]
+            tailCounts.reserveCapacity(unique.count)
+
+            for model in unique {
+                let parts = Providers.modelDisplay(for: model, provider: provider)
+                let labelKey = LabelKey(
+                    name: parts.name.lowercased(),
+                    sub: parts.subProvider?.lowercased()
+                )
+                let tail = tailOf(model)
+                let tailKey = TailKey(label: labelKey, tail: tail.lowercased())
+                counts[labelKey, default: 0] += 1
+                tailCounts[tailKey, default: 0] += 1
+                resolved.append(
+                    Resolved(
+                        model: model,
+                        display: parts,
+                        labelKey: labelKey,
+                        tail: tail,
+                        tailKey: tailKey
+                    )
+                )
+            }
+
+            var entries: [ModelCatalogEntry] = []
+            entries.reserveCapacity(resolved.count)
+            for item in resolved {
+                let collides = (counts[item.labelKey] ?? 0) > 1
+                let tailCollides = collides && (tailCounts[item.tailKey] ?? 0) > 1
+                let disambiguator = tailCollides ? item.model : item.tail
+                let caption: String? =
+                    switch (item.display.subProvider, collides) {
+                    case (let sub?, true): "\(sub) · \(disambiguator)"
+                    case (let sub?, false): sub
+                    case (nil, true): item.model
+                    case (nil, false): nil
+                    }
+                let accessible = collides ? "\(item.display.full) (\(disambiguator))" : item.display.full
+                let haystack = "\(item.display.full.lowercased()) \(item.model.lowercased())"
+                entries.append(
+                    ModelCatalogEntry(
+                        id: item.model,
+                        display: item.display,
+                        caption: caption,
+                        accessibleLabel: accessible,
+                        searchHaystack: haystack
+                    )
+                )
+            }
+
+            return ModelCatalogIndex(providerId: canonicalId(provider.id), entries: entries)
+        }
+
+        public func filter(query: String) -> [ModelCatalogEntry] {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return entries }
+            let tokens = trimmed
+                .lowercased()
+                .split(whereSeparator: \.isWhitespace)
+            guard !tokens.isEmpty else { return entries }
+            return entries.filter { entry in
+                tokens.allSatisfy { entry.searchHaystack.contains($0) }
+            }
+        }
     }
 
     public static func canonicalId(_ raw: String) -> String {
@@ -260,15 +430,18 @@ public enum Providers {
 
         public var deduplicated: [Provider] {
             var out: [(Provider, Bool)] = []
+            out.reserveCapacity(providers.count)
+            var indexByCanonical: [String: Int] = [:]
+            indexByCanonical.reserveCapacity(providers.count)
             for provider in providers {
                 let canonical = Providers.canonicalId(provider.id)
                 let isCanonical = provider.id == canonical
-                if let index = out.firstIndex(where: { Providers.canonicalId($0.0.id) == canonical })
-                {
+                if let index = indexByCanonical[canonical] {
                     if isCanonical && !out[index].1 {
                         out[index] = (provider, true)
                     }
                 } else {
+                    indexByCanonical[canonical] = out.count
                     out.append((provider, isCanonical))
                 }
             }
