@@ -3140,3 +3140,198 @@ fn logo_and_controls_live_in_left_sidebar_with_boardui_card_surfaces() {
     rt.frame(1.0);
     assert!(rt.state.nav.settings.is_some());
 }
+
+#[test]
+fn group_chat_column_padding_and_centering_match_bot_chat_exactly() {
+    use mh_protocol::agents::{GroupMessage, GroupSender, RunStatus, ScheduledRunNotice, Status};
+    use mh_protocol::chat::{ActivityKind, ChiefActivity};
+
+    let find_rect = |rt: &Runtime<AppState>, key: &str| -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    let configs = [
+        ((1440.0, 900.0), false),
+        ((1440.0, 900.0), true),
+        ((1920.0, 900.0), true),
+    ];
+
+    for lang in Lang::ALL {
+        for (window, sidebar_open) in configs {
+            let mut state = AppState::demo_in(lang);
+            state.panel.bots.right_sidebar_open = sidebar_open;
+            state.edit_offline(|w| {
+                w.settings.general.language = lang.code().into();
+                if let Some(sol) = w.agents.agents.iter_mut().find(|a| a.id == "bot-sol") {
+                    sol.status = Status::Running;
+                    sol.activity = Some(ChiefActivity {
+                        kind: ActivityKind::Thinking,
+                        target: Some("Aligning group chat".into()),
+                    });
+                }
+                if let Some(group) = w
+                    .agents
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.id == "bot-group-growth")
+                {
+                    let now_ts = group.messages.last().map_or(1_700_000_000_000, |m| m.at);
+                    group.messages.push(GroupMessage {
+                        id: "align-test-notice".into(),
+                        sender: GroupSender::Chief,
+                        text: String::new(),
+                        at: now_ts + 1_000,
+                        attachments: Vec::new(),
+                        error: None,
+                        scheduled_run: Some(ScheduledRunNotice {
+                            task_id: "task-align".into(),
+                            task_name: "Weekly pulse".into(),
+                            run_id: "run-align".into(),
+                            status: RunStatus::Done,
+                            at: now_ts + 1_000,
+                        }),
+                    });
+                    group.messages.push(GroupMessage {
+                        id: "align-test-msg".into(),
+                        sender: GroupSender::Owner,
+                        text: "Checking exact horizontal alignment with main bot chat.".into(),
+                        at: now_ts + 2_000,
+                        attachments: Vec::new(),
+                        error: None,
+                        scheduled_run: None,
+                    });
+                }
+            });
+
+            let mut rt = Runtime::new(state, app::view, window, Env::new(true, 1.0));
+            rt.frame(0.0);
+
+            let bot_main = find_rect(&rt, "bots-v2-main");
+            let bot_scroll = find_rect(&rt, "drawer-body");
+            let bot_msgs = find_rect(&rt, "agent-chat-messages-bot-sol");
+            let bot_dock = find_rect(&rt, "drawer-composer");
+            let bot_composer = find_rect(&rt, "agent-composer-card-bot-sol");
+            let bot_status = find_rect(&rt, "drawer-status-row");
+            let bot_msg = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key
+                            .as_deref()
+                            .is_some_and(|k| k.starts_with("agent-msg-"))
+                })
+                .expect("visible bot message")
+                .rect;
+            assert!(rt.duplicate_keys().is_empty(), "{lang:?} {window:?}");
+
+            // Switch to bot group chat in the same viewport & sidebar state.
+            rt.update(|s, _| s.panel.bots.open_group("bot-group-growth".into()));
+            rt.frame(1.0);
+
+            let grp_main = find_rect(&rt, "bots-v2-main");
+            let grp_scroll = find_rect(&rt, "group-chat-scroll");
+            let grp_msgs = find_rect(&rt, "group-chat-messages");
+            let grp_dock = find_rect(&rt, "group-composer-dock");
+            let grp_composer = find_rect(&rt, "group-composer");
+            let grp_status = find_rect(&rt, "group-status-row-bot-sol");
+            let grp_msg = find_rect(&rt, "group-msg-align-test-msg");
+            let grp_notice = find_rect(&rt, "group-msg-align-test-notice");
+
+            let ctx = format!("{lang:?} win={window:?} sidebar={sidebar_open}");
+            assert!(rt.duplicate_keys().is_empty(), "{ctx}");
+
+            // Main pane and centered 860px column match bot chat pixel-for-pixel.
+            assert!((grp_main[0] - bot_main[0]).abs() <= 0.5, "{ctx}: main x");
+            assert!((grp_main[2] - bot_main[2]).abs() <= 0.5, "{ctx}: main w");
+            assert!(
+                (grp_scroll[0] - bot_scroll[0]).abs() <= 0.5
+                    && (grp_scroll[2] - bot_scroll[2]).abs() <= 0.5,
+                "{ctx}: scroll mismatch group={grp_scroll:?} vs bot={bot_scroll:?}"
+            );
+            assert!(
+                (grp_msgs[0] - bot_msgs[0]).abs() <= 0.5
+                    && (grp_msgs[2] - bot_msgs[2]).abs() <= 0.5,
+                "{ctx}: messages col mismatch group={grp_msgs:?} vs bot={bot_msgs:?}"
+            );
+            assert!(
+                (grp_dock[0] - bot_dock[0]).abs() <= 0.5
+                    && (grp_dock[2] - bot_dock[2]).abs() <= 0.5,
+                "{ctx}: dock mismatch group={grp_dock:?} vs bot={bot_dock:?}"
+            );
+            assert!(
+                (grp_composer[0] - bot_composer[0]).abs() <= 0.5
+                    && (grp_composer[2] - bot_composer[2]).abs() <= 0.5,
+                "{ctx}: composer mismatch group={grp_composer:?} vs bot={bot_composer:?}"
+            );
+            assert!(
+                (grp_status[0] - bot_status[0]).abs() <= 0.5
+                    && (grp_status[2] - bot_status[2]).abs() <= 0.5,
+                "{ctx}: status row mismatch group={grp_status:?} vs bot={bot_status:?}"
+            );
+            assert!(
+                (grp_msg[0] - bot_msg[0]).abs() <= 0.5 && (grp_msg[2] - bot_msg[2]).abs() <= 0.5,
+                "{ctx}: message row mismatch group={grp_msg:?} vs bot={bot_msg:?}"
+            );
+            assert!(
+                (grp_notice[0] - bot_msg[0]).abs() <= 0.5
+                    && (grp_notice[2] - bot_msg[2]).abs() <= 0.5,
+                "{ctx}: run notice row mismatch group={grp_notice:?} vs bot={bot_msg:?}"
+            );
+
+            // Verify symmetric horizontal centering inside bots-v2-main and exact 36px padding.
+            let main_center_x = grp_main[0] + grp_main[2] * 0.5;
+            let composer_center_x = grp_composer[0] + grp_composer[2] * 0.5;
+            assert!(
+                (composer_center_x - main_center_x).abs() <= 1.0,
+                "{ctx}: composer not centered in main pane (composer={grp_composer:?}, main={grp_main:?})"
+            );
+            assert!(
+                (grp_composer[0] - grp_dock[0] - 36.0).abs() <= 0.5,
+                "{ctx}: expected 36px left padding, got {}",
+                grp_composer[0] - grp_dock[0]
+            );
+            assert!(
+                ((grp_dock[0] + grp_dock[2]) - (grp_composer[0] + grp_composer[2]) - 36.0).abs()
+                    <= 0.5,
+                "{ctx}: expected 36px right padding"
+            );
+
+            // Verify scheduled-run notice pill content and header pill share the same centerline.
+            let header_pill = find_rect(&rt, "bots-v2-group-head-pill");
+            let header_center_x = header_pill[0] + header_pill[2] * 0.5;
+            assert!(
+                (header_center_x - main_center_x).abs() <= 1.5,
+                "{ctx}: header pill center {header_center_x} vs main {main_center_x}"
+            );
+            assert!(
+                ((grp_notice[0] + grp_notice[2] * 0.5) - main_center_x).abs() <= 1.0,
+                "{ctx}: notice row not centered"
+            );
+
+            // Opening the @ mention picker anchors to the centered composer card within main pane.
+            rt.click("group-composer-input");
+            rt.frame(1.0);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text("@".into()),
+                mods: rune::Mods::default(),
+            });
+            rt.frame(1.0);
+            assert!(shows(&rt, "picker"), "{ctx}: @ picker should open");
+            let picker_rect = find_rect(&rt, "picker");
+            assert!(
+                (picker_rect[0] - grp_composer[0]).abs() <= 2.0,
+                "{ctx}: picker {picker_rect:?} should align with composer {grp_composer:?}"
+            );
+            assert!(
+                picker_rect[0] >= grp_main[0] - 0.5
+                    && picker_rect[0] + picker_rect[2] <= grp_main[0] + grp_main[2] + 0.5,
+                "{ctx}: picker {picker_rect:?} overflows main pane {grp_main:?}"
+            );
+        }
+    }
+}
