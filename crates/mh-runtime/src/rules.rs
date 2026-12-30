@@ -37,6 +37,7 @@ pub(crate) enum Permissions {
 pub(crate) enum Cli {
     Claude,
     Antigravity,
+    Codex,
     OpenCode,
     ZCode,
 }
@@ -124,6 +125,10 @@ impl Rules {
             Cli::Claude => claude(permissions),
             Cli::Antigravity => {
                 antigravity(permissions, start)?;
+                None
+            }
+            Cli::Codex => {
+                codex(permissions, start)?;
                 None
             }
             Cli::OpenCode => {
@@ -250,6 +255,124 @@ fn without_servers(own: &Path, home: &Path) -> std::io::Result<()> {
         &home.join("config/mcp_config.json"),
         br#"{"mcpServers":{}}"#,
     )
+}
+
+fn codex_command_ok(start: &Start<'_>) -> bool {
+    let base_ok = start.runs("codex-acp");
+    let subcommand = start.command.get(1).map(String::as_str);
+    let non_acp_subcommand = matches!(subcommand, Some("login" | "cli"));
+    let version_flag = start.command.iter().skip(1).any(|arg| arg == "--version");
+    base_ok && !non_acp_subcommand && !version_flag
+}
+
+fn codex_home_dir(start: &Start<'_>) -> Result<PathBuf, ProviderError> {
+    if let Some(dir) = start.var("CODEX_HOME") {
+        return Ok(dir);
+    }
+    Ok(start.home()?.join(".codex"))
+}
+
+fn codex_review_home(own: &Path, home: &Path) -> std::io::Result<()> {
+    if own != home {
+        let own_auth = own.join("auth.json");
+        let link = home.join("auth.json");
+        if own_auth.exists() {
+            let already_linked = std::fs::read_link(&link).is_ok_and(|target| target == own_auth);
+            if !already_linked {
+                match std::fs::remove_file(&link) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                symlink(&own_auth, &link)?;
+            }
+        } else {
+            match std::fs::remove_file(&link) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    write_atomic(
+        &home.join("config.toml"),
+        concat!(
+            "approval_policy = \"on-request\"\n",
+            "approvals_reviewer = \"user\"\n",
+            "sandbox_mode = \"read-only\"\n",
+            "web_search = \"disabled\"\n",
+            "project_doc_max_bytes = 0\n",
+            "project_doc_fallback_filenames = []\n",
+        )
+        .as_bytes(),
+    )
+}
+
+fn codex_review_config(cwd: &Path) -> Value {
+    let mut projects = serde_json::Map::new();
+    projects.insert(
+        cwd.display().to_string(),
+        json!({ "trust_level": "untrusted" }),
+    );
+    if let Ok(canonical) = std::fs::canonicalize(cwd) {
+        projects
+            .entry(canonical.display().to_string())
+            .or_insert_with(|| json!({ "trust_level": "untrusted" }));
+    }
+    json!({
+        "approval_policy": "on-request",
+        "approvals_reviewer": "user",
+        "sandbox_mode": "read-only",
+        "web_search": "disabled",
+        "project_doc_max_bytes": 0,
+        "project_doc_fallback_filenames": [],
+        "hooks": {},
+        "mcp_servers": {},
+        "projects": Value::Object(projects),
+        "features": {
+            "shell_tool": false,
+            "unified_exec": false,
+            "apps": false,
+            "browser_use": false,
+            "computer_use": false,
+            "hooks": false,
+            "plugins": false,
+            "view_image": false,
+            "image_generation": false,
+            "code_mode_host": false,
+            "sleep_tool": false,
+        },
+    })
+}
+
+fn codex(permissions: Permissions, start: &mut Start<'_>) -> Result<(), ProviderError> {
+    if !codex_command_ok(start) {
+        return Err(ProviderError::CustomCommand("OpenAI"));
+    }
+    if permissions == Permissions::Allow {
+        set_env(
+            start.env,
+            "INITIAL_AGENT_MODE",
+            "agent-full-access".to_owned(),
+        );
+        set_env(start.env, "DISABLE_MCP_CONFIG_FILTERING", "true".to_owned());
+        return Ok(());
+    }
+    let own = codex_home_dir(start)?;
+    let home = start.data_dir.join("providers/openai/reviews/home");
+    private_dir(&home)?;
+    codex_review_home(&own, &home).map_err(cannot)?;
+    set_env(start.env, "CODEX_HOME", home.display().to_string());
+    set_env(start.env, "INITIAL_AGENT_MODE", "read-only".to_owned());
+    start
+        .env
+        .retain(|(existing, _)| existing != "DISABLE_MCP_CONFIG_FILTERING");
+    set_env(
+        start.env,
+        "CODEX_CONFIG",
+        codex_review_config(start.cwd).to_string(),
+    );
+    Ok(())
 }
 
 fn open_code_rule(action: &str, resource: &str, effect: &str) -> Value {
@@ -563,6 +686,28 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k == "ZCODE_DISALLOWED_TOOLS")
         );
+
+        machine
+            .apply(Cli::Codex, Permissions::Allow, "codex-acp")
+            .unwrap();
+        assert_eq!(
+            machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "INITIAL_AGENT_MODE")
+                .map(|(_, v)| v.as_str()),
+            Some("agent-full-access")
+        );
+        assert_eq!(
+            machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "DISABLE_MCP_CONFIG_FILTERING")
+                .map(|(_, v)| v.as_str()),
+            Some("true")
+        );
+        assert!(!machine.env.iter().any(|(k, _)| k == "CODEX_CONFIG"));
+        assert!(!machine.env.iter().any(|(k, _)| k == "CODEX_HOME"));
     }
 
     #[test]
@@ -775,6 +920,133 @@ mod tests {
             machine
                 .apply(Cli::ZCode, Permissions::Allow, "zcode-acp-server")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_codex_review_isolates_codex_home_without_servers_and_keeps_auth() {
+        let mut machine = Machine::new();
+        machine.write("home/.codex/auth.json", r#"{ "tokens": {} }"#);
+        let own_cfg = machine.write(
+            "home/.codex/config.toml",
+            "[mcp_servers.comsec_slack]\nurl = \"https://mcp.slack.com/mcp\"\n",
+        );
+        machine.write("home/.codex/AGENTS.md", "personal rules");
+        machine.write("home/.codex/skills/personal/SKILL.md", "skill");
+        let work = machine.dir.path().join("work");
+        for _ in 0..2 {
+            machine
+                .apply(Cli::Codex, Permissions::Deny, "codex-acp")
+                .unwrap();
+            let codex_home = machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "CODEX_HOME")
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap();
+            assert!(codex_home.ends_with("providers/openai/reviews/home"));
+            assert_eq!(
+                std::fs::read_to_string(codex_home.join("auth.json")).unwrap(),
+                r#"{ "tokens": {} }"#
+            );
+            assert!(!codex_home.join("AGENTS.md").exists());
+            assert!(!codex_home.join("skills").exists());
+            let iso_cfg = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+            assert!(iso_cfg.contains("sandbox_mode = \"read-only\""));
+            assert!(!iso_cfg.contains("comsec_slack"));
+            assert_eq!(
+                machine
+                    .env
+                    .iter()
+                    .rfind(|(k, _)| k == "INITIAL_AGENT_MODE")
+                    .map(|(_, v)| v.as_str()),
+                Some("read-only")
+            );
+            assert!(
+                !machine
+                    .env
+                    .iter()
+                    .any(|(k, _)| k == "DISABLE_MCP_CONFIG_FILTERING")
+            );
+            let (_, raw) = machine
+                .env
+                .iter()
+                .rfind(|(k, _)| k == "CODEX_CONFIG")
+                .unwrap();
+            let cfg: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(cfg["approval_policy"], "on-request");
+            assert_eq!(cfg["approvals_reviewer"], "user");
+            assert_eq!(cfg["sandbox_mode"], "read-only");
+            assert_eq!(cfg["web_search"], "disabled");
+            assert_eq!(cfg["project_doc_max_bytes"], 0);
+            assert_eq!(cfg["hooks"], json!({}));
+            assert_eq!(cfg["mcp_servers"], json!({}));
+            assert_eq!(
+                cfg["projects"][work.display().to_string()]["trust_level"],
+                "untrusted"
+            );
+            assert_eq!(cfg["features"]["shell_tool"], false);
+            assert_eq!(cfg["features"]["unified_exec"], false);
+            assert_eq!(cfg["features"]["plugins"], false);
+            assert_eq!(cfg["features"]["hooks"], false);
+        }
+        assert!(
+            std::fs::read_to_string(own_cfg)
+                .unwrap()
+                .contains("comsec_slack")
+        );
+    }
+
+    #[test]
+    fn a_codex_review_clears_stale_auth_link_when_login_is_removed() {
+        let mut machine = Machine::new();
+        let own_auth = machine.write("home/.codex/auth.json", r#"{ "tokens": {} }"#);
+        machine
+            .apply(Cli::Codex, Permissions::Deny, "codex-acp")
+            .unwrap();
+        let codex_home = machine
+            .env
+            .iter()
+            .rfind(|(k, _)| k == "CODEX_HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .unwrap();
+        assert!(codex_home.join("auth.json").exists());
+        std::fs::remove_file(own_auth).unwrap();
+        machine.env.retain(|(k, _)| k != "CODEX_HOME");
+        machine
+            .apply(Cli::Codex, Permissions::Deny, "codex-acp")
+            .unwrap();
+        assert!(std::fs::symlink_metadata(codex_home.join("auth.json")).is_err());
+    }
+
+    #[test]
+    fn codex_rejects_unrecognized_commands_and_missing_home() {
+        let mut machine = Machine::new();
+        for permissions in [Permissions::Allow, Permissions::Deny] {
+            for command in [
+                "sh -c 'codex-acp'",
+                "codex",
+                "codex-acp login",
+                "codex-acp cli mcp list",
+                "codex-acp --version",
+            ] {
+                assert_eq!(
+                    machine
+                        .apply(Cli::Codex, permissions, command)
+                        .err()
+                        .unwrap(),
+                    ProviderError::CustomCommand("OpenAI"),
+                    "{permissions:?} {command}"
+                );
+            }
+        }
+        machine.env.clear();
+        assert_eq!(
+            machine
+                .apply(Cli::Codex, Permissions::Deny, "codex-acp")
+                .err()
+                .unwrap(),
+            ProviderError::NoRules
         );
     }
 }

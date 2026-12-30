@@ -26,7 +26,7 @@ uses the first of these found in the login shell's `PATH`:
 |---|---|---|---|
 | `anthropic` | `claude-agent-acp` | Shortest plan window reported | The CLI's own quota status |
 | `google` | `agy acp` | 5 hour Gemini window | `agy usage --json` |
-| `openai` | Stays off until review isolation is tested | None | |
+| `openai` | `codex-acp` | Shortest plan window reported | The CLI's own quota status |
 | `opencode` | `opencode acp` | None | |
 | `zcode` | `zcode-acp-server` (or `zcode-acp server`) | Shortest plan window reported | `account/usage_stats` (GLM Coding Plan / Start Plan) |
 
@@ -63,10 +63,9 @@ and reject every tool request:
 |---|---|---|
 | `anthropic` | 0.119.0 | `strictMcpConfig` + `ask: ["*"]` in session options |
 | `google` | 1.6.1 | Isolated `providers/google/reviews/` settings (`toolPermission: "strict"`, no MCP config) |
+| `openai` | 2.18.0 | Isolated `CODEX_HOME` (`providers/openai/reviews/home`, auth link only), `INITIAL_AGENT_MODE=read-only`, and `CODEX_CONFIG` (`sandbox_mode: read-only`, `approval_policy: on-request`, `web_search: disabled`, untrusted project root, hooks/MCP/shell/plugins disabled) |
 | `opencode` | 2.6.6 | `OPENCODE_CONFIG_CONTENT` denying `mcp.use` and `experimental.tool.auto` |
 | `zcode` | 0.118.5 | Isolated `XDG_CONFIG_HOME` (`mode: plan`), isolated `.zcode` home, and `ZCODE_DISALLOWED_TOOLS` |
-
-`openai` stays off until its CLI review isolation is tested.
 ## Chief
 
 - `#folder` picks the project. `@` is never used.
@@ -277,6 +276,7 @@ Under the daemon's data directory:
 | `worktrees/<folder>/<agent>/` | The agent's worktree |
 | `evidence/<agent>/` | Evidence images |
 | `providers/google/{sessions,reviews}/` | The settings each Google session starts with. For reviews, also links to the owner's Google CLI folder without its tool servers |
+| `providers/openai/reviews/home/` | Isolated `CODEX_HOME` for OpenAI reviews (`config.toml` read-only defaults and an `auth.json` link only, with no user MCP servers, hooks, or skills) |
 | `providers/zcode/{sessions,reviews}/` | Isolated `XDG_CONFIG_HOME` config (`mode: build` / `plan`) and, for reviews, an isolated `.zcode` home without MCP servers or plugins |
 | `learning/<folder>/{memorias,wiki}/<id>.md` | One entry per file |
 

@@ -30,7 +30,7 @@ async fn only(provider: &str) -> World {
 
 #[tokio::test]
 async fn every_provider_gets_session_rules_in_each_kind_of_session() {
-    for provider in ["anthropic", "google", "opencode", "zcode"] {
+    for provider in ["anthropic", "google", "openai", "opencode", "zcode"] {
         let world = only(provider).await;
         world
             .chat(chat::Command::SendAudio {
@@ -83,20 +83,46 @@ async fn work_sessions_allow_slack_meta_and_merge_tools() {
 
 #[tokio::test]
 async fn a_provider_that_cannot_take_the_rules_does_not_start() {
-    let world = only("openai").await;
-    let refused = world.agents(dispatch("openai")).await.unwrap_err();
-    assert!(
-        refused.to_string().contains("OpenAI stays off"),
-        "{refused}"
-    );
+    let world = World::with("resume", options(), |state| {
+        state.settings.chief.provider = "openai".to_owned();
+        for config in &mut state.settings.providers {
+            config.enabled = config.id == "openai";
+            if config.id == "openai" {
+                config.command = "sh -c 'codex-acp'".to_owned();
+            }
+        }
+    })
+    .await;
+    world.agents(dispatch("openai")).await.unwrap();
+    let id = world.state().agents.agents[0].id.clone();
+    world.agent(&id, Status::Failed).await;
     let reply = world.ask("hola").await;
-    assert!(reply.error.unwrap().contains("OpenAI stays off"));
+    assert!(
+        reply
+            .error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("OpenAI only starts with its default command")),
+        "{reply:?}"
+    );
     assert!(world.requests("initialize").is_empty());
 }
 
 #[tokio::test]
+async fn openai_sign_in_error_is_reported_cleanly() {
+    let world = only("openai").await;
+    let reply = world.ask("!signin").await;
+    assert!(
+        reply
+            .error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("sign in with its own CLI")),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_older_cli_is_closed_before_it_opens_a_session() {
-    for provider in ["anthropic", "google", "opencode", "zcode"] {
+    for provider in ["anthropic", "google", "openai", "opencode", "zcode"] {
         let world = only(provider).await;
         std::fs::write(
             world.dir.path().join("fake/agent-info"),

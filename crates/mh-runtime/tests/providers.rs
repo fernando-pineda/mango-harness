@@ -91,6 +91,35 @@ async fn zcode_refresh_reads_models_and_account_usage_stats() {
     assert_eq!(usage.windows.len(), 2);
 }
 
+#[tokio::test]
+async fn openai_refresh_reads_models_quota_and_cleans_up_probe_session() {
+    let world = World::with("resume,quota", options(), |state| {
+        for config in &mut state.settings.providers {
+            config.enabled = config.id == "openai";
+        }
+    })
+    .await;
+    Providers(world.runtime.clone())
+        .handle(Command::RefreshUsage)
+        .await
+        .unwrap();
+    let provider = world
+        .until("the usage of openai", |state| {
+            state
+                .providers
+                .providers
+                .iter()
+                .find(|p| p.id == "openai" && p.usage.is_some())
+                .cloned()
+        })
+        .await;
+    assert!(provider.available);
+    assert_eq!(provider.models, ["fake-large", "fake-small"]);
+    let usage = provider.usage.unwrap();
+    assert_eq!((usage.used_pct, usage.window.as_str()), (42, "5 h"));
+    assert!(!world.requests("session/delete").is_empty());
+}
+
 async fn a_few_looks(world: &World) {
     let seen = world.hub.looks();
     world

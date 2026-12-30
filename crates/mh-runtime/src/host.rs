@@ -121,7 +121,11 @@ pub(crate) const KINDS: &[Kind] = &[
         label: "OpenAI",
         commands: &["codex-acp"],
         env: &[],
-        tested: None,
+        tested: Some(Tested {
+            cli: Cli::Codex,
+            reports: "@agentclientprotocol/codex-acp",
+            since: [2, 18, 0],
+        }),
         model_prefix: None,
     },
     Kind {
@@ -676,10 +680,14 @@ mod tests {
             reason(&[], "fireworks"),
             ProviderError::NotInstalled("OpenCode")
         );
+        assert_eq!(reason(&[], "openai"), ProviderError::NotInstalled("OpenAI"));
         assert_eq!(
-            reason(&[config("openai", true, "sh")], "openai"),
-            ProviderError::Off("OpenAI")
+            reason(&[config("openai", true, "codex-acp 'bad")], "openai"),
+            ProviderError::OpenQuote("OpenAI")
         );
+        let openai =
+            resolve_command(&[config("openai", true, "sh")], "openai", "/bin:/usr/bin").unwrap();
+        assert!(openai[0].ends_with("/sh"));
         assert_eq!(
             reason(&[config("google", true, "agy 'acp")], "google"),
             ProviderError::OpenQuote("Google")

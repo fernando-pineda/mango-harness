@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 enum Cli {
     Claude,
     Antigravity,
+    Codex,
     OpenCode,
     ZCode,
 }
@@ -203,6 +204,7 @@ impl Fake {
         let (name, version) = match self.cli {
             Cli::Claude => ("@agentclientprotocol/claude-agent-acp", "0.119.0"),
             Cli::Antigravity => ("Antigravity ACP Server", "1.6.1"),
+            Cli::Codex => ("@agentclientprotocol/codex-acp", "2.18.0"),
             Cli::OpenCode => ("OpenCode", "2.6.6"),
             Cli::ZCode => ("zcode-acp-server", "0.118.5"),
         };
@@ -241,6 +243,33 @@ impl Fake {
                 let mode = &settings["toolPermission"];
                 let review = asks && mode == "strict" && alone;
                 let work = !review && self.flag("--cli_dir_name").is_none();
+                (work, review)
+            }
+            Cli::Codex => {
+                let var = |name: &str| std::env::var(name).unwrap_or_default();
+                let mode = var("INITIAL_AGENT_MODE");
+                let config_raw = var("CODEX_CONFIG");
+                let work = mode == "agent-full-access"
+                    && var("DISABLE_MCP_CONFIG_FILTERING") == "true"
+                    && config_raw.is_empty();
+                let codex_home = PathBuf::from(var("CODEX_HOME"));
+                let config: Value = serde_json::from_str(&config_raw).unwrap_or_default();
+                let cwd = params["cwd"].as_str().unwrap_or("");
+                let untrusted =
+                    !cwd.is_empty() && config["projects"][cwd]["trust_level"] == "untrusted";
+                let isolated_home = codex_home.ends_with("providers/openai/reviews/home")
+                    && codex_home.join("config.toml").is_file();
+                let review = mode == "read-only"
+                    && isolated_home
+                    && untrusted
+                    && config["sandbox_mode"] == "read-only"
+                    && config["approval_policy"] == "on-request"
+                    && config["approvals_reviewer"] == "user"
+                    && config["web_search"] == "disabled"
+                    && config["project_doc_max_bytes"] == 0
+                    && config["hooks"] == json!({})
+                    && config["mcp_servers"] == json!({})
+                    && config["features"]["shell_tool"] == false;
                 (work, review)
             }
             Cli::OpenCode => {
@@ -885,6 +914,7 @@ fn main() {
     let cli = match program.file_name().and_then(|name| name.to_str()) {
         Some("claude-agent-acp") => Cli::Claude,
         Some("agy") => Cli::Antigravity,
+        Some("codex-acp") => Cli::Codex,
         Some("opencode") => Cli::OpenCode,
         Some("zcode-acp-server") => Cli::ZCode,
         other => panic!("no provider is called {other:?}"),
