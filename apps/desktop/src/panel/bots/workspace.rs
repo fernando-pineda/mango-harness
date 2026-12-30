@@ -344,13 +344,15 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
     let searching = s.panel.bots.sidebar_search_open && !query.is_empty();
     let order = s.panel.bots.sidebar_order(agents, s.client.revision());
 
-    let idx = s.workspace_index();
-    let pinned_bots: Vec<&Agent> = order
-        .pinned_bots
-        .iter()
-        .take(3)
-        .filter_map(|id| idx.agent(agents, id).filter(|b| b.is_bot()))
-        .collect();
+    let pinned_bots: Vec<&Agent> = {
+        let idx = s.workspace_index();
+        order
+            .pinned_bots
+            .iter()
+            .take(3)
+            .filter_map(|id| idx.agent(agents, id).filter(|b| b.is_bot()))
+            .collect()
+    };
     let pinned_ids: Vec<&str> = pinned_bots.iter().map(|b| b.id.as_str()).collect();
 
     let search_btn = el()
@@ -604,21 +606,23 @@ fn left_sidebar(s: &AppState, t: &Tokens, active: Option<&ActiveTarget<'_>>, now
                         .unwrap_or_default();
                     (group, members)
                 };
-                let idx = s.workspace_index();
-                let all_members: Vec<&Agent> = order
-                    .group_members
-                    .get(&group.id)
-                    .map(|ids| {
-                        ids.iter()
-                            .filter_map(|mid| idx.agent(agents, mid).filter(|b| b.is_bot()))
-                            .collect()
-                    })
-                    .unwrap_or_else(|| {
-                        member_indices
-                            .iter()
-                            .filter_map(|&i| agents.agents.get(i))
-                            .collect()
-                    });
+                let all_members: Vec<&Agent> = {
+                    let idx = s.workspace_index();
+                    order
+                        .group_members
+                        .get(&group.id)
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(|mid| idx.agent(agents, mid).filter(|b| b.is_bot()))
+                                .collect()
+                        })
+                        .unwrap_or_else(|| {
+                            member_indices
+                                .iter()
+                                .filter_map(|&i| agents.agents.get(i))
+                                .collect()
+                        })
+                };
                 let is_collapsed = s.panel.bots.collapsed_bot_groups.contains(&group.id);
                 let (expanded, visible_members, allow_toggle): (bool, Vec<&Agent>, bool) =
                     if searching {

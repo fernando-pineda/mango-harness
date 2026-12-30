@@ -639,9 +639,8 @@ async fn provider_refresh_records_unavailable_reasons_and_clears_on_recovery() {
             let zcode = find("zcode")?;
             (anthropic.available
                 && anthropic.unavailable_reason.is_none()
-                && !openai.available
-                && openai.unavailable_reason.as_deref().map(|r| r.code)
-                    == Some(UnavailableCode::NotSupported)
+                && openai.available
+                && openai.unavailable_reason.is_none()
                 && !google.available
                 && google.unavailable_reason.as_deref().map(|r| r.code)
                     == Some(UnavailableCode::Disabled)
