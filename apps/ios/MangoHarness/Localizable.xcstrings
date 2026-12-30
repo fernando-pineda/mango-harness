@@ -3336,6 +3336,16 @@
         }
       }
     },
+    "Double-tap or swipe up and down to zoom.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toca dos veces o desliza hacia arriba y abajo para hacer zoom."
+          }
+        }
+      }
+    },
     "Doubtful": {
       "localizations": {
         "es": {
@@ -4448,6 +4458,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Cargando archivo"
+          }
+        }
+      }
+    },
+    "Loading image": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando imagen"
           }
         }
       }
@@ -6418,6 +6438,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pedir cambios"
+          }
+        }
+      }
+    },
+    "Reset zoom": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restablecer zoom"
           }
         }
       }
@@ -8628,6 +8658,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Acercar"
+          }
+        }
+      }
+    },
+    "Zoom out": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alejar"
           }
         }
       }

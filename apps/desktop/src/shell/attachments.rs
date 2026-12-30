@@ -14,10 +14,12 @@ use mh_client::{
 };
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use rune::{
-    ClipboardContent, Color, Cursor, Cx, El, FileDialogFilesResult, FileDialogOptions, Icon, Image,
-    ImageError, ImageId, Key, KeyEvent, LiveRev, MediaSource as RuneMediaSource, MediaStream,
-    Player, PlayerState, PointerButton, SurfaceFit, Tx, col, el, icon, row, text,
+    ClipboardContent, Color, Cursor, Cx, Drag, El, FileDialogFilesResult, FileDialogOptions, Icon,
+    Image, ImageError, ImageId, Key, KeyEvent, Live, LiveRev, MagnifyEvent,
+    MediaSource as RuneMediaSource, MediaStream, Phase, PhysicalKeyCode, Player, PlayerState,
+    PointerButton, SurfaceFit, Tx, WheelEvent, col, el, icon, row, text,
 };
+use rune_kit_core::image_zoom::math::{self as zoom_math, FIT_VIEW, STEP, ZoomBounds, ZoomView};
 
 use super::texts;
 use crate::app::AppState;
@@ -43,6 +45,8 @@ const AUDIO_CARD_W: f32 = 320.0;
 const PDF_CARD_W: f32 = 248.0;
 const PDF_PREVIEW_H: f32 = 176.0;
 const PLAYER_POLL_DURATION: Duration = Duration::from_millis(250);
+const MAX_LIGHTBOX_ZOOM: f32 = 6.0;
+const ZOOM_EPS: f32 = 0.01;
 
 static PLUGIN_DOCUMENTS: Icon = Icon::svg(
     "attachment-documents",
@@ -325,11 +329,58 @@ impl MediaItem {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
+pub struct ImageZoomState {
+    view: ZoomView,
+    pan_live: Live<[f32; 2]>,
+    drag_origin: Option<[f32; 2]>,
+    bounds: Cell<ZoomBounds>,
+    fit_ratio: Cell<f32>,
+}
+
+impl Default for ImageZoomState {
+    fn default() -> Self {
+        Self {
+            view: FIT_VIEW,
+            pan_live: Live::new([0.0, 0.0]),
+            drag_origin: None,
+            bounds: Cell::new(ZoomBounds::default()),
+            fit_ratio: Cell::new(1.0),
+        }
+    }
+}
+
+impl ImageZoomState {
+    fn is_zoomed(&self) -> bool {
+        self.view.scale > 1.0 + ZOOM_EPS
+    }
+
+    fn sync_pan_live(&self) {
+        self.pan_live.set([self.view.x, self.view.y]);
+    }
+
+    fn reset(&mut self) {
+        self.view = FIT_VIEW;
+        self.drag_origin = None;
+        self.sync_pan_live();
+    }
+}
+
+#[derive(Debug)]
 pub struct LightboxState {
     pub item: MediaItem,
     pub pdf_page: usize,
     pub pdf_total_pages: Option<usize>,
+    pub zoom: ImageZoomState,
+}
+
+impl LightboxState {
+    fn is_zoomable(&self) -> bool {
+        !matches!(
+            self.item.kind,
+            Some(MediaKind::Video | MediaKind::Audio | MediaKind::Pdf)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -438,6 +489,7 @@ pub struct AttachmentsState {
     next_id: u64,
     staged: HashMap<ComposerTarget, Vec<StagedAttachment>>,
     pub lightbox: Option<LightboxState>,
+    focus_lightbox: bool,
     local_bytes: HashMap<String, Vec<u8>>,
     images: RefCell<HashMap<(String, u32), Held>>,
     path_buckets: RefCell<HashMap<String, Vec<u32>>>,
@@ -458,6 +510,7 @@ impl Default for AttachmentsState {
             next_id: 1,
             staged: HashMap::new(),
             lightbox: None,
+            focus_lightbox: false,
             local_bytes: HashMap::new(),
             images: RefCell::new(HashMap::new()),
             path_buckets: RefCell::new(HashMap::new()),
@@ -516,12 +569,32 @@ impl AttachmentsState {
         self.images.borrow().len()
     }
 
+    #[cfg(test)]
+    pub fn lightbox_zoom_for_test(&self) -> Option<(f32, [f32; 2])> {
+        self.lightbox
+            .as_ref()
+            .map(|lb| (lb.zoom.view.scale, [lb.zoom.view.x, lb.zoom.view.y]))
+    }
+
     pub fn open_lightbox_demo(&mut self, item: MediaItem, pdf_total_pages: Option<usize>) {
         self.lightbox = Some(LightboxState {
             item,
             pdf_page: 1,
             pdf_total_pages,
+            zoom: ImageZoomState::default(),
         });
+        self.focus_lightbox = true;
+    }
+
+    pub fn set_lightbox_demo_zoom(&mut self, scale: f32, pan: [f32; 2]) {
+        if let Some(lb) = &mut self.lightbox {
+            lb.zoom.view = ZoomView {
+                scale: scale.clamp(1.0, MAX_LIGHTBOX_ZOOM),
+                x: pan[0],
+                y: pan[1],
+            };
+            lb.zoom.sync_pan_live();
+        }
     }
 
     pub fn stage_demo_video_error(&mut self, key: &str, message: &str) {
@@ -646,7 +719,9 @@ pub fn open_lightbox(s: &mut AppState, item: MediaItem) {
         item: item.clone(),
         pdf_page: 1,
         pdf_total_pages: cached_pages,
+        zoom: ImageZoomState::default(),
     });
+    s.shell.attachments.focus_lightbox = true;
     if item.kind == Some(MediaKind::Video) {
         ensure_player_active(s, &item, true);
     } else if item.kind == Some(MediaKind::Audio) {
@@ -861,6 +936,9 @@ pub fn remove_staged(s: &mut AppState, target: &ComposerTarget, local_id: u64) {
 
 pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if std::mem::take(&mut s.shell.attachments.focus_lightbox) {
+        tx.focus_when_shown("attachment-lightbox", false);
+    }
     while let Ok(done) = s.shell.attachments.done_rx.try_recv() {
         changed = true;
         match done {
@@ -1803,13 +1881,17 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
         }
         _ => {
             let image = hold(s, &item.preview_fetch_path(1), WHOLE);
-            let (img_w, img_h) = match image.size() {
+            let (img_w, img_h, nat_w) = match image.size() {
                 Some([w, h]) if w > 0 && h > 0 => {
                     let (w, h) = (w as f32, h as f32);
                     let scale = (max_body_w / w).min(max_body_h / h).min(1.0);
-                    ((w * scale).round().max(1.0), (h * scale).round().max(1.0))
+                    (
+                        (w * scale).round().max(1.0),
+                        (h * scale).round().max(1.0),
+                        w,
+                    )
                 }
-                _ => (max_body_w.min(640.0), max_body_h.min(420.0)),
+                _ => (max_body_w.min(640.0), max_body_h.min(420.0), 1.0),
             };
             let preview = if image.error().is_some() {
                 col()
@@ -1835,23 +1917,115 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
                     .size(img_w, img_h)
                     .radius(12.0)
             } else {
+                let bounds = ZoomBounds {
+                    width: img_w,
+                    height: img_h,
+                    viewport_width: img_w,
+                    viewport_height: img_h,
+                    max_scale: MAX_LIGHTBOX_ZOOM,
+                    fit_bias: [0.0, 0.0],
+                };
+                lb.zoom.bounds.set(bounds);
+                lb.zoom
+                    .fit_ratio
+                    .set((img_w / nat_w.max(1.0)).clamp(0.01, 1.0));
+                let clamped = zoom_math::clamp_view(lb.zoom.view, &bounds);
+                lb.zoom.pan_live.set([clamped.x, clamped.y]);
+                let scale = clamped.scale;
+                let zoomed = scale > 1.0 + ZOOM_EPS;
+                let dragging = lb.zoom.drag_origin.is_some();
+                let draw_w = (img_w * scale).round().max(1.0);
+                let draw_h = (img_h * scale).round().max(1.0);
+                let base_x = (img_w - draw_w) * 0.5;
+                let base_y = (img_h - draw_h) * 0.5;
+                let cursor = if dragging {
+                    Cursor::Grabbing
+                } else if zoomed {
+                    Cursor::Grab
+                } else {
+                    Cursor::ZoomIn
+                };
                 el().key("lightbox-preview")
                     .size(img_w, img_h)
                     .radius(12.0)
                     .clip_rounded(12.0)
-                    .pixels_fit(image.pixels(), SurfaceFit::Fit)
-                    .a11y_hidden()
+                    .cursor(cursor)
+                    .on_wheel(|s: &mut AppState, e: WheelEvent, tx: &mut Tx| {
+                        handle_lightbox_wheel(s, e, tx)
+                    })
+                    .on_magnify(|s: &mut AppState, e: MagnifyEvent, tx: &mut Tx| {
+                        handle_lightbox_magnify(s, e, tx)
+                    })
+                    .on_drag(|s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
+                        handle_lightbox_drag(s, d, tx);
+                    })
+                    .child(
+                        el().key("lightbox-preview-image")
+                            .absolute(base_x, base_y)
+                            .size(draw_w, draw_h)
+                            .live_offset(&lb.zoom.pan_live)
+                            .instant_changes()
+                            .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                            .a11y_hidden(),
+                    )
             };
             (preview, img_w)
         }
     };
 
-    let modal_w = (content_w + chrome_w)
-        .max(MIN_MODAL_W.min(max_modal_w))
-        .min(max_modal_w);
+    let image_ready = lb.is_zoomable() && lb.zoom.bounds.get().viewport_width > 0.0;
+    let zoom_scale = lb.zoom.view.scale.clamp(1.0, MAX_LIGHTBOX_ZOOM);
+    let is_zoomed = zoom_scale > 1.0 + ZOOM_EPS;
+    let can_zoom_in = zoom_scale < MAX_LIGHTBOX_ZOOM - ZOOM_EPS;
+    let min_modal_w = if image_ready {
+        480.0_f32.min(max_modal_w)
+    } else {
+        MIN_MODAL_W.min(max_modal_w)
+    };
+    let modal_w = (content_w + chrome_w).max(min_modal_w).min(max_modal_w);
     let opened = item.clone();
     let copy_path_val = item.local_file_path().map(str::to_owned);
     let copy_url_val = item.remote_url().map(str::to_owned);
+    let zoom_controls = image_ready.then(|| {
+        let zoom_label = if is_zoomed {
+            format!("{}%", (zoom_scale * 100.0).round() as u32)
+        } else {
+            texts::FIT_ZOOM.get(t.lang).to_owned()
+        };
+        row()
+            .key("lightbox-zoom-controls")
+            .center_y()
+            .gap(4.0)
+            .child(
+                Button::icon_only(
+                    "lightbox-zoom-out",
+                    texts::ZOOM_OUT.get(t.lang),
+                    &icons::MINUS,
+                )
+                .kind(ButtonKind::Secondary)
+                .size(ButtonSize::Small)
+                .disabled(!is_zoomed)
+                .build(t)
+                .on_press(|s: &mut AppState, tx: &mut Tx| zoom_step(s, -1, tx)),
+            )
+            .child(
+                Button::new("lightbox-zoom-reset", zoom_label)
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Small)
+                    .disabled(!is_zoomed)
+                    .build(t)
+                    .label(texts::ZOOM_RESET.get(t.lang))
+                    .on_press(|s: &mut AppState, tx: &mut Tx| zoom_reset(s, tx)),
+            )
+            .child(
+                Button::icon_only("lightbox-zoom-in", texts::ZOOM_IN.get(t.lang), &icons::PLUS)
+                    .kind(ButtonKind::Secondary)
+                    .size(ButtonSize::Small)
+                    .disabled(!can_zoom_in)
+                    .build(t)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| zoom_step(s, 1, tx)),
+            )
+    });
     let header = row()
         .w_full()
         .h(HEADER_H)
@@ -1890,6 +2064,7 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
             row()
                 .center_y()
                 .gap(8.0)
+                .children(zoom_controls)
                 .children(copy_path_val.map(|p| {
                     Button::new("lightbox-copy-path", texts::COPY_PATH.get(t.lang))
                         .kind(ButtonKind::Secondary)
@@ -1990,33 +2165,7 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
         .modal(true, close_lightbox)
         .on_escape(|s: &mut AppState, _| close_lightbox(s))
         .focusable(true)
-        .on_key(|s: &mut AppState, event: &KeyEvent, _| match event.key {
-            Key::Escape => {
-                close_lightbox(s);
-                true
-            }
-            Key::Left
-                if s.shell
-                    .attachments
-                    .lightbox
-                    .as_ref()
-                    .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
-            {
-                step_pdf_page(s, -1);
-                true
-            }
-            Key::Right
-                if s.shell
-                    .attachments
-                    .lightbox
-                    .as_ref()
-                    .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
-            {
-                step_pdf_page(s, 1);
-                true
-            }
-            _ => false,
-        })
+        .on_key(|s: &mut AppState, event: &KeyEvent, tx: &mut Tx| handle_lightbox_key(s, event, tx))
         .child(header)
         .child(el().w_full().center().child(body))
         .children(pdf_footer);
@@ -2025,9 +2174,265 @@ pub fn lightbox(s: &AppState, cx: &mut Cx<AppState>, t: &Tokens) -> Option<El> {
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .paint_order(1)
+            .on_wheel(|_: &mut AppState, _, _| true)
             .child(ui::modal_backdrop("lightbox-scrim").on_press(close_lightbox))
             .child(modal),
     )
+}
+
+pub fn handle_zoom_shortcut(
+    s: &mut AppState,
+    action: crate::zoom::ZoomAction,
+    tx: &mut Tx,
+) -> bool {
+    let Some(lb) = &s.shell.attachments.lightbox else {
+        return false;
+    };
+    if !lb.is_zoomable() {
+        return false;
+    }
+    match action {
+        crate::zoom::ZoomAction::In => zoom_step(s, 1, tx),
+        crate::zoom::ZoomAction::Out => zoom_step(s, -1, tx),
+        crate::zoom::ZoomAction::Reset => zoom_reset(s, tx),
+    }
+    true
+}
+
+fn handle_lightbox_key(s: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match &event.key {
+        Key::Escape => {
+            close_lightbox(s);
+            return true;
+        }
+        Key::Left
+            if s.shell
+                .attachments
+                .lightbox
+                .as_ref()
+                .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
+        {
+            step_pdf_page(s, -1);
+            return true;
+        }
+        Key::Right
+            if s.shell
+                .attachments
+                .lightbox
+                .as_ref()
+                .is_some_and(|l| l.item.kind == Some(MediaKind::Pdf)) =>
+        {
+            step_pdf_page(s, 1);
+            return true;
+        }
+        _ => {}
+    }
+    let zoomable = s
+        .shell
+        .attachments
+        .lightbox
+        .as_ref()
+        .is_some_and(LightboxState::is_zoomable);
+    if !zoomable || event.mods.ctrl || event.mods.cmd || event.mods.alt {
+        return false;
+    }
+    if matches!(
+        tx.physical_key(),
+        Some(PhysicalKeyCode::NumpadAdd | PhysicalKeyCode::NumpadEqual)
+    ) || matches!(&event.key, Key::Text(t) if t == "+" || t == "=")
+    {
+        zoom_step(s, 1, tx);
+        return true;
+    }
+    if matches!(tx.physical_key(), Some(PhysicalKeyCode::NumpadSubtract))
+        || matches!(&event.key, Key::Text(t) if t == "-" || t == "_")
+    {
+        zoom_step(s, -1, tx);
+        return true;
+    }
+    if matches!(tx.physical_key(), Some(PhysicalKeyCode::Numpad0))
+        || matches!(&event.key, Key::Text(t) if t == "0")
+    {
+        zoom_reset(s, tx);
+        return true;
+    }
+    false
+}
+
+fn zoom_step(s: &mut AppState, steps: i32, tx: &mut Tx) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    if !lb.is_zoomable() {
+        return;
+    }
+    let bounds = lb.zoom.bounds.get();
+    if bounds.viewport_width <= 0.0 || bounds.viewport_height <= 0.0 {
+        return;
+    }
+    let target = lb.zoom.view.scale * STEP.powi(steps);
+    let next = if target <= 1.0 + ZOOM_EPS {
+        FIT_VIEW
+    } else {
+        zoom_math::zoom_at(lb.zoom.view, target, [0.0, 0.0], &bounds)
+    };
+    lb.zoom.view = next;
+    lb.zoom.sync_pan_live();
+    tx.instant();
+}
+
+fn zoom_reset(s: &mut AppState, tx: &mut Tx) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    lb.zoom.reset();
+    tx.instant();
+}
+
+fn zoom_around_local(s: &mut AppState, factor: f32, local: [f32; 2], tx: &mut Tx) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    if !lb.is_zoomable() || !factor.is_finite() || factor <= 0.0 {
+        return;
+    }
+    let bounds = lb.zoom.bounds.get();
+    if bounds.viewport_width <= 0.0 || bounds.viewport_height <= 0.0 {
+        return;
+    }
+    let anchor = [
+        local[0] - bounds.viewport_width * 0.5,
+        local[1] - bounds.viewport_height * 0.5,
+    ];
+    let target = lb.zoom.view.scale * factor;
+    lb.zoom.view = if target <= 1.0 + ZOOM_EPS {
+        FIT_VIEW
+    } else {
+        zoom_math::zoom_at(lb.zoom.view, target, anchor, &bounds)
+    };
+    lb.zoom.sync_pan_live();
+    tx.instant();
+}
+
+fn toggle_zoom_at(s: &mut AppState, local: [f32; 2], tx: &mut Tx) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    if !lb.is_zoomable() {
+        return;
+    }
+    let bounds = lb.zoom.bounds.get();
+    if bounds.viewport_width <= 0.0 || bounds.viewport_height <= 0.0 {
+        return;
+    }
+    if lb.zoom.is_zoomed() {
+        lb.zoom.reset();
+    } else {
+        let anchor = [
+            local[0] - bounds.viewport_width * 0.5,
+            local[1] - bounds.viewport_height * 0.5,
+        ];
+        let target = zoom_math::detail_scale(lb.zoom.fit_ratio.get()).clamp(2.0, 2.5);
+        lb.zoom.view = zoom_math::zoom_at(lb.zoom.view, target, anchor, &bounds);
+        lb.zoom.sync_pan_live();
+    }
+    tx.instant();
+}
+
+fn handle_lightbox_wheel(s: &mut AppState, e: WheelEvent, tx: &mut Tx) -> bool {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return false;
+    };
+    if !lb.is_zoomable() {
+        return true;
+    }
+    if e.mods.ctrl || e.mods.cmd {
+        let factor = zoom_math::wheel_zoom_factor(-e.dy);
+        zoom_around_local(s, factor, [e.x, e.y], tx);
+        return true;
+    }
+    if e.precise && lb.zoom.is_zoomed() && (e.dx != 0.0 || e.dy != 0.0) {
+        let bounds = lb.zoom.bounds.get();
+        lb.zoom.view = zoom_math::pan_by(lb.zoom.view, [e.dx, e.dy], &bounds);
+        lb.zoom.sync_pan_live();
+        tx.instant();
+        tx.live_only();
+        return true;
+    }
+    if e.dy != 0.0 {
+        let factor = zoom_math::wheel_zoom_factor(-e.dy);
+        zoom_around_local(s, factor, [e.x, e.y], tx);
+    }
+    true
+}
+
+fn handle_lightbox_magnify(s: &mut AppState, e: MagnifyEvent, tx: &mut Tx) -> bool {
+    let Some(lb) = &s.shell.attachments.lightbox else {
+        return false;
+    };
+    if !lb.is_zoomable() {
+        return true;
+    }
+    let factor = if e.wheel {
+        zoom_math::wheel_zoom_factor(-e.delta * 200.0)
+    } else {
+        (1.0 + e.delta).max(0.01)
+    };
+    zoom_around_local(s, factor, [e.x, e.y], tx);
+    true
+}
+
+fn handle_lightbox_drag(s: &mut AppState, d: &mut Drag, tx: &mut Tx) {
+    let Some(lb) = &mut s.shell.attachments.lightbox else {
+        return;
+    };
+    if !lb.is_zoomable() {
+        return;
+    }
+    match d.phase {
+        Phase::Down => {
+            if lb.zoom.is_zoomed() {
+                lb.zoom.drag_origin = Some([lb.zoom.view.x, lb.zoom.view.y]);
+            } else {
+                lb.zoom.drag_origin = None;
+            }
+        }
+        Phase::Move => {
+            if let Some(origin) = lb.zoom.drag_origin {
+                let bounds = lb.zoom.bounds.get();
+                let next = ZoomView {
+                    scale: lb.zoom.view.scale,
+                    x: origin[0] + d.dx,
+                    y: origin[1] + d.dy,
+                };
+                lb.zoom.view = zoom_math::clamp_view(next, &bounds);
+                lb.zoom.sync_pan_live();
+                tx.instant();
+                tx.live_only();
+            }
+        }
+        Phase::Up => {
+            let origin = lb.zoom.drag_origin.take();
+            if d.cancelled() {
+                if let Some(origin) = origin {
+                    let bounds = lb.zoom.bounds.get();
+                    lb.zoom.view = zoom_math::clamp_view(
+                        ZoomView {
+                            scale: lb.zoom.view.scale,
+                            x: origin[0],
+                            y: origin[1],
+                        },
+                        &bounds,
+                    );
+                    lb.zoom.sync_pan_live();
+                    tx.instant();
+                }
+            } else if d.clicks == 2 {
+                let pos = [d.x, d.y];
+                toggle_zoom_at(s, pos, tx);
+            }
+        }
+    }
 }
 
 fn step_pdf_page(s: &mut AppState, delta: isize) {
@@ -2039,6 +2444,7 @@ fn step_pdf_page(s: &mut AppState, delta: isize) {
         Some(total) => next.min(total.max(1)),
         None => next,
     };
+    lb.zoom.reset();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

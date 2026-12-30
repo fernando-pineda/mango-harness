@@ -205,9 +205,9 @@ struct InlineMediaStripView: View {
             NavigationStack {
                 Group {
                     if let url = item.externalURL {
-                        RemoteImage(url: url, detail: 2048, contentMode: .fit)
+                        RemoteZoomableImage(url: url, label: item.name)
                     } else {
-                        RemoteImage(path: item.fullImagePath, detail: 2048, contentMode: .fit)
+                        RemoteZoomableImage(path: item.fullImagePath, label: item.name)
                     }
                 }
                 .background(Color.black)

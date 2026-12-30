@@ -117,7 +117,7 @@ struct RemoteImage: View {
     }
 
     @concurrent
-    private static func fetchDaemon(_ request: URLRequest, pixels: Int) async -> CGImage? {
+    static func fetchDaemon(_ request: URLRequest, pixels: Int) async -> CGImage? {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
             (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true
         else { return nil }
@@ -125,7 +125,7 @@ struct RemoteImage: View {
     }
 
     @concurrent
-    private static func fetchExternal(_ url: URL, pixels: Int) async -> CGImage? {
+    static func fetchExternal(_ url: URL, pixels: Int) async -> CGImage? {
         guard ExternalImagePolicy.isAllowed(url, requireHTTPS: false) else { return nil }
         let startedHTTPS = url.scheme?.lowercased() == "https"
         let guardDelegate = ExternalRedirectGuard(requireHTTPS: startedHTTPS)

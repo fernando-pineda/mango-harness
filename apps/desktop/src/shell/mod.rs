@@ -673,6 +673,29 @@ pub mod scenes {
         });
     }
 
+    pub fn media_lightbox_image(s: &mut AppState) {
+        chat_inline_media(s);
+        let img = include_bytes!("../panel/assets/rls.png");
+        let img_path = "/v1/chat/attachments/architecture-overview.png";
+        s.shell.attachments.stage_demo(img_path, img.to_vec());
+        let item = super::attachments::MediaItem::from_attachment(&mh_protocol::chat::Attachment {
+            id: "architecture-overview.png".into(),
+            kind: mh_protocol::chat::AttachmentKind::Image,
+            name: "architecture-overview.png".into(),
+            mime: "image/png".into(),
+            size: img.len() as u64,
+            path: img_path.into(),
+        });
+        s.shell.attachments.open_lightbox_demo(item, None);
+    }
+
+    pub fn media_lightbox_image_zoomed(s: &mut AppState) {
+        media_lightbox_image(s);
+        s.shell
+            .attachments
+            .set_lightbox_demo_zoom(2.5, [-180.0, 90.0]);
+    }
+
     pub fn media_lightbox_pdf(s: &mut AppState) {
         chat_inline_media(s);
         let pdf_path = "/home/demo/specs/launch-brief.pdf";
