@@ -4,15 +4,19 @@ use mh_protocol::agents::{
     Agent, AgentMessage, AgentMessageSender, Command as AgentCommand, Inspector, Status,
 };
 use mh_protocol::chat::Attachment;
-use mh_protocol::history::{AgentActivityResponse, ToolCallStatus};
+use mh_protocol::history::{
+    AgentActivityResponse, AgentThinkingSegment, AgentToolCall, ToolCallStatus,
+};
 use mh_protocol::{AgentId, MessageId, UnixMs};
 use rune::{
     Align, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Side, TextEdit, Tx, auto_grow, col, el, icon,
     memo, row, spacer, text,
 };
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use super::activity::format_activity_duration_ms;
 use super::{ProgressPopover, SubagentsPopover, actions, agent_cards, bots, list, progress, texts};
 use crate::app::{AppState, Drawer};
 use crate::avatar;
@@ -910,7 +914,18 @@ fn note_repeats_answer(note: &str, answer: &str) -> bool {
     if note.is_empty() || answer.is_empty() {
         return false;
     }
-    let clean = note.trim_end_matches("...").trim_end_matches('…').trim();
+    let mut clean = note;
+    loop {
+        let trimmed = clean.trim();
+        if let Some(rest) = trimmed.strip_suffix("...") {
+            clean = rest;
+        } else if let Some(rest) = trimmed.strip_suffix('…') {
+            clean = rest;
+        } else {
+            clean = trimmed;
+            break;
+        }
+    }
     !clean.is_empty() && answer.starts_with(clean)
 }
 
@@ -1088,35 +1103,267 @@ fn format_agent_row_key(id: &str, emit: &mut dyn FnMut(&str)) {
     emit(&format!("{PREFIX}{id}"));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ActivityItemRef {
+    Thinking(usize),
+    ToolCall(usize),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum TimelineEntry {
+pub(crate) struct ActivityGroup {
+    pub(crate) id: String,
+    pub(crate) items: Vec<ActivityItemRef>,
+    pub(crate) tool_count: usize,
+    pub(crate) thinking_count: usize,
+    pub(crate) running_tool_count: usize,
+    pub(crate) failed_tool_count: usize,
+    pub(crate) done_tool_count: usize,
+    pub(crate) active_thinking_count: usize,
+}
+
+impl ActivityGroup {
+    pub(crate) fn live_count(&self) -> usize {
+        self.running_tool_count + self.active_thinking_count
+    }
+
+    pub(crate) fn settled_count(&self) -> usize {
+        self.items.len().saturating_sub(self.live_count())
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.live_count() > 0
+    }
+
+    pub(crate) fn effective_expanded(&self, manual_override: Option<bool>) -> bool {
+        manual_override.unwrap_or(self.is_active() && self.settled_count() == 0)
+    }
+
+    pub(crate) fn shows_pinned_live(&self, effective_expanded: bool) -> bool {
+        !effective_expanded && self.is_active() && self.settled_count() > 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TimelineEntry {
     Task,
     Message(usize),
     Thinking(usize),
     ToolCall(usize),
+    ActivityGroup(ActivityGroup),
     Answer,
     Note,
 }
 
 impl TimelineEntry {
     fn is_activity(&self) -> bool {
-        matches!(self, Self::Thinking(_) | Self::ToolCall(_))
+        matches!(
+            self,
+            Self::Thinking(_) | Self::ToolCall(_) | Self::ActivityGroup(_)
+        )
     }
 }
 
-fn format_activity_duration_ms(ms: i64) -> String {
-    let clamped = ms.max(0);
-    if clamped < 10_000 {
-        format!("{:.1}s", clamped as f64 / 1000.0)
-    } else if clamped < 60_000 {
-        format!("{}s", clamped / 1000)
+pub(crate) fn effective_tool_status(
+    status: ToolCallStatus,
+    agent_status: Status,
+) -> ToolCallStatus {
+    let is_agent_active = matches!(agent_status, Status::Planning | Status::Running);
+    if status == ToolCallStatus::Running && is_agent_active {
+        ToolCallStatus::Running
+    } else if status == ToolCallStatus::Failed
+        || (status == ToolCallStatus::Running && agent_status == Status::Failed)
+    {
+        ToolCallStatus::Failed
     } else {
-        let secs = clamped / 1000;
-        format!("{}m {:02}s", secs / 60, secs % 60)
+        ToolCallStatus::Done
     }
 }
 
-fn build_timeline<'a>(
+pub(crate) fn effective_thinking_active(active: bool, agent_status: Status) -> bool {
+    active && matches!(agent_status, Status::Planning | Status::Running)
+}
+
+fn resolved_tool_target(tc: &AgentToolCall) -> Option<&str> {
+    tc.target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| tc.targets.iter().map(|s| s.trim()).find(|s| !s.is_empty()))
+}
+
+pub(crate) fn group_duration_ms(
+    act: &AgentActivityResponse,
+    items: &[ActivityItemRef],
+    now_ms: i64,
+    agent_status: Status,
+) -> Option<i64> {
+    let mut intervals: Vec<(i64, i64)> = Vec::with_capacity(items.len());
+    let mut is_active = false;
+    for &item in items {
+        match item {
+            ActivityItemRef::Thinking(i) => {
+                let Some(seg) = act.thinking.get(i) else {
+                    continue;
+                };
+                if effective_thinking_active(seg.active, agent_status) {
+                    is_active = true;
+                    if seg.started_at > 0 {
+                        intervals.push((seg.started_at, now_ms.max(seg.started_at)));
+                    }
+                } else if seg.started_at > 0
+                    && let Some(fin) = seg.finished_at
+                    && fin > seg.started_at
+                {
+                    intervals.push((seg.started_at, fin));
+                }
+            }
+            ActivityItemRef::ToolCall(i) => {
+                let Some(tc) = act.tool_calls.get(i) else {
+                    continue;
+                };
+                if effective_tool_status(tc.status, agent_status) == ToolCallStatus::Running {
+                    is_active = true;
+                    if tc.started_at > 0 {
+                        intervals.push((tc.started_at, now_ms.max(tc.started_at)));
+                    }
+                } else if tc.started_at > 0
+                    && let Some(fin) = tc.finished_at
+                    && fin > tc.started_at
+                {
+                    intervals.push((tc.started_at, fin));
+                }
+            }
+        }
+    }
+    if intervals.is_empty() {
+        return None;
+    }
+    intervals.sort_unstable_by_key(|&(s, e)| (s, e));
+    let mut total_ms = 0i64;
+    let (mut cur_s, mut cur_e) = intervals[0];
+    for &(s, e) in &intervals[1..] {
+        if s <= cur_e {
+            cur_e = cur_e.max(e);
+        } else {
+            total_ms = total_ms.saturating_add(cur_e.saturating_sub(cur_s));
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    total_ms = total_ms.saturating_add(cur_e.saturating_sub(cur_s));
+    if !is_active && total_ms == 0 {
+        None
+    } else {
+        Some(total_ms)
+    }
+}
+
+fn has_group_duration_source(
+    act: &AgentActivityResponse,
+    items: &[ActivityItemRef],
+    agent_status: Status,
+) -> bool {
+    items.iter().any(|&item| match item {
+        ActivityItemRef::Thinking(i) => act.thinking.get(i).is_some_and(|seg| {
+            seg.started_at > 0
+                && (effective_thinking_active(seg.active, agent_status)
+                    || seg.finished_at.is_some_and(|fin| fin > seg.started_at))
+        }),
+        ActivityItemRef::ToolCall(i) => act.tool_calls.get(i).is_some_and(|tc| {
+            tc.started_at > 0
+                && (effective_tool_status(tc.status, agent_status) == ToolCallStatus::Running
+                    || tc.finished_at.is_some_and(|fin| fin > tc.started_at))
+        }),
+    })
+}
+
+pub(crate) fn latest_active_group(
+    agent: &Agent,
+    act: &AgentActivityResponse,
+) -> Option<(String, Vec<ActivityItemRef>)> {
+    let (timeline, _) = build_timeline(agent, Some(act), false, true);
+    timeline.into_iter().rev().find_map(|entry| match entry {
+        TimelineEntry::ActivityGroup(g)
+            if g.is_active() && has_group_duration_source(act, &g.items, agent.status) =>
+        {
+            Some((g.id, g.items))
+        }
+        _ => None,
+    })
+}
+
+type TimedActivity<'a> = (i64, u8, usize, Option<&'a str>, ActivityItemRef);
+
+fn push_activity_runs(
+    out: &mut Vec<TimelineEntry>,
+    items: Vec<TimedActivity<'_>>,
+    act: &AgentActivityResponse,
+    agent_status: Status,
+) {
+    let mut start = 0usize;
+    while start < items.len() {
+        let anchor = items[start].3;
+        let mut end = start + 1;
+        while end < items.len() && items[end].3 == anchor {
+            end += 1;
+        }
+        let slice = &items[start..end];
+        if slice.len() == 1 {
+            out.push(match slice[0].4 {
+                ActivityItemRef::Thinking(i) => TimelineEntry::Thinking(i),
+                ActivityItemRef::ToolCall(i) => TimelineEntry::ToolCall(i),
+            });
+        } else {
+            let (first_kind, first_id) = match slice[0].4 {
+                ActivityItemRef::Thinking(i) => ("t", act.thinking[i].id.as_str()),
+                ActivityItemRef::ToolCall(i) => ("c", act.tool_calls[i].id.as_str()),
+            };
+            let id = match anchor {
+                None => format!("grp:-:{first_kind}:{first_id}"),
+                Some(mid) => format!("grp:{}:{mid}:{first_kind}:{first_id}", mid.len()),
+            };
+            let mut group_items = Vec::with_capacity(slice.len());
+            let mut tool_count = 0usize;
+            let mut thinking_count = 0usize;
+            let mut running_tool_count = 0usize;
+            let mut failed_tool_count = 0usize;
+            let mut done_tool_count = 0usize;
+            let mut active_thinking_count = 0usize;
+            for entry in slice {
+                group_items.push(entry.4);
+                match entry.4 {
+                    ActivityItemRef::Thinking(i) => {
+                        thinking_count += 1;
+                        if effective_thinking_active(act.thinking[i].active, agent_status) {
+                            active_thinking_count += 1;
+                        }
+                    }
+                    ActivityItemRef::ToolCall(i) => {
+                        tool_count += 1;
+                        match effective_tool_status(act.tool_calls[i].status, agent_status) {
+                            ToolCallStatus::Running => running_tool_count += 1,
+                            ToolCallStatus::Failed => failed_tool_count += 1,
+                            ToolCallStatus::Done => done_tool_count += 1,
+                        }
+                    }
+                }
+            }
+            out.push(TimelineEntry::ActivityGroup(ActivityGroup {
+                id,
+                items: group_items,
+                tool_count,
+                thinking_count,
+                running_tool_count,
+                failed_tool_count,
+                done_tool_count,
+                active_thinking_count,
+            }));
+        }
+        start = end;
+    }
+}
+
+pub(crate) fn build_timeline<'a>(
     agent: &'a Agent,
     activity: Option<&AgentActivityResponse>,
     show_task_fallback: bool,
@@ -1133,16 +1380,21 @@ fn build_timeline<'a>(
             + usize::from(note.is_some()),
     );
 
-    let mut head_items: Vec<(i64, u8, usize, TimelineEntry)> = Vec::new();
-    let mut by_msg: std::collections::HashMap<&str, Vec<(i64, u8, usize, TimelineEntry)>> =
-        std::collections::HashMap::new();
+    let mut head_items: Vec<TimedActivity<'_>> = Vec::new();
+    let mut by_msg: HashMap<&str, Vec<TimedActivity<'_>>> = HashMap::new();
 
     if let Some(act) = activity {
-        let msg_ids: std::collections::HashSet<&str> =
-            agent.messages.iter().map(|m| m.id.as_str()).collect();
+        let msg_ids: HashSet<&str> = agent.messages.iter().map(|m| m.id.as_str()).collect();
         for (idx, seg) in act.thinking.iter().enumerate() {
-            let item = (seg.started_at, 0u8, idx, TimelineEntry::Thinking(idx));
-            match seg.after_message.as_deref() {
+            let raw_anchor = seg.after_message.as_deref();
+            let item = (
+                seg.started_at,
+                0u8,
+                idx,
+                raw_anchor,
+                ActivityItemRef::Thinking(idx),
+            );
+            match raw_anchor {
                 Some(mid) if msg_ids.contains(mid) => {
                     by_msg.entry(mid).or_default().push(item);
                 }
@@ -1150,34 +1402,45 @@ fn build_timeline<'a>(
             }
         }
         for (idx, tc) in act.tool_calls.iter().enumerate() {
-            let item = (tc.started_at, 1u8, idx, TimelineEntry::ToolCall(idx));
-            match tc.after_message.as_deref() {
+            let raw_anchor = tc.after_message.as_deref();
+            let item = (
+                tc.started_at,
+                1u8,
+                idx,
+                raw_anchor,
+                ActivityItemRef::ToolCall(idx),
+            );
+            match raw_anchor {
                 Some(mid) if msg_ids.contains(mid) => {
                     by_msg.entry(mid).or_default().push(item);
                 }
                 _ => head_items.push(item),
             }
         }
-        head_items.sort_by_key(|(ts, kind, idx, _)| (*ts, *kind, *idx));
+        head_items.sort_by_key(|(ts, kind, idx, _, _)| (*ts, *kind, *idx));
         for items in by_msg.values_mut() {
-            items.sort_by_key(|(ts, kind, idx, _)| (*ts, *kind, *idx));
+            items.sort_by_key(|(ts, kind, idx, _, _)| (*ts, *kind, *idx));
+        }
+
+        if show_task {
+            entries.push(TimelineEntry::Task);
+        }
+        push_activity_runs(&mut entries, head_items, act, agent.status);
+        for (i, msg) in agent.messages.iter().enumerate() {
+            entries.push(TimelineEntry::Message(i));
+            if let Some(items) = by_msg.remove(msg.id.as_str()) {
+                push_activity_runs(&mut entries, items, act, agent.status);
+            }
+        }
+    } else {
+        if show_task {
+            entries.push(TimelineEntry::Task);
+        }
+        for i in 0..agent.messages.len() {
+            entries.push(TimelineEntry::Message(i));
         }
     }
 
-    if show_task {
-        entries.push(TimelineEntry::Task);
-    }
-    for (_, _, _, entry) in head_items {
-        entries.push(entry);
-    }
-    for (i, msg) in agent.messages.iter().enumerate() {
-        entries.push(TimelineEntry::Message(i));
-        if let Some(items) = by_msg.remove(msg.id.as_str()) {
-            for (_, _, _, entry) in items {
-                entries.push(entry);
-            }
-        }
-    }
     if show_answer {
         entries.push(TimelineEntry::Answer);
     }
@@ -1191,20 +1454,132 @@ fn activity_row_hash<T: Hash>(
     s: &AppState,
     t: &Tokens,
     agent_id: &str,
+    agent_status: Status,
     item: &T,
-    layout: (bool, bool, f32, f32),
+    layout: (bool, bool, bool, f32, f32),
 ) -> u64 {
-    let (expanded, animated, bottom_gap, content_w) = layout;
+    let (expanded, animated, is_latest_live, bottom_gap, content_w) = layout;
     let mut h = DefaultHasher::new();
     agent_id.hash(&mut h);
+    std::mem::discriminant(&agent_status).hash(&mut h);
     item.hash(&mut h);
     expanded.hash(&mut h);
     animated.hash(&mut h);
+    is_latest_live.hash(&mut h);
     bottom_gap.to_bits().hash(&mut h);
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
     content_w.to_bits().hash(&mut h);
     h.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_thinking_el(
+    s: &AppState,
+    t: &Tokens,
+    agent_id: &str,
+    agent_status: Status,
+    seg: &AgentThinkingSegment,
+    now: UnixMs,
+    expanded: bool,
+    animated: bool,
+    is_latest_active_thinking: bool,
+    bottom_gap: f32,
+    max_w: f32,
+) -> El {
+    let (rev, step) = s.shell.working.agent_spinner_live();
+    let shimmer = s.shell.working.agent_shimmer_live();
+    let effective_active = effective_thinking_active(seg.active, agent_status);
+    let key = format!("agent-thinking-{}", seg.id);
+    let toggle_key = format!("{agent_id}:{}", seg.id);
+    let live_timer = (effective_active && seg.started_at > 0 && is_latest_active_thinking)
+        .then(|| s.panel.activity.thinking_timer_live());
+    let (label, elapsed) = if effective_active {
+        let dur = (seg.started_at > 0)
+            .then(|| format_activity_duration_ms((now - seg.started_at).max(0)));
+        (texts::THINKING_ACTIVE.get(t.lang).to_owned(), dur)
+    } else if let Some(fin) = seg.finished_at
+        && fin > seg.started_at
+        && seg.started_at > 0
+    {
+        let dur = format_activity_duration_ms(fin - seg.started_at);
+        (texts::thought_for(t.lang, &dur), None)
+    } else {
+        (texts::THOUGHT_LABEL.get(t.lang).to_owned(), None)
+    };
+    ui::agent_thinking_row(
+        t,
+        ui::ThinkingSpec {
+            key: &key,
+            label: &label,
+            elapsed: elapsed.as_deref(),
+            reasoning: &seg.text,
+            active: effective_active,
+            expanded,
+            bottom_gap,
+            max_w,
+        },
+        rev,
+        step,
+        shimmer,
+        live_timer,
+        animated,
+        move |s: &mut AppState| s.panel.activity.toggle_thinking(toggle_key.clone()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_el(
+    s: &AppState,
+    t: &Tokens,
+    agent_id: &str,
+    agent_status: Status,
+    tc: &AgentToolCall,
+    expanded: bool,
+    animated: bool,
+    bottom_gap: f32,
+    max_w: f32,
+) -> El {
+    let (rev, step) = s.shell.working.agent_spinner_live();
+    let shimmer = s.shell.working.agent_shimmer_live();
+    let effective_status = effective_tool_status(tc.status, agent_status);
+    let key = format!("agent-tool-{}", tc.id);
+    let toggle_key = format!("{agent_id}:{}", tc.id);
+    let title = if tc.title.trim().is_empty() {
+        texts::default_tool_title(t.lang, tc.kind)
+    } else {
+        tc.title.as_str()
+    };
+    let duration = match effective_status {
+        ToolCallStatus::Running => None,
+        _ => tc
+            .finished_at
+            .filter(|&fin| fin > tc.started_at && tc.started_at > 0)
+            .map(|fin| format_activity_duration_ms(fin - tc.started_at)),
+    };
+    let target = resolved_tool_target(tc);
+    ui::chat_tool_row(
+        t,
+        ui::ChatToolSpec {
+            key: &key,
+            title,
+            kind: tc.kind,
+            target,
+            targets: &tc.targets,
+            detail: tc.detail.as_deref(),
+            output: tc.output.as_deref(),
+            status: effective_status,
+            duration: duration.as_deref(),
+            expanded,
+            bottom_gap,
+            max_w,
+        },
+        rev,
+        step,
+        shimmer,
+        animated,
+        move |s: &mut AppState| s.panel.activity.toggle_tool(toggle_key.clone()),
+    )
 }
 
 const EST_MSG_H: f32 = 96.0;
@@ -1227,10 +1602,34 @@ fn conversation(
         .flatten();
     let (timeline, note) = build_timeline(agent, activity, show_task_fallback, show_activity);
     let total = timeline.len();
+    let latest_active_group_id = activity.and_then(|act| {
+        timeline.iter().rev().find_map(|entry| match entry {
+            TimelineEntry::ActivityGroup(g)
+                if g.is_active() && has_group_duration_source(act, &g.items, agent.status) =>
+            {
+                Some(g.id.clone())
+            }
+            _ => None,
+        })
+    });
+    let latest_active_thinking_id = activity.and_then(|act| {
+        act.thinking
+            .iter()
+            .rfind(|seg| effective_thinking_active(seg.active, agent.status) && seg.started_at > 0)
+            .map(|seg| seg.id.clone())
+    });
     let timeline = Rc::new(timeline);
     let timeline_key = Rc::clone(&timeline);
     let timeline_build = Rc::clone(&timeline);
-    let act_sig = activity.map(|a| (a.revision, a.thinking.len(), a.tool_calls.len()));
+    let is_working = matches!(agent.status, Status::Planning | Status::Running);
+    let act_sig = activity.map(|a| {
+        (
+            a.revision,
+            a.thinking.len(),
+            a.tool_calls.len(),
+            s.panel.activity.entries_generation(),
+        )
+    });
     let version = (
         agent.id.as_str(),
         total,
@@ -1240,6 +1639,8 @@ fn conversation(
         note.is_some(),
         show_task_fallback,
         show_activity,
+        is_working,
+        std::mem::discriminant(&agent.status),
         act_sig,
     );
     let cards = if show_cards {
@@ -1312,6 +1713,9 @@ fn conversation(
                                 .map_or("", |tc| tc.id.as_str());
                             emit(&format!("agent-tool-row-{id}"));
                         }
+                        Some(TimelineEntry::ActivityGroup(g)) => {
+                            emit(&format!("agent-group-row-{}", g.id));
+                        }
                         Some(TimelineEntry::Answer) => format_agent_row_key("task-1", emit),
                         Some(TimelineEntry::Note) => format_agent_row_key("task-note", emit),
                         None => emit(""),
@@ -1347,57 +1751,39 @@ fn conversation(
                     let Some(seg) = act.and_then(|a| a.thinking.get(*i)) else {
                         return el();
                     };
-                    let key = format!("agent-thinking-{}", seg.id);
                     let row_key = format!("agent-thinking-row-{}", seg.id);
                     let toggle_key = format!("{}:{}", agent.id, seg.id);
                     let expanded = s.panel.activity.is_thinking_expanded(&toggle_key);
                     let animated = s.frozen_now.is_none() && !s.disconnected();
+                    let is_latest_active_thinking =
+                        latest_active_thinking_id.as_deref() == Some(seg.id.as_str());
                     let hash = activity_row_hash(
                         s,
                         &t,
                         &agent.id,
+                        agent.status,
                         seg,
-                        (expanded, animated, activity_bottom_gap, content_w),
+                        (
+                            expanded,
+                            animated,
+                            is_latest_active_thinking,
+                            activity_bottom_gap,
+                            content_w,
+                        ),
                     );
                     return memo(row_key, hash, || {
-                        let (rev, step) = s.shell.working.agent_spinner_live();
-                        let shimmer = s.shell.working.agent_shimmer_live();
-                        let live_timer = seg.active.then(|| s.panel.activity.thinking_timer_live());
-                        let (label, elapsed) = if seg.active {
-                            let secs = if seg.started_at > 0 && now > seg.started_at {
-                                format_activity_duration_ms(now - seg.started_at)
-                            } else {
-                                "0.0s".to_owned()
-                            };
-                            (texts::THINKING_ACTIVE.get(t.lang).to_owned(), Some(secs))
-                        } else if let Some(fin) = seg.finished_at
-                            && fin > seg.started_at
-                            && seg.started_at > 0
-                        {
-                            let dur = format_activity_duration_ms(fin - seg.started_at);
-                            (texts::thought_for(t.lang, &dur), None)
-                        } else {
-                            (texts::THOUGHT_LABEL.get(t.lang).to_owned(), None)
-                        };
-                        let tk = toggle_key.clone();
-                        ui::agent_thinking_row(
+                        render_thinking_el(
+                            s,
                             &t,
-                            ui::ThinkingSpec {
-                                key: &key,
-                                label: &label,
-                                elapsed: elapsed.as_deref(),
-                                reasoning: &seg.text,
-                                active: seg.active,
-                                expanded,
-                                bottom_gap: activity_bottom_gap,
-                                max_w: content_w,
-                            },
-                            rev,
-                            step,
-                            shimmer,
-                            live_timer,
+                            &agent.id,
+                            agent.status,
+                            seg,
+                            now,
+                            expanded,
                             animated,
-                            move |s: &mut AppState| s.panel.activity.toggle_thinking(tk.clone()),
+                            is_latest_active_thinking,
+                            activity_bottom_gap,
+                            content_w,
                         )
                     });
                 }
@@ -1405,7 +1791,6 @@ fn conversation(
                     let Some(tc) = act.and_then(|a| a.tool_calls.get(*i)) else {
                         return el();
                     };
-                    let key = format!("agent-tool-{}", tc.id);
                     let row_key = format!("agent-tool-row-{}", tc.id);
                     let toggle_key = format!("{}:{}", agent.id, tc.id);
                     let expanded = s.panel.activity.is_tool_expanded(&toggle_key);
@@ -1414,50 +1799,252 @@ fn conversation(
                         s,
                         &t,
                         &agent.id,
+                        agent.status,
                         tc,
-                        (expanded, animated, activity_bottom_gap, content_w),
+                        (expanded, animated, false, activity_bottom_gap, content_w),
                     );
+                    return memo(row_key, hash, || {
+                        render_tool_el(
+                            s,
+                            &t,
+                            &agent.id,
+                            agent.status,
+                            tc,
+                            expanded,
+                            animated,
+                            activity_bottom_gap,
+                            content_w,
+                        )
+                    });
+                }
+                if let TimelineEntry::ActivityGroup(group) = entry {
+                    let Some(act) = act else {
+                        return el();
+                    };
+                    let row_key = format!("agent-group-row-{}", group.id);
+                    let head_key = format!("agent-group-{}", group.id);
+                    let toggle_key = format!("{}:{}", agent.id, group.id);
+                    let manual_override = s.panel.activity.group_override(&toggle_key);
+                    let effective_expanded = group.effective_expanded(manual_override);
+                    let shows_pinned_live = group.shows_pinned_live(effective_expanded);
+                    let animated = s.frozen_now.is_none() && !s.disconnected();
+                    let is_latest_active_group =
+                        latest_active_group_id.as_deref() == Some(group.id.as_str());
+                    let mut h = DefaultHasher::new();
+                    agent.id.hash(&mut h);
+                    group.id.hash(&mut h);
+                    effective_expanded.hash(&mut h);
+                    shows_pinned_live.hash(&mut h);
+                    std::mem::discriminant(&agent.status).hash(&mut h);
+                    animated.hash(&mut h);
+                    is_latest_active_group.hash(&mut h);
+                    activity_bottom_gap.to_bits().hash(&mut h);
+                    s.dark().hash(&mut h);
+                    std::mem::discriminant(&t.lang).hash(&mut h);
+                    content_w.to_bits().hash(&mut h);
+                    let show_children = effective_expanded || shows_pinned_live;
+                    let mut child_tk_buf = String::new();
+                    for &item_ref in &group.items {
+                        item_ref.hash(&mut h);
+                        match item_ref {
+                            ActivityItemRef::Thinking(i) => {
+                                if let Some(seg) = act.thinking.get(i) {
+                                    seg.hash(&mut h);
+                                    if show_children {
+                                        child_tk_buf.clear();
+                                        child_tk_buf.push_str(&agent.id);
+                                        child_tk_buf.push(':');
+                                        child_tk_buf.push_str(&seg.id);
+                                        s.panel
+                                            .activity
+                                            .is_thinking_expanded(&child_tk_buf)
+                                            .hash(&mut h);
+                                        (latest_active_thinking_id.as_deref()
+                                            == Some(seg.id.as_str()))
+                                        .hash(&mut h);
+                                    }
+                                }
+                            }
+                            ActivityItemRef::ToolCall(i) => {
+                                if let Some(tc) = act.tool_calls.get(i) {
+                                    tc.hash(&mut h);
+                                    if show_children {
+                                        child_tk_buf.clear();
+                                        child_tk_buf.push_str(&agent.id);
+                                        child_tk_buf.push(':');
+                                        child_tk_buf.push_str(&tc.id);
+                                        s.panel
+                                            .activity
+                                            .is_tool_expanded(&child_tk_buf)
+                                            .hash(&mut h);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let hash = h.finish();
                     return memo(row_key, hash, || {
                         let (rev, step) = s.shell.working.agent_spinner_live();
                         let shimmer = s.shell.working.agent_shimmer_live();
-                        let title = if tc.title.trim().is_empty() {
-                            texts::default_tool_title(t.lang, tc.kind)
+                        let is_active = group.is_active();
+                        let is_failed_only = group.tool_count > 0
+                            && group.failed_tool_count == group.tool_count
+                            && group.active_thinking_count == 0;
+                        let glyph = if group.running_tool_count > 0 {
+                            ui::ActivityGroupGlyph::Running
+                        } else if group.active_thinking_count > 0 {
+                            ui::ActivityGroupGlyph::ActiveThinking
+                        } else if group.failed_tool_count > 0 {
+                            ui::ActivityGroupGlyph::Failed
+                        } else if group.tool_count > 0 {
+                            ui::ActivityGroupGlyph::Done
                         } else {
-                            tc.title.as_str()
+                            ui::ActivityGroupGlyph::SettledThinking
                         };
-                        let duration = match tc.status {
-                            ToolCallStatus::Running => None,
-                            _ => tc
-                                .finished_at
-                                .filter(|&fin| fin > tc.started_at && tc.started_at > 0)
-                                .map(|fin| format_activity_duration_ms(fin - tc.started_at)),
+                        let running_only = group.tool_count > 0
+                            && group.running_tool_count == group.tool_count
+                            && group.failed_tool_count == 0;
+                        let primary = texts::activity_group_primary(
+                            t.lang,
+                            group.tool_count,
+                            group.running_tool_count,
+                            group.failed_tool_count,
+                            group.thinking_count,
+                            group.active_thinking_count,
+                        );
+                        let running_label =
+                            (group.tool_count > 0 && group.running_tool_count > 0 && !running_only)
+                                .then(|| {
+                                    texts::activity_group_running(t.lang, group.running_tool_count)
+                                });
+                        let failed_label = (group.tool_count > 0 && group.failed_tool_count > 0)
+                            .then(|| texts::activity_group_failed(t.lang, group.failed_tool_count));
+                        let thinking_label = if group.tool_count > 0 {
+                            if group.active_thinking_count > 0 {
+                                Some(texts::THINKING_ACTIVE.get(t.lang).to_owned())
+                            } else if group.thinking_count > 0 {
+                                Some(texts::activity_group_thoughts(t.lang, group.thinking_count))
+                            } else {
+                                None
+                            }
+                        } else if group.active_thinking_count > 0 && group.thinking_count > 1 {
+                            Some(texts::activity_group_thoughts(t.lang, group.thinking_count))
+                        } else {
+                            None
                         };
-                        let target = tc
-                            .target
-                            .as_deref()
-                            .or_else(|| tc.targets.first().map(String::as_str));
+                        let duration = group_duration_ms(act, &group.items, now, agent.status)
+                            .map(format_activity_duration_ms);
+                        let a11y_label = texts::activity_group_a11y(
+                            t.lang,
+                            group.done_tool_count,
+                            group.failed_tool_count,
+                            group.running_tool_count,
+                            group.thinking_count,
+                            duration.as_deref(),
+                        );
+                        let live_timer = (is_active && animated && is_latest_active_group)
+                            .then(|| s.panel.activity.group_timer_live());
+                        let visible: Vec<ActivityItemRef> = if effective_expanded {
+                            group.items.clone()
+                        } else if shows_pinned_live {
+                            group
+                                .items
+                                .iter()
+                                .copied()
+                                .filter(|&item_ref| match item_ref {
+                                    ActivityItemRef::Thinking(i) => {
+                                        act.thinking.get(i).is_some_and(|seg| {
+                                            effective_thinking_active(seg.active, agent.status)
+                                        })
+                                    }
+                                    ActivityItemRef::ToolCall(i) => {
+                                        act.tool_calls.get(i).is_some_and(|tc| {
+                                            effective_tool_status(tc.status, agent.status)
+                                                == ToolCallStatus::Running
+                                        })
+                                    }
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let child_max_w = (content_w - 24.0).max(140.0);
+                        let visible_len = visible.len();
+                        let children: Vec<El> = visible
+                            .into_iter()
+                            .enumerate()
+                            .filter_map(|(idx, item_ref)| {
+                                let child_gap = if idx + 1 == visible_len { 0.0 } else { 2.0 };
+                                match item_ref {
+                                    ActivityItemRef::Thinking(i) => {
+                                        let seg = act.thinking.get(i)?;
+                                        let child_tk = format!("{}:{}", agent.id, seg.id);
+                                        let child_expanded =
+                                            s.panel.activity.is_thinking_expanded(&child_tk);
+                                        let is_latest_thinking = latest_active_thinking_id
+                                            .as_deref()
+                                            == Some(seg.id.as_str());
+                                        Some(render_thinking_el(
+                                            s,
+                                            &t,
+                                            &agent.id,
+                                            agent.status,
+                                            seg,
+                                            now,
+                                            child_expanded,
+                                            animated,
+                                            is_latest_thinking,
+                                            child_gap,
+                                            child_max_w,
+                                        ))
+                                    }
+                                    ActivityItemRef::ToolCall(i) => {
+                                        let tc = act.tool_calls.get(i)?;
+                                        let child_tk = format!("{}:{}", agent.id, tc.id);
+                                        let child_expanded =
+                                            s.panel.activity.is_tool_expanded(&child_tk);
+                                        Some(render_tool_el(
+                                            s,
+                                            &t,
+                                            &agent.id,
+                                            agent.status,
+                                            tc,
+                                            child_expanded,
+                                            animated,
+                                            child_gap,
+                                            child_max_w,
+                                        ))
+                                    }
+                                }
+                            })
+                            .collect();
                         let tk = toggle_key.clone();
-                        ui::chat_tool_row(
+                        let next = !effective_expanded;
+                        ui::activity_group_row(
                             &t,
-                            ui::ChatToolSpec {
-                                key: &key,
-                                title,
-                                kind: tc.kind,
-                                target,
-                                targets: &tc.targets,
-                                detail: tc.detail.as_deref(),
-                                output: tc.output.as_deref(),
-                                status: tc.status,
+                            ui::ActivityGroupSpec {
+                                key: &head_key,
+                                primary: &primary,
+                                running_label: running_label.as_deref(),
+                                failed_label: failed_label.as_deref(),
+                                thinking_label: thinking_label.as_deref(),
                                 duration: duration.as_deref(),
-                                expanded,
+                                a11y_label: &a11y_label,
+                                glyph,
+                                is_active,
+                                is_failed_only,
+                                expanded: effective_expanded,
                                 bottom_gap: activity_bottom_gap,
-                                max_w: content_w,
                             },
+                            children,
                             rev,
                             step,
                             shimmer,
+                            live_timer,
                             animated,
-                            move |s: &mut AppState| s.panel.activity.toggle_tool(tk.clone()),
+                            move |s: &mut AppState| {
+                                s.panel.activity.set_group_override(tk.clone(), next)
+                            },
                         )
                     });
                 }
@@ -1526,7 +2113,9 @@ fn conversation(
                             agent_completion: None,
                         }
                     }
-                    TimelineEntry::Thinking(_) | TimelineEntry::ToolCall(_) => unreachable!(),
+                    TimelineEntry::Thinking(_)
+                    | TimelineEntry::ToolCall(_)
+                    | TimelineEntry::ActivityGroup(_) => unreachable!(),
                 };
                 let writing = is_working && last_agent == Some(line.id);
                 let hash = row_hash(s, &t, agent, &line, index + 1 < total, writing, content_w);
