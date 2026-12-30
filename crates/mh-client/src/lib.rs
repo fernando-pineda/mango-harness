@@ -1166,6 +1166,7 @@ mod tests {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         });
         updates
             .send(Update::Event(Box::new(Event::Agents(
