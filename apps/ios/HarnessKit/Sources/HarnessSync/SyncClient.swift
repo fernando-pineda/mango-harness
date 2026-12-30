@@ -408,7 +408,9 @@ public final class SyncClient {
         change(&next)
         try store.save(next)
         journal = next
-        outbox = next.outbox
+        if outbox != next.outbox {
+            outbox = next.outbox
+        }
     }
 
     private func saveSoon() {

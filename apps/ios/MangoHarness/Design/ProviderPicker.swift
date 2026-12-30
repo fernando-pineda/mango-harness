@@ -163,8 +163,23 @@ struct ProviderPickerSheet: View {
 
     @State private var query = ""
     @State private var activeProvider: String
+    @State private var draftEffort: String
+    @State private var catalogCache: [String: CachedCatalog] = [:]
+    @State private var activeCatalog: Providers.ModelCatalogIndex
+    @State private var displayedModels: [Providers.ModelCatalogEntry]
 
     private static let defaultEfforts = ["low", "medium", "high", "xhigh"]
+
+    private struct CatalogSignature: Equatable {
+        let providerId: String
+        let models: [String]
+        let modelNames: [String: String]
+    }
+
+    private struct CachedCatalog {
+        let signature: CatalogSignature
+        let index: Providers.ModelCatalogIndex
+    }
 
     init(
         providers: [Providers.Provider],
@@ -186,11 +201,41 @@ struct ProviderPickerSheet: View {
         self.onSelectProvider = onSelectProvider
         self.onSelectModel = onSelectModel
         self.onSelectEffort = onSelectEffort
-        _activeProvider = State(initialValue: Providers.canonicalId(selectedProvider))
+
+        let initialProvider = Providers.canonicalId(selectedProvider)
+        _activeProvider = State(initialValue: initialProvider)
+        _draftEffort = State(initialValue: selectedEffort)
+
+        if allowModelChange,
+            let info = providers.first(where: { Providers.canonicalId($0.id) == initialProvider }),
+            !info.models.isEmpty
+        {
+            let index = Providers.ModelCatalogIndex.build(for: info)
+            let sig = CatalogSignature(
+                providerId: initialProvider,
+                models: info.models,
+                modelNames: info.modelNames
+            )
+            _catalogCache = State(initialValue: [initialProvider: CachedCatalog(signature: sig, index: index)])
+            _activeCatalog = State(initialValue: index)
+            _displayedModels = State(initialValue: index.entries)
+        } else {
+            _activeCatalog = State(initialValue: Providers.ModelCatalogIndex(providerId: initialProvider))
+            _displayedModels = State(initialValue: [])
+        }
     }
 
     private var currentInfo: Providers.Provider? {
         providers.first { Providers.canonicalId($0.id) == activeProvider }
+    }
+
+    private var currentCatalogSignature: CatalogSignature? {
+        guard allowModelChange, let info = currentInfo, !info.models.isEmpty else { return nil }
+        return CatalogSignature(
+            providerId: activeProvider,
+            models: info.models,
+            modelNames: info.modelNames
+        )
     }
 
     private var efforts: [String] {
@@ -198,62 +243,42 @@ struct ProviderPickerSheet: View {
         return list.isEmpty ? Self.defaultEfforts : list
     }
 
-    private struct ModelRowItem: Identifiable {
-        let id: String
-        let display: Providers.ModelDisplay
-        let caption: String?
-        let accessibleLabel: String
-    }
-
-    private var filteredModels: [ModelRowItem] {
-        let all = currentInfo?.models ?? []
-        let tailOf: (String) -> String = { raw in
-            raw.split(separator: "/").last.map(String.init) ?? raw
-        }
-        let resolved = all.map { model in
-            (model, Providers.modelDisplay(for: model, provider: currentInfo))
-        }
-        var counts: [String: Int] = [:]
-        var tailCounts: [String: Int] = [:]
-        for (model, parts) in resolved {
-            let key = "\(parts.name.lowercased())|\(parts.subProvider?.lowercased() ?? "")"
-            counts[key, default: 0] += 1
-            let tailKey = "\(key)|\(tailOf(model).lowercased())"
-            tailCounts[tailKey, default: 0] += 1
-        }
-        let tokens = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-        return resolved.compactMap { model, parts in
-            if !tokens.isEmpty {
-                let haystack = "\(parts.full.lowercased()) \(model.lowercased())"
-                guard tokens.allSatisfy({ haystack.contains($0) }) else { return nil }
+    private func refreshCatalog(for providerId: String) {
+        guard allowModelChange,
+            let info = providers.first(where: { Providers.canonicalId($0.id) == providerId }),
+            !info.models.isEmpty
+        else {
+            if !query.isEmpty {
+                query = ""
             }
-            let key = "\(parts.name.lowercased())|\(parts.subProvider?.lowercased() ?? "")"
-            let collides = (counts[key] ?? 0) > 1
-            let tail = tailOf(model)
-            let tailCollides = (tailCounts["\(key)|\(tail.lowercased())"] ?? 0) > 1
-            let disambiguator = tailCollides ? model : tail
-            let caption: String? =
-                switch (parts.subProvider, collides) {
-                case (let sub?, true): "\(sub) · \(disambiguator)"
-                case (let sub?, false): sub
-                case (nil, true): model
-                case (nil, false): nil
-                }
-            let accessible = collides ? "\(parts.full) (\(disambiguator))" : parts.full
-            return ModelRowItem(
-                id: model,
-                display: parts,
-                caption: caption,
-                accessibleLabel: accessible
-            )
+            activeCatalog = Providers.ModelCatalogIndex(providerId: providerId)
+            displayedModels = []
+            return
         }
+        if info.models.count <= 4, !query.isEmpty {
+            query = ""
+        }
+        let sig = CatalogSignature(
+            providerId: providerId,
+            models: info.models,
+            modelNames: info.modelNames
+        )
+        let index: Providers.ModelCatalogIndex
+        if let cached = catalogCache[providerId], cached.signature == sig {
+            index = cached.index
+        } else {
+            index = Providers.ModelCatalogIndex.build(for: info)
+            catalogCache[providerId] = CachedCatalog(signature: sig, index: index)
+        }
+        activeCatalog = index
+        displayedModels = index.filter(query: query)
     }
 
     var body: some View {
+        let info = currentInfo
+        let hasModels = allowModelChange && !(info?.models.isEmpty ?? true)
+        let showSearch = hasModels && (info?.models.count ?? 0) > 4
+
         VStack(spacing: 0) {
             HStack {
                 Text("Provider and effort")
@@ -265,85 +290,132 @@ struct ProviderPickerSheet: View {
             }
             .padding(.top, 18)
             .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .padding(.bottom, showSearch ? 8 : 10)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if allowProviderChange && !providers.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            BoardMenuLabel(title: "Provider")
-                            VStack(spacing: 2) {
-                                ForEach(providers) { provider in
-                                    let canonical = Providers.canonicalId(provider.id)
-                                    let isOn = canonical == activeProvider
-                                    let title =
-                                        provider.label.isEmpty
-                                        ? Providers.displayLabel(for: canonical)
-                                        : Providers.displayLabel(for: provider.label)
-                                    BoardMenuItem(
-                                        label: Text(verbatim: title),
-                                        isSelected: isOn,
-                                        selectionStyle: .radio,
-                                        leading: {
-                                            ProviderBadge(providerId: canonical, size: 16)
-                                        }
-                                    ) {
-                                        activeProvider = canonical
-                                        onSelectProvider(canonical)
-                                    }
+            if showSearch {
+                BoardSearchField(prompt: "Search models...", text: $query, size: .small)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+
+            List {
+                if allowProviderChange && !providers.isEmpty {
+                    Section {
+                        BoardMenuLabel(title: "Provider")
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 4, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+
+                        ForEach(providers) { provider in
+                            let canonical = Providers.canonicalId(provider.id)
+                            let isOn = canonical == activeProvider
+                            let title =
+                                provider.label.isEmpty
+                                ? Providers.displayLabel(for: canonical)
+                                : Providers.displayLabel(for: provider.label)
+                            BoardMenuItem(
+                                label: Text(verbatim: title),
+                                isSelected: isOn,
+                                selectionStyle: .radio,
+                                leading: {
+                                    ProviderBadge(providerId: canonical, size: 16)
                                 }
+                            ) {
+                                if activeProvider != canonical {
+                                    query = ""
+                                    activeProvider = canonical
+                                    refreshCatalog(for: canonical)
+                                }
+                                onSelectProvider(canonical)
+                            }
+                            .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                        }
+
+                        BoardMenuDivider()
+                            .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                }
+
+                if hasModels {
+                    Section {
+                        BoardMenuLabel(title: "Model")
+                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 4, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+
+                        if displayedModels.isEmpty {
+                            Text("No matching models")
+                                .boardFont(.bodyMedium)
+                                .foregroundStyle(Board.textTertiary)
+                                .listRowInsets(
+                                    EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20)
+                                )
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        } else {
+                            ForEach(displayedModels) { item in
+                                let isOn = item.id == selectedModel
+                                ModelPickerRow(
+                                    entry: item,
+                                    isSelected: isOn,
+                                    effortVersion: draftEffort
+                                ) {
+                                    onSelectModel(activeProvider, item.id)
+                                    dismiss()
+                                }
+                                .equatable()
+                                .listRowInsets(
+                                    EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12)
+                                )
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
                             }
                         }
-                        BoardMenuDivider()
-                    }
 
-                    if allowModelChange, let info = currentInfo, !info.models.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            BoardMenuLabel(title: "Model")
-                            if info.models.count > 4 {
-                                BoardSearchField(
-                                    prompt: "Search models...", text: $query, size: .small)
-                            }
-                            if filteredModels.isEmpty {
-                                Text("No matching models")
-                                    .boardFont(.bodyMedium)
-                                    .foregroundStyle(Board.textTertiary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 8)
-                            } else {
-                                LazyVStack(spacing: 2) {
-                                    ForEach(filteredModels) { item in
-                                        let isOn = item.id == selectedModel
-                                        ModelPickerRow(
-                                            name: item.display.name,
-                                            caption: item.caption,
-                                            accessibleLabel: item.accessibleLabel,
-                                            isSelected: isOn
-                                        ) {
-                                            onSelectModel(activeProvider, item.id)
-                                            dismiss()
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         BoardMenuDivider()
+                            .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
+                    .id(activeProvider)
+                }
 
+                Section {
                     BoardEffortSlider(
                         levels: efforts,
-                        selected: selectedEffort,
-                        onSelect: onSelectEffort
+                        selected: draftEffort,
+                        onSelect: { effort in
+                            guard draftEffort.caseInsensitiveCompare(effort) != .orderedSame else {
+                                return
+                            }
+                            draftEffort = effort
+                            onSelectEffort(effort)
+                        }
                     )
-                    .padding(.horizontal, 4)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 24, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 2)
-                .padding(.bottom, 24)
             }
+            .listStyle(.plain)
+            .listSectionSpacing(0)
+            .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
-        .background(Board.backgroundFull)
+        .onChange(of: query) { _, nextQuery in
+            displayedModels = activeCatalog.filter(query: nextQuery)
+        }
+        .onChange(of: currentCatalogSignature) { _, _ in
+            refreshCatalog(for: activeProvider)
+        }
+        .onChange(of: selectedEffort) { _, nextEffort in
+            draftEffort = nextEffort
+        }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
@@ -351,24 +423,28 @@ struct ProviderPickerSheet: View {
     }
 }
 
-private struct ModelPickerRow: View {
-    let name: String
-    let caption: String?
-    let accessibleLabel: String
+private struct ModelPickerRow: View, Equatable {
+    let entry: Providers.ModelCatalogEntry
     let isSelected: Bool
+    let effortVersion: String
     let action: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry
+            && lhs.isSelected == rhs.isSelected
+            && lhs.effortVersion == rhs.effortVersion
+    }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: name)
+                    Text(verbatim: entry.display.name)
                         .boardFont(.bodyMedium)
                         .foregroundStyle(Board.textPrimary)
                         .multilineTextAlignment(.leading)
                         .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let caption, !caption.isEmpty {
+                    if let caption = entry.caption, !caption.isEmpty {
                         Text(verbatim: caption)
                             .boardFont(.caption1Regular)
                             .foregroundStyle(Board.textSecondary)
@@ -376,7 +452,7 @@ private struct ModelPickerRow: View {
                     }
                 }
                 Spacer(minLength: 4)
-                BoardRadioDot(selected: isSelected)
+                BoardRadioDot(selected: isSelected, showShadow: false)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
@@ -384,7 +460,7 @@ private struct ModelPickerRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(ModelPickerRowButtonStyle(isSelected: isSelected))
-        .accessibilityLabel(Text(verbatim: accessibleLabel))
+        .accessibilityLabel(Text(verbatim: entry.accessibleLabel))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -399,6 +475,5 @@ private struct ModelPickerRowButtonStyle: ButtonStyle {
                 lit ? Board.dropdownItemHoverBackground : .clear,
                 in: .rect(cornerRadius: 10)
             )
-            .animation(Board.Anim.color, value: lit)
     }
 }

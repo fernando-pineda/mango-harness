@@ -67,7 +67,7 @@ pub use field::{
 pub use file_link::{FileTarget, MediaKind};
 pub use kbd::kbd;
 pub use markdown::{markdown, plain};
-pub use menu::{MenuItem, menu_divider, menu_item, menu_item_flexible, menu_label, radio_dot};
+pub use menu::{MenuItem, menu_divider, menu_item, menu_label, radio_dot};
 pub use modal::{
     MODAL_RADIUS, modal, modal_backdrop, modal_header, modal_page, modal_rail, modal_title,
     rail_item, rail_row,

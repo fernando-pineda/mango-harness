@@ -4,6 +4,7 @@ import SwiftUI
 /// BoardUI `radio_dot` ported from `apps/desktop/src/ui/menu.rs`.
 struct BoardRadioDot: View {
     let selected: Bool
+    var showShadow: Bool = true
 
     var body: some View {
         Group {
@@ -38,13 +39,17 @@ struct BoardRadioDot: View {
                         .frame(width: 5, height: 5)
                 }
             } else {
-                Circle()
+                let circle = Circle()
                     .fill(Board.backgroundPrimaryDefault)
                     .overlay {
                         Circle()
                             .strokeBorder(Board.borderCheckboxDefault, lineWidth: 1)
                     }
-                    .boardShadow(.xs)
+                if showShadow {
+                    circle.boardShadow(.xs)
+                } else {
+                    circle
+                }
             }
         }
         .frame(width: 14, height: 14)

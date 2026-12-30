@@ -1,23 +1,29 @@
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::PI;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use mh_protocol::WorkspaceState;
+use mh_protocol::providers::Provider;
 use rune::{
-    Align, Color, Cursor, El, HasPopup, ScrollSpec, Side, TextEdit, col, el, icon, row, text,
+    Align, Color, Cursor, El, GrowthSpec, HasPopup, ScrollSpec, Side, TextEdit, Transition, Vec2,
+    col, el, icon, memo, row, text,
 };
 
 use super::{
     ModelDisplay, body_medium, body_regular, canonical_provider_id, caption_1_regular,
-    effort_label, effort_levels, effort_slider, icons, menu, menu_divider, menu_item,
-    menu_item_flexible, menu_label, model_display, provider_icon, provider_label, radio_dot,
+    effort_label, effort_levels, effort_slider, icons, menu, menu_divider, menu_label,
+    model_display, provider_icon, provider_label, radio_dot,
 };
-use crate::theme::Tokens;
+use crate::theme::{Board, Tokens};
 
 const POPOVER_WIDTH: f32 = 360.0;
 const EFFORT_TRACK_WIDTH: f32 = POPOVER_WIDTH - 26.0;
 const MODEL_LIST_MAX_H: f32 = 264.0;
+const EST_MODEL_ROW_H: f32 = 44.0;
 const COMPACT_TRIGGER_MAX_W: f32 = 360.0;
+const CATALOG_CACHE_CAP: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerStyle {
@@ -63,6 +69,249 @@ pub struct PickerSpec<'a, S: 'static> {
     pub on_provider: PickValue<S>,
     pub on_model: PickValue<S>,
     pub on_effort: PickValue<S>,
+}
+
+struct PreparedModel {
+    raw_id: String,
+    key_suffix: String,
+    name: String,
+    caption: Option<String>,
+    full_a11y: String,
+    search_hay: String,
+    row_hash_base: u64,
+}
+
+struct PreparedCatalog {
+    provider_id: String,
+    models_snapshot: Vec<String>,
+    model_names_snapshot: BTreeMap<String, String>,
+    fingerprint: u64,
+    entries: Vec<PreparedModel>,
+}
+
+thread_local! {
+    static CATALOG_CACHE: RefCell<Vec<Rc<PreparedCatalog>>> = const { RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static CATALOG_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_catalog_build_count() {
+    CATALOG_BUILDS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_build_count() -> u64 {
+    CATALOG_BUILDS.with(std::cell::Cell::get)
+}
+
+fn tail_of(raw: &str) -> &str {
+    raw.rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(raw)
+}
+
+fn hash_of(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_prepared_catalog(info: &Provider) -> Rc<PreparedCatalog> {
+    #[cfg(test)]
+    CATALOG_BUILDS.with(|c| c.set(c.get() + 1));
+
+    let count = info.models.len();
+    struct ResolvedItem<'a> {
+        model: &'a str,
+        parts: ModelDisplay,
+        name_lower: String,
+        sub_lower: Option<String>,
+        tail_lower: String,
+    }
+
+    let mut seen_raw: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(count);
+    let mut unique_models: Vec<&str> = Vec::with_capacity(count);
+    for model in &info.models {
+        if seen_raw.insert(model.as_str()) {
+            unique_models.push(model.as_str());
+        }
+    }
+
+    let unique_count = unique_models.len();
+    let mut resolved = Vec::with_capacity(unique_count);
+    let mut label_counts: HashMap<(String, Option<String>), usize> =
+        HashMap::with_capacity(unique_count);
+    let mut tail_counts: HashMap<(String, Option<String>, String), usize> =
+        HashMap::with_capacity(unique_count);
+
+    for model in unique_models {
+        let parts = model_display(Some(info), model);
+        let name_lower = parts.name.to_ascii_lowercase();
+        let sub_lower = parts
+            .sub_provider
+            .as_ref()
+            .map(|sub| sub.to_ascii_lowercase());
+        let tail_lower = tail_of(model).to_ascii_lowercase();
+        *label_counts
+            .entry((name_lower.clone(), sub_lower.clone()))
+            .or_insert(0) += 1;
+        *tail_counts
+            .entry((name_lower.clone(), sub_lower.clone(), tail_lower.clone()))
+            .or_insert(0) += 1;
+        resolved.push(ResolvedItem {
+            model,
+            parts,
+            name_lower,
+            sub_lower,
+            tail_lower,
+        });
+    }
+
+    let mut entries = Vec::with_capacity(unique_count);
+    let mut used_suffixes: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(unique_count + 1);
+    used_suffixes.insert("default".to_owned());
+    let mut fp_hasher = DefaultHasher::new();
+    info.id.hash(&mut fp_hasher);
+    unique_count.hash(&mut fp_hasher);
+
+    for item in resolved {
+        let label_key = (item.name_lower, item.sub_lower);
+        let collides = label_counts.get(&label_key).copied().unwrap_or(0) > 1;
+        let tail = tail_of(item.model);
+        let tail_collides = collides
+            && tail_counts
+                .get(&(label_key.0, label_key.1, item.tail_lower))
+                .copied()
+                .unwrap_or(0)
+                > 1;
+        let disambiguator = if tail_collides { item.model } else { tail };
+        let caption = match (&item.parts.sub_provider, collides) {
+            (Some(sub), true) => Some(format!("{sub} · {disambiguator}")),
+            (Some(sub), false) => Some(sub.clone()),
+            (None, true) => Some(item.model.to_owned()),
+            (None, false) => None,
+        };
+        let full_a11y = if collides {
+            format!("{} ({disambiguator})", item.parts.full)
+        } else {
+            item.parts.full.clone()
+        };
+        let mut search_hay = String::with_capacity(item.parts.full.len() + 1 + item.model.len());
+        search_hay.push_str(&item.parts.full.to_ascii_lowercase());
+        search_hay.push(' ');
+        search_hay.push_str(&item.model.to_ascii_lowercase());
+
+        let base_suffix = item.model.replace(['/', '\\'], "-");
+        let key_suffix = if used_suffixes.insert(base_suffix.clone()) {
+            base_suffix
+        } else {
+            let unique = format!("{base_suffix}-{:08x}", hash_of(item.model) as u32);
+            used_suffixes.insert(unique.clone());
+            unique
+        };
+        let row_hash_base = hash_of((&item.model, &item.parts.name, &caption, &full_a11y));
+        row_hash_base.hash(&mut fp_hasher);
+
+        entries.push(PreparedModel {
+            raw_id: item.model.to_owned(),
+            key_suffix,
+            name: item.parts.name,
+            caption,
+            full_a11y,
+            search_hay,
+            row_hash_base,
+        });
+    }
+
+    Rc::new(PreparedCatalog {
+        provider_id: info.id.clone(),
+        models_snapshot: info.models.clone(),
+        model_names_snapshot: info.model_names.clone(),
+        fingerprint: fp_hasher.finish(),
+        entries,
+    })
+}
+
+fn prepared_catalog(info: &Provider) -> Rc<PreparedCatalog> {
+    CATALOG_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|entry| {
+            entry.provider_id == info.id
+                && entry.models_snapshot.len() == info.models.len()
+                && entry.model_names_snapshot.len() == info.model_names.len()
+                && entry.models_snapshot == info.models
+                && entry.model_names_snapshot == info.model_names
+        }) {
+            let hit = cache.remove(pos);
+            cache.push(Rc::clone(&hit));
+            return hit;
+        }
+        let built = build_prepared_catalog(info);
+        if cache.len() >= CATALOG_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(Rc::clone(&built));
+        built
+    })
+}
+
+fn emit_prefixed_key(prefix: &str, mid: &str, suffix: &str, emit: &mut dyn FnMut(&str)) {
+    let total = prefix.len() + mid.len() + suffix.len();
+    if total <= 160 {
+        let mut buf = [0u8; 160];
+        let mut off = 0;
+        buf[off..off + prefix.len()].copy_from_slice(prefix.as_bytes());
+        off += prefix.len();
+        buf[off..off + mid.len()].copy_from_slice(mid.as_bytes());
+        off += mid.len();
+        buf[off..off + suffix.len()].copy_from_slice(suffix.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+            emit(key);
+            return;
+        }
+    }
+    emit(&format!("{prefix}{mid}{suffix}"));
+}
+
+fn picker_row_base(b: &'static Board, key: String, label: String, active: bool) -> El {
+    let lit = b.dropdown_item_hover_background;
+    row()
+        .key(key)
+        .role("menuitemradio")
+        .label(label)
+        .checked(active)
+        .w_full()
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .radius(10.0)
+        .fill(if active { lit } else { Color::TRANSPARENT })
+        .hover_fill(lit)
+        .press_fill(lit)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_selected(active)
+        .focus_ring(2.0, -2.0, b.border_focus_ring)
+        .press_on_return()
+}
+
+fn picker_appear(side: Side, align: Align) -> Transition {
+    let along = match align {
+        Align::Start => 0.0,
+        Align::Center => 0.5,
+        Align::End => 1.0,
+    };
+    let origin = match side {
+        Side::Top => Vec2::new(along, 1.0),
+        Side::Bottom => Vec2::new(along, 0.0),
+        Side::Left => Vec2::new(1.0, along),
+        Side::Right => Vec2::new(0.0, along),
+    };
+    Transition::scale_anchor(0.95, origin)
 }
 
 pub fn provider_display_name(state: &WorkspaceState, id: &str) -> String {
@@ -127,15 +376,17 @@ pub fn active_model_display(
     active_model_info(state, provider_id, selected_model).name
 }
 
-fn matches_query(display: &str, id: &str, query: &str) -> bool {
-    let hay = format!(
-        "{} {}",
-        display.to_ascii_lowercase(),
-        id.to_ascii_lowercase()
-    );
+fn query_tokens(query: &str) -> Vec<String> {
     query
         .split_whitespace()
-        .all(|token| hay.contains(&token.to_ascii_lowercase()))
+        .map(|tok| tok.to_ascii_lowercase())
+        .collect()
+}
+
+fn matches_tokens(hay_lower: &str, tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .all(|token| hay_lower.contains(token.as_str()))
 }
 
 pub fn build<S: 'static>(spec: PickerSpec<'_, S>) -> El {
@@ -324,14 +575,13 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
         let chosen = id.clone();
         let on_provider = Rc::clone(&spec.on_provider);
         provider_list = provider_list.child(
-            menu_item(
-                t,
+            picker_row_base(
+                b,
                 format!("{}-provider-{id}", spec.item_prefix),
                 label.clone(),
                 selected,
             )
-            .role("menuitemradio")
-            .justify_between()
+            .h(32.0)
             .child(
                 row()
                     .grow(1.0)
@@ -364,7 +614,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
         .iter()
         .find(|p| canonical_provider_id(&p.id) == current_provider);
 
-    if let Some(models) = info.map(|p| &p.models).filter(|m| !m.is_empty()) {
+    if let Some(provider_info) = info.filter(|p| !p.models.is_empty()) {
         let chosen_model = spec.selected_model.trim();
         let chosen_base = super::strip_effort_suffix(chosen_model);
         let query = spec.query.text.trim();
@@ -419,148 +669,176 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             .child(menu_label(t, spec.labels.model))
             .child(el().w_full().px(4.0).pb(2.0).child(search_bar));
 
-        let mut model_list = col()
+        let catalog = prepared_catalog(provider_info);
+        let tokens = query_tokens(query);
+        let default_label: Rc<str> = spec.labels.own_model.into();
+        let default_lower = default_label.to_ascii_lowercase();
+        let show_default = tokens.is_empty() || matches_tokens(&default_lower, &tokens);
+
+        let mut filtered: Vec<Option<usize>> =
+            Vec::with_capacity(catalog.entries.len() + usize::from(show_default));
+        if show_default {
+            filtered.push(None);
+        }
+        if tokens.is_empty() {
+            filtered.extend((0..catalog.entries.len()).map(Some));
+        } else {
+            for (idx, entry) in catalog.entries.iter().enumerate() {
+                if matches_tokens(&entry.search_hay, &tokens) {
+                    filtered.push(Some(idx));
+                }
+            }
+        }
+
+        let scroll_box = col()
+            .key(format!("{}-model-scroll", spec.item_prefix))
             .w_full()
+            .shrink()
+            .min_h(0.0)
             .max_h(MODEL_LIST_MAX_H)
-            .gap(2.0)
             .scroll(ScrollSpec::default());
-        let mut shown_count = 0usize;
 
-        let default_label = spec.labels.own_model.to_owned();
-        if query.is_empty() || matches_query(&default_label, "", query) {
-            shown_count += 1;
-            let selected = chosen_model.is_empty();
-            let on_model = Rc::clone(&spec.on_model);
-            model_list = model_list.child(
-                menu_item(
-                    t,
-                    format!("{}-model-default", spec.item_prefix),
-                    default_label.clone(),
-                    selected,
-                )
-                .role("menuitemradio")
-                .justify_between()
-                .child(
-                    text(default_label)
-                        .font(body_medium())
-                        .color(b.text_primary)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate()
-                        .a11y_hidden(),
-                )
-                .child(radio_dot(t, selected))
-                .on_press(move |s: &mut S| on_model(s, String::new())),
-            );
-        }
-
-        fn tail_of(raw: &str) -> &str {
-            raw.rsplit('/')
-                .find(|segment| !segment.is_empty())
-                .unwrap_or(raw)
-        }
-        let resolved: Vec<(&String, ModelDisplay)> = models
-            .iter()
-            .map(|model| (model, model_display(info, model)))
-            .collect();
-        let mut label_counts: HashMap<(String, Option<String>), usize> = HashMap::new();
-        let mut tail_counts: HashMap<(String, Option<String>, String), usize> = HashMap::new();
-        for (model, parts) in &resolved {
-            let name_key = parts.name.to_ascii_lowercase();
-            let sub_key = parts
-                .sub_provider
-                .as_ref()
-                .map(|sub| sub.to_ascii_lowercase());
-            *label_counts
-                .entry((name_key.clone(), sub_key.clone()))
-                .or_insert(0) += 1;
-            *tail_counts
-                .entry((name_key, sub_key, tail_of(model).to_ascii_lowercase()))
-                .or_insert(0) += 1;
-        }
-
-        for (model, parts) in resolved {
-            if !query.is_empty() && !matches_query(&parts.full, model, query) {
-                continue;
-            }
-            shown_count += 1;
-            let selected = chosen_model == model || chosen_base == model;
-            let chosen = model.clone();
-            let on_model = Rc::clone(&spec.on_model);
-            let name_key = parts.name.to_ascii_lowercase();
-            let sub_key = parts
-                .sub_provider
-                .as_ref()
-                .map(|sub| sub.to_ascii_lowercase());
-            let collides = label_counts
-                .get(&(name_key.clone(), sub_key.clone()))
-                .copied()
-                .unwrap_or(0)
-                > 1;
-            let tail = tail_of(model);
-            let tail_collides = tail_counts
-                .get(&(name_key, sub_key, tail.to_ascii_lowercase()))
-                .copied()
-                .unwrap_or(0)
-                > 1;
-            let disambiguator = if tail_collides { model.as_str() } else { tail };
-            let caption = match (&parts.sub_provider, collides) {
-                (Some(sub), true) => Some(format!("{sub} · {disambiguator}")),
-                (Some(sub), false) => Some(sub.clone()),
-                (None, true) => Some(model.clone()),
-                (None, false) => None,
-            };
-            let full_a11y = if collides {
-                format!("{} ({disambiguator})", parts.full)
-            } else {
-                parts.full.clone()
-            };
-            let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
-                text(parts.name)
-                    .font(body_medium())
-                    .color(b.text_primary)
-                    .wrap()
-                    .max_lines(2)
-                    .a11y_hidden(),
-            );
-            if let Some(sub) = caption {
-                label_col = label_col.child(
-                    text(sub)
-                        .font(caption_1_regular())
-                        .color(b.text_secondary)
-                        .truncate()
-                        .a11y_hidden(),
-                );
-            }
-            model_list = model_list.child(
-                menu_item_flexible(
-                    t,
-                    format!(
-                        "{}-model-{}",
-                        spec.item_prefix,
-                        model.replace(['/', '\\'], "-")
+        if filtered.is_empty() {
+            panel = panel.child(
+                scroll_box.child(
+                    el().px(8.0).py(6.0).child(
+                        text(spec.labels.no_matching_models)
+                            .font(body_medium())
+                            .color(b.text_tertiary),
                     ),
-                    full_a11y.clone(),
-                    selected,
-                )
-                .role("menuitemradio")
-                .help(full_a11y)
-                .justify_between()
-                .child(label_col)
-                .child(radio_dot(t, selected))
-                .on_press(move |s: &mut S| on_model(s, chosen.clone())),
-            );
-        }
-        if shown_count == 0 {
-            model_list = model_list.child(
-                el().px(8.0).py(6.0).child(
-                    text(spec.labels.no_matching_models)
-                        .font(body_medium())
-                        .color(b.text_tertiary),
                 ),
             );
+        } else {
+            let total_rows = filtered.len();
+            let filtered = Rc::new(filtered);
+            let t_copy = *t;
+            let board_id = b as *const Board as usize;
+            let context_hash = hash_of((
+                board_id,
+                t.lang.code(),
+                current_provider,
+                spec.selected_effort.trim(),
+            ));
+            let list_version = (
+                catalog.fingerprint,
+                hash_of(query),
+                hash_of(chosen_model),
+                context_hash,
+                total_rows,
+            );
+
+            let prefix_for_key: Rc<str> = spec.item_prefix.into();
+            let prefix_for_build = Rc::clone(&prefix_for_key);
+            let filtered_for_key = Rc::clone(&filtered);
+            let filtered_for_build = Rc::clone(&filtered);
+            let catalog_for_key = Rc::clone(&catalog);
+            let catalog_for_build = Rc::clone(&catalog);
+            let chosen_model_rc: Rc<str> = chosen_model.into();
+            let chosen_base_rc: Rc<str> = chosen_base.into();
+            let on_model = Rc::clone(&spec.on_model);
+
+            let virtual_list = col()
+                .key(format!("{}-model-list", spec.item_prefix))
+                .w_full()
+                .gap(2.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(list_version)
+                .virtual_overscan(0.5, 0.25)
+                .virtual_rows_key_with(
+                    total_rows,
+                    EST_MODEL_ROW_H,
+                    move |_s: &S, index, emit| match filtered_for_key.get(index) {
+                        Some(None) => {
+                            emit_prefixed_key(&prefix_for_key, "-model-", "default", emit);
+                        }
+                        Some(Some(entry_idx)) => {
+                            let suffix = &catalog_for_key.entries[*entry_idx].key_suffix;
+                            emit_prefixed_key(&prefix_for_key, "-model-", suffix, emit);
+                        }
+                        None => emit(""),
+                    },
+                    move |_s: &S, index| match filtered_for_build.get(index) {
+                        Some(None) => {
+                            let selected = chosen_model_rc.is_empty();
+                            let row_key = format!("{prefix_for_build}-model-default");
+                            let content_key = format!("{row_key}-content");
+                            let row_hash =
+                                hash_of((context_hash, "default", &*default_label, selected));
+                            let label = Rc::clone(&default_label);
+                            let on_model = Rc::clone(&on_model);
+                            let content = memo(content_key, row_hash, move || {
+                                row()
+                                    .w_full()
+                                    .center_y()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .child(
+                                        text(label.to_string())
+                                            .font(body_medium())
+                                            .color(b.text_primary)
+                                            .grow(1.0)
+                                            .min_w(0.0)
+                                            .truncate()
+                                            .a11y_hidden(),
+                                    )
+                                    .child(radio_dot(&t_copy, selected))
+                            });
+                            picker_row_base(b, row_key, default_label.to_string(), selected)
+                                .h(32.0)
+                                .child(content)
+                                .on_press(move |s: &mut S| on_model(s, String::new()))
+                        }
+                        Some(Some(entry_idx)) => {
+                            let entry = &catalog_for_build.entries[*entry_idx];
+                            let selected = entry.raw_id.as_str() == &*chosen_model_rc
+                                || entry.raw_id.as_str() == &*chosen_base_rc;
+                            let row_key = format!("{prefix_for_build}-model-{}", entry.key_suffix);
+                            let content_key = format!("{row_key}-content");
+                            let row_hash = hash_of((context_hash, entry.row_hash_base, selected));
+                            let on_model = Rc::clone(&on_model);
+                            let chosen = entry.raw_id.clone();
+                            let name = entry.name.clone();
+                            let caption = entry.caption.clone();
+                            let full_a11y = entry.full_a11y.clone();
+                            let content = memo(content_key, row_hash, move || {
+                                let mut label_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+                                    text(name)
+                                        .font(body_medium())
+                                        .color(b.text_primary)
+                                        .wrap()
+                                        .max_lines(2)
+                                        .a11y_hidden(),
+                                );
+                                if let Some(sub) = caption {
+                                    label_col = label_col.child(
+                                        text(sub)
+                                            .font(caption_1_regular())
+                                            .color(b.text_secondary)
+                                            .truncate()
+                                            .a11y_hidden(),
+                                    );
+                                }
+                                row()
+                                    .w_full()
+                                    .center_y()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .child(label_col)
+                                    .child(radio_dot(&t_copy, selected))
+                            });
+                            picker_row_base(b, row_key, full_a11y.clone(), selected)
+                                .min_h(32.0)
+                                .py(6.0)
+                                .help(full_a11y)
+                                .child(content)
+                                .on_press(move |s: &mut S| on_model(s, chosen.clone()))
+                        }
+                        None => el(),
+                    },
+                );
+
+            panel = panel.child(scroll_box.child(virtual_list));
         }
-        panel = panel.child(model_list);
     }
 
     let reported_efforts = info.map(|p| p.efforts.as_slice()).unwrap_or(&[]);
@@ -592,6 +870,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
         spec.side,
         spec.align,
         super::POPOVER_GAP,
-    );
+    )
+    .transition(picker_appear(spec.side, spec.align));
     super::dismissable(attached, spec.trigger_key, move |s: &mut S, _| on_close(s))
 }

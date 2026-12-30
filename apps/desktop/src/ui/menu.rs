@@ -20,15 +20,12 @@ pub fn radio_dot(t: &Tokens, selected: bool) -> El {
         )
         .shrink()
     } else {
-        shadowed(
-            el().size(14.0, 14.0)
-                .radius(7.0)
-                .fill(b.background_primary_default)
-                .border(1.0, b.border_checkbox_default)
-                .a11y_hidden(),
-            &b.shadow_xs,
-        )
-        .shrink()
+        el().size(14.0, 14.0)
+            .radius(7.0)
+            .fill(b.background_primary_default)
+            .border(1.0, b.border_checkbox_default)
+            .a11y_hidden()
+            .shrink()
     }
 }
 
@@ -94,15 +91,6 @@ fn menu_item_base(
 
 pub fn menu_item(t: &Tokens, key: impl Into<String>, label: impl Into<String>, active: bool) -> El {
     menu_item_base(t, key, label, active).h(32.0)
-}
-
-pub fn menu_item_flexible(
-    t: &Tokens,
-    key: impl Into<String>,
-    label: impl Into<String>,
-    active: bool,
-) -> El {
-    menu_item_base(t, key, label, active).min_h(32.0).py(6.0)
 }
 
 pub struct MenuItem {

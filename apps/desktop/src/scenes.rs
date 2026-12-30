@@ -156,6 +156,39 @@ fn bots_v2_delete_bot(s: &mut AppState) {
     s.panel.bots.pending_delete_bot = Some("bot-kira".into());
 }
 
+fn bots_v2_model_picker(s: &mut AppState) {
+    bots_v2_home(s);
+    let pairs = mh_fixtures::opencode_composite_models();
+    let models: Vec<String> = pairs.iter().map(|(id, _)| id.clone()).collect();
+    let model_names = pairs.into_iter().collect();
+    let chosen = models.first().cloned();
+    s.edit_offline(|state| {
+        if let Some(p) = state
+            .providers
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "opencode")
+        {
+            p.models = models;
+            p.model_names = model_names;
+        }
+        if let Some(cfg) = state
+            .settings
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "opencode")
+        {
+            cfg.enabled = true;
+        }
+        if let Some(bot) = state.agents.agents.iter_mut().find(|a| a.is_bot()) {
+            bot.provider = "opencode".into();
+            bot.model = chosen;
+            bot.effort = Some("high".into());
+        }
+    });
+    s.panel.open_provider_picker();
+}
+
 fn bots_v2_sidebar_previews(s: &mut AppState) {
     use mh_protocol::agents::{AgentMessage, AgentMessageSender};
     bots_v2_home(s);
@@ -336,6 +369,7 @@ pub const SCENES: &[Scene] = scenes! {
     "bots-v2-sidebar-previews" => bots_v2_sidebar_previews,
     "bots-v2-learning" => bots_v2_learning,
     "bots-v2-learning-popover" => bots_v2_learning_popover,
+    "bots-v2-model-picker" => bots_v2_model_picker,
     "settings-provider-registry" => settings_provider_registry,
     "task-identity-agents" => panel::scenes::task_identity_agents,
     "task-identity-floating" => panel::scenes::task_identity_floating,
