@@ -127,7 +127,8 @@
           "data": {
             "agent": "nori",
             "text": "Looks good, ship it",
-            "attachments": []
+            "attachments": [],
+            "reply_to": "am-0"
           }
         }
       }
@@ -334,7 +335,8 @@
           "data": {
             "group": "release-crew",
             "text": "Check the PR",
-            "attachments": []
+            "attachments": [],
+            "reply_to": "gm-1"
           }
         }
       }
@@ -1704,7 +1706,8 @@
                     "pr_url": "https://github.com/org/sonata/pull/482",
                     "summary": "Spend metrics audited and PR opened.",
                     "at": 1798360890000
-                  }
+                  },
+                  "reply_to": "am-0"
                 }
               ],
               "bot": {
@@ -1763,7 +1766,8 @@
                   },
                   "text": "Check the PR before I merge",
                   "at": 1798360950000,
-                  "attachments": []
+                  "attachments": [],
+                  "reply_to": "gm-0"
                 }
               ]
             },

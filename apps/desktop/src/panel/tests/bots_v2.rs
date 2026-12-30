@@ -1865,6 +1865,7 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
                 at: 1,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,
@@ -1876,6 +1877,7 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
                 at: 2,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: Some(ScheduledRunNotice {
                     task_id: "t1".into(),
                     task_name: "Recap".into(),
@@ -1911,6 +1913,7 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
                 path: "/v1/chat/attachments/a1".into(),
             }],
             error: None,
+            reply_to: None,
             scheduled_run: None,
 
             agent_completion: None,
@@ -1929,6 +1932,7 @@ fn format_message_preview_strips_markdown_and_handles_edge_cases() {
             at: 1,
             attachments: Vec::new(),
             error: None,
+            reply_to: None,
             scheduled_run: None,
 
             agent_completion: None,
@@ -1971,6 +1975,7 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
                         at: 100,
                         attachments: Vec::new(),
                         error: None,
+                        reply_to: None,
                         scheduled_run: None,
 
                         agent_completion: None,
@@ -1985,6 +1990,7 @@ fn sidebar_bot_rows_render_clean_preview_and_next_scheduled_task_in_en_and_es() 
                         at: 100,
                         attachments: Vec::new(),
                         error: None,
+                        reply_to: None,
                         scheduled_run: None,
 
                         agent_completion: None,

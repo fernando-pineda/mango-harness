@@ -261,14 +261,22 @@ fn plan_with_io(
                 }),
             }
         }
-        Verb::Send { agent, text } => {
+        Verb::Send {
+            agent,
+            text,
+            reply_to,
+        } => {
             let found = named(state, &agent)?;
+            let reply_to = reply_to
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty());
             let done = format!("Message sent to {}.", found.name);
             send(
                 Command::SendMessage {
                     agent: found.id.clone(),
                     text,
                     attachments: Vec::new(),
+                    reply_to,
                 },
                 done,
             )
@@ -634,10 +642,14 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
             group,
             text,
             attachments,
+            reply_to,
         } => {
             if text.trim().is_empty() && attachments.is_empty() {
                 bail!("message text or at least one --attach file is required");
             }
+            let reply_to = reply_to
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty());
             let found = state
                 .agents
                 .bot_groups()
@@ -647,6 +659,7 @@ fn group_plan(verb: GroupVerb, state: &WorkspaceState) -> anyhow::Result<Plan> {
                 group: found.id.clone(),
                 text,
                 attachments: Vec::new(),
+                reply_to,
             };
             let done = format!("Message sent to group {}.", found.name);
             if attachments.is_empty() {
@@ -1217,15 +1230,20 @@ fn bot_plan(
             bot,
             text,
             attachments,
+            reply_to,
         } => {
             if text.trim().is_empty() && attachments.is_empty() {
                 bail!("message text or at least one --attach file is required");
             }
+            let reply_to = reply_to
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty());
             let found = find_bot_cli(state, &bot)?;
             let command = Command::SendMessage {
                 agent: found.id.clone(),
                 text,
                 attachments: Vec::new(),
+                reply_to,
             };
             let done = format!("Message sent to {}.", found.name);
             if attachments.is_empty() {
@@ -4965,6 +4983,7 @@ mod tests {
                 agent: "nori-1".to_owned(),
                 text: "hola".to_owned(),
                 attachments: Vec::new(),
+                reply_to: None,
             }
         );
         let group_sent = agents_command(
@@ -4981,6 +5000,7 @@ mod tests {
                 group: "mango".to_owned(),
                 text: "hola".to_owned(),
                 attachments: Vec::new(),
+                reply_to: None,
             }
         );
         assert!(matches!(
@@ -5045,6 +5065,7 @@ mod tests {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+                reply_to: None,
             }],
             total_messages: 0,
             has_more_messages: false,
@@ -5081,6 +5102,65 @@ mod tests {
                 group: "nougat-contenido".to_owned(),
                 text: "@Teo @Pulso @Enlace revisen plan-semanal.md".to_owned(),
                 attachments: Vec::new(),
+                reply_to: None,
+            }
+        );
+        let sent_reply = agents_command(
+            run_in(
+                &bot_state,
+                Some("bot-nora"),
+                &["send", "Nori", "en eso", "--reply-to", "am-1"],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            sent_reply,
+            Command::SendMessage {
+                agent: "nori-1".to_owned(),
+                text: "en eso".to_owned(),
+                attachments: Vec::new(),
+                reply_to: Some("am-1".to_owned()),
+            }
+        );
+        let bot_reply = agents_command(
+            run_in(
+                &bot_state,
+                Some("chief"),
+                &["bot", "send", "Nora", "listo", "--reply-to", " am-2 "],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            bot_reply,
+            Command::SendMessage {
+                agent: "bot-nora".to_owned(),
+                text: "listo".to_owned(),
+                attachments: Vec::new(),
+                reply_to: Some("am-2".to_owned()),
+            }
+        );
+        let group_reply = agents_command(
+            run_in(
+                &bot_state,
+                Some("chief"),
+                &[
+                    "group",
+                    "send",
+                    "Nougat Contenido",
+                    "revisado",
+                    "--reply-to",
+                    "gm-1",
+                ],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            group_reply,
+            Command::SendGroupMessage {
+                group: "nougat-contenido".to_owned(),
+                text: "revisado".to_owned(),
+                attachments: Vec::new(),
+                reply_to: Some("gm-1".to_owned()),
             }
         );
     }
@@ -7203,6 +7283,7 @@ mod tests {
                 agent: "bot-sol".into(),
                 text: String::new(),
                 attachments: Vec::new(),
+                reply_to: None,
             })
         );
 
@@ -7235,6 +7316,7 @@ mod tests {
                 group: "bot-group-growth".into(),
                 text: "check".into(),
                 attachments: Vec::new(),
+                reply_to: None,
             })
         );
 
@@ -7255,6 +7337,7 @@ mod tests {
                 }],
                 error: None,
                 scheduled_run: None,
+                reply_to: None,
             });
         let Plan::Print(grp_msgs) = run_connector(
             &state,
@@ -8003,6 +8086,7 @@ mod tests {
                 summary: "All balances verified.".to_owned(),
                 at: 2_000,
             }),
+            reply_to: None,
         }];
         st.agents.agents[0].parent = Some("bot-ops".to_owned());
         st.agents.agents.push(bot);

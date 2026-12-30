@@ -65,6 +65,7 @@ pub fn demo(lang: Lang) -> State {
                         error: None,
                         scheduled_run: None,
                         agent_completion: None,
+                        reply_to: None,
                     },
                     AgentMessage {
                         id: "milo-2".into(),
@@ -75,6 +76,7 @@ pub fn demo(lang: Lang) -> State {
                         error: None,
                         scheduled_run: None,
                         agent_completion: None,
+                        reply_to: None,
                     },
                 ],
                 inspector: note(
@@ -670,6 +672,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                         status: RunStatus::Done,
                     }),
                     agent_completion: None,
+                    reply_to: None,
                 },
                 AgentMessage {
                     id: "sol-m1".into(),
@@ -680,6 +683,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     error: None,
                     scheduled_run: None,
                     agent_completion: None,
+                    reply_to: None,
                 },
                 AgentMessage {
                     id: "sol-m2".into(),
@@ -690,6 +694,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     error: None,
                     scheduled_run: None,
                     agent_completion: None,
+                    reply_to: None,
                 },
                 AgentMessage {
                     id: "sol-m3".into(),
@@ -700,6 +705,7 @@ fn demo_bots(lang: Lang) -> Vec<Agent> {
                     error: None,
                     scheduled_run: None,
                     agent_completion: None,
+                    reply_to: None,
                 },
             ],
             total_messages: 0,
@@ -992,6 +998,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                         at: NOW_MS - 5_400_000,
                         status: RunStatus::Done,
                     }),
+                    reply_to: None,
                 },
                 GroupMessage {
                     id: "bg-m1".into(),
@@ -1015,6 +1022,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    reply_to: None,
                 },
                 GroupMessage {
                     id: "bg-m2".into(),
@@ -1029,6 +1037,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    reply_to: None,
                 },
                 GroupMessage {
                     id: "bg-m3".into(),
@@ -1052,6 +1061,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    reply_to: None,
                 },
                 GroupMessage {
                     id: "bg-m4".into(),
@@ -1075,6 +1085,7 @@ fn demo_bot_groups(lang: Lang) -> Vec<Group> {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: None,
+                    reply_to: None,
                 },
             ],
             total_messages: 0,

@@ -122,16 +122,19 @@ mod tests {
                 agent: target(),
                 text: "hi".into(),
                 attachments: Vec::new(),
+                reply_to: None,
             }),
             to_agents(agents::Command::SendGroupMessage {
                 group: "nougat-contenido".into(),
                 text: "@Teo hi".into(),
                 attachments: Vec::new(),
+                reply_to: None,
             }),
             to_agents(agents::Command::SendGroupAudio {
                 group: "bg-1".into(),
                 mime: "audio/wav".into(),
                 data_b64: String::new(),
+                reply_to: None,
             }),
             to_agents(agents::Command::SetBotPaused {
                 id: "bot-sol".into(),

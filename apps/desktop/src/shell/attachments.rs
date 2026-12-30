@@ -2795,6 +2795,7 @@ mod tests {
                 at: 300,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,

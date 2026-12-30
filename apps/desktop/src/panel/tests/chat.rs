@@ -15,6 +15,7 @@ fn message(id: &str, sender: AgentMessageSender, text: &str) -> AgentMessage {
         at: 0,
         attachments: Vec::new(),
         error: None,
+        reply_to: None,
         scheduled_run: None,
         agent_completion: None,
     }
@@ -424,6 +425,7 @@ fn the_composer_sends_messages_when_finished_or_working() {
             agent: "paco".into(),
             text: "Sí, arréglalo".into(),
             attachments: Vec::new(),
+            reply_to: None,
         };
         assert_eq!(ui.sent(), [Command::Agents(sent)]);
         assert!(ui.state().panel.agent_composer("paco").text.is_empty());
@@ -465,6 +467,7 @@ fn return_sends_the_agent_message() {
             agent: "milo".into(),
             text: "Enter".into(),
             attachments: Vec::new(),
+            reply_to: None,
         })]
     );
 }
@@ -516,6 +519,10 @@ fn hovering_a_message_reveals_its_actions() {
 
     hover(&mut ui, "agent-msg-milo-2");
     ui.click("agent-msg-milo-2-reply");
+    assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
+    assert!(ui.shows("agent-reply-strip"));
+    ui.click("agent-reply-close");
+    assert!(!ui.shows("agent-reply-strip"));
     assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
 
     hover(&mut ui, "agent-msg-milo-2");
@@ -1095,4 +1102,189 @@ fn opening_chat_with_many_long_multiline_messages_shows_latest_message_immediate
         after_incoming < ui.0.scroll_max_f64("drawer-body").unwrap().1 - 10.0,
         "incoming message must not yank user back to bottom (after={after_incoming})"
     );
+}
+
+#[test]
+fn replying_in_agent_drawer_shows_strip_escapes_sends_and_renders_quote() {
+    use crate::shell::recording::{self, RecordingTarget};
+
+    let mut ui = opened("milo");
+    hover(&mut ui, "agent-msg-milo-2");
+    ui.click("agent-msg-milo-2-reply");
+    assert!(ui.shows("agent-reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
+    assert_eq!(
+        ui.state().panel.agent_reply("milo").map(String::as_str),
+        Some("milo-2")
+    );
+    let strip_text = drawn_text(&ui);
+    assert!(strip_text.contains("Replying to Milo"), "{strip_text}");
+    assert!(
+        strip_text.contains("Compiling release bundle in worktree"),
+        "{strip_text}"
+    );
+
+    // Escape inside composer cancels reply without closing the drawer
+    ui.escape();
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(ui.shows("drawer"));
+
+    // Escape outside composer also cancels reply before closing the drawer
+    hover(&mut ui, "agent-msg-milo-2");
+    ui.click("agent-msg-milo-2-reply");
+    assert!(ui.shows("agent-reply-strip"));
+    ui.0.update(|_, tx| tx.focus("agent-msg-milo-2", false));
+    ui.0.frame(1.0);
+    ui.escape();
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(ui.shows("drawer"));
+    ui.escape();
+    assert!(!ui.shows("drawer"));
+
+    // Reopen, reply to real message, empty send preserves reply, non-empty send clears & sends reply_to
+    ui.click(&list::row_key("milo"));
+    hover(&mut ui, "agent-msg-milo-2");
+    ui.click("agent-msg-milo-2-reply");
+    ui.press(rune::Key::Enter);
+    assert!(ui.sent().is_empty());
+    assert!(ui.shows("agent-reply-strip"));
+
+    ui.click("agent-chat-composer");
+    ui.type_text("Checked!");
+    ui.click("agent-composer-send");
+    assert!(!ui.shows("agent-reply-strip"));
+    let sent_cmd = ui.sent()[0].clone();
+    assert_eq!(
+        sent_cmd,
+        Command::Agents(AgentCommand::SendMessage {
+            agent: "milo".into(),
+            text: "Checked!".into(),
+            attachments: Vec::new(),
+            reply_to: Some("milo-2".into()),
+        })
+    );
+
+    // Failure restores reply_to alongside composer text
+    ui.0.update(|s, tx| {
+        crate::app::report_failure(
+            s,
+            Failure {
+                command: sent_cmd,
+                problem: Problem::Offline,
+            },
+            tx,
+        );
+    });
+    ui.0.frame(1.0);
+    assert!(ui.shows("agent-reply-strip"));
+    assert_eq!(
+        ui.state().panel.agent_reply("milo").map(String::as_str),
+        Some("milo-2")
+    );
+
+    // Voice recording keeps reply strip visible and forwards reply_to in RequestChangesAudio
+    ui.0.update(|s, tx| {
+        recording::start_with_target(
+            RecordingTarget::Agent("milo".into()),
+            s,
+            tx,
+            |config, opened| {
+                let (stream, writer) = rune::AudioInputStream::open_synthetic(config).unwrap();
+                writer.push_sine(440.0, 0.5, 16_000);
+                let _ = opened.send(Ok(stream));
+            },
+        );
+    });
+    ui.0.frame(0.1);
+    assert!(ui.shows("rec-strip"));
+    assert!(ui.shows("agent-reply-strip"));
+    ui.click("rec-send");
+    assert!(!ui.shows("agent-reply-strip"));
+    let voice_cmd = ui
+        .sent()
+        .iter()
+        .find(|c| matches!(c, Command::Agents(AgentCommand::RequestChangesAudio { .. })))
+        .cloned()
+        .expect("RequestChangesAudio sent");
+    assert!(matches!(
+        &voice_cmd,
+        Command::Agents(AgentCommand::RequestChangesAudio {
+            agent,
+            gate: None,
+            reply_to,
+            ..
+        }) if agent == "milo" && reply_to.as_deref() == Some("milo-2")
+    ));
+
+    // Persisted message with reply_to renders quote above message and updates if target changes
+    ui.receive(&Event::Agents(AgentEvent::AgentMessageUpserted {
+        agent: "milo".into(),
+        message: Box::new(AgentMessage {
+            reply_to: Some("milo-2".into()),
+            ..message("milo-reply", AgentMessageSender::Owner, "Got it")
+        }),
+    }));
+    assert!(ui.shows("agent-msg-milo-reply-reply-quote"));
+    let quote_text = drawn_text(&ui);
+    assert!(quote_text.contains("Milo"), "{quote_text}");
+    assert!(
+        quote_text.contains("Compiling release bundle in worktree"),
+        "{quote_text}"
+    );
+    replace(&mut ui, "milo", |milo| {
+        if let Some(m) = milo.messages.iter_mut().find(|m| m.id == "milo-2") {
+            m.text = "Updated **target** snippet".into();
+        }
+    });
+    let updated_text = drawn_text(&ui);
+    assert!(
+        updated_text.contains("Updated target snippet"),
+        "{updated_text}"
+    );
+
+    // Failed RequestChangesAudio restores reply_to
+    ui.0.update(|s, tx| {
+        crate::app::report_failure(
+            s,
+            Failure {
+                command: voice_cmd,
+                problem: Problem::Offline,
+            },
+            tx,
+        );
+    });
+    ui.0.frame(1.0);
+    assert_eq!(
+        ui.state().panel.agent_reply("milo").map(String::as_str),
+        Some("milo-2")
+    );
+
+    // Deleted target hides strip & quote gracefully and sends reply_to: None
+    ui.update(|s| {
+        s.panel.agent_composers.remove("milo");
+    });
+    replace(&mut ui, "milo", |milo| {
+        milo.messages.retain(|m| m.id != "milo-2");
+    });
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(!ui.shows("agent-msg-milo-reply-reply-quote"));
+    ui.click("agent-chat-composer");
+    ui.type_text("After delete");
+    ui.click("agent-composer-send");
+    assert!(matches!(
+        ui.sent().last(),
+        Some(Command::Agents(AgentCommand::SendMessage {
+            agent,
+            text,
+            reply_to: None,
+            ..
+        })) if agent == "milo" && text == "After delete"
+    ));
+
+    // Synthetic fallback rows (task-0/task-1/task-note) are ignored by Reply
+    let mut fallback = opened_any("paco");
+    hover(&mut fallback, "agent-msg-task-0");
+    fallback.click("agent-msg-task-0-reply");
+    assert!(!fallback.shows("agent-reply-strip"));
+    assert!(fallback.state().panel.agent_reply("paco").is_none());
 }

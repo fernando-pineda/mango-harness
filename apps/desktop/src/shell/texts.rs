@@ -145,6 +145,13 @@ pub const REPLYING_TO_YOU: Text = Text::new("Replying to yourself", "Respondiend
 pub const REPLYING: Text = Text::new("Replying to a message", "Respondiendo a un mensaje");
 pub const CANCEL_REPLY: Text = Text::new("Cancel reply", "Cancelar respuesta");
 
+pub fn replying_to(lang: Lang, name: &str) -> String {
+    match lang {
+        En => format!("Replying to {name}"),
+        Es => format!("Respondiendo a {name}"),
+    }
+}
+
 pub const ASSIGN_PROJECT: Text = Text::new("Assign to a project", "Asignar proyecto");
 pub const SEARCH_PROJECT: Text = Text::new("Search projects...", "Buscar proyecto...");
 pub const FOLDERS: Text = Text::new("Folders", "Carpetas");

@@ -1878,6 +1878,16 @@
         }
       }
     },
+    "Cancel reply": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelar respuesta"
+          }
+        }
+      }
+    },
     "Capture %lld, %@": {
       "localizations": {
         "es": {
@@ -6064,6 +6074,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Respondiendo"
+          }
+        }
+      }
+    },
+    "Replying to %@": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Respondiendo a %@"
+          }
+        }
+      }
+    },
+    "Replying to yourself": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Respondiendo a ti"
           }
         }
       }

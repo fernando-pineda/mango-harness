@@ -515,6 +515,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         }),
     }));
     let mut ops_done = ops.clone();
@@ -546,6 +547,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         }),
     }));
     let mut quiet_done = muted.clone();
@@ -570,6 +572,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            reply_to: None,
         }),
     }));
     hub.emit(Event::Agents(agents::Event::GroupMessageUpserted {
@@ -587,6 +590,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            reply_to: None,
         }),
     }));
 
@@ -602,6 +606,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         }),
     }));
     hub.emit(Event::Agents(agents::Event::GroupMessageUpserted {
@@ -619,6 +624,7 @@ async fn bot_direct_and_supervised_group_messages_notify_with_avatars_and_toggle
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            reply_to: None,
         }),
     }));
     let mut luna_done = luna.clone();

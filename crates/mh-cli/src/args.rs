@@ -87,7 +87,13 @@ pub enum Verb {
         avatar: Option<String>,
     },
     /// Send a live message or note to a working or idle agent
-    Send { agent: String, text: String },
+    Send {
+        agent: String,
+        text: String,
+        /// Reply to a specific message id in this chat
+        #[arg(long = "reply-to")]
+        reply_to: Option<String>,
+    },
     /// Manage persistent bots and their memories
     #[command(subcommand)]
     Bot(BotVerb),
@@ -341,6 +347,9 @@ pub enum BotVerb {
         /// Attach a local file (repeat for multiple files)
         #[arg(long = "attach")]
         attachments: Vec<PathBuf>,
+        /// Reply to a specific message id in this chat
+        #[arg(long = "reply-to")]
+        reply_to: Option<String>,
     },
     /// List deployed agents dispatched by a persistent bot
     Agents {
@@ -543,6 +552,9 @@ pub enum GroupVerb {
         /// Attach a local file (repeat for multiple files)
         #[arg(long = "attach")]
         attachments: Vec<PathBuf>,
+        /// Reply to a specific message id in this group chat
+        #[arg(long = "reply-to")]
+        reply_to: Option<String>,
     },
     /// Read messages in a group chat
     Messages {

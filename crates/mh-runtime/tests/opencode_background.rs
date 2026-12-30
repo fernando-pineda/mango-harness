@@ -379,6 +379,7 @@ async fn opencode_automation_self_initiated_turns_appear_in_order_after_idle_sto
             agent: bot.id.clone(),
             text: "!say Initial reply.".to_owned(),
             attachments: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();

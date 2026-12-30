@@ -453,6 +453,7 @@ async fn a_voice_note_still_being_heard_holds_back_neither_a_stop_nor_the_daemon
         gate,
         mime: "audio/wav".into(),
         data_b64: String::new(),
+        reply_to: None,
     };
     phone.command(1, Command::Agents(note)).await;
     until("the note is being heard", || launches() == 2).await;

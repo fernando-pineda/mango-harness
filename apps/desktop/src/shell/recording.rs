@@ -352,21 +352,25 @@ fn send(s: &mut AppState, tx: &mut Tx) {
                 tx.scroll_to_bottom("chat-scroll");
             }
             RecordingTarget::Agent(agent) => {
+                let reply_to = crate::panel::drawer::take_agent_reply(s, agent);
                 s.client
                     .send(Workspace::Agents(AgentCommand::RequestChangesAudio {
                         agent: agent.clone(),
                         gate: None,
                         mime: MIME.into(),
                         data_b64,
+                        reply_to,
                     }));
                 tx.scroll_to_bottom("drawer-body");
             }
             RecordingTarget::Group(group) => {
+                let reply_to = super::group_chat::take_group_reply(s, group);
                 s.client
                     .send(Workspace::Agents(AgentCommand::SendGroupAudio {
                         group: group.clone(),
                         mime: MIME.into(),
                         data_b64,
+                        reply_to,
                     }));
                 tx.scroll_to_bottom(GROUP_SCROLL);
             }

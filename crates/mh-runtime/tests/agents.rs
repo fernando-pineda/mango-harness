@@ -390,6 +390,7 @@ fn group_send(group: &str, text: &str) -> Command {
         group: group.to_owned(),
         text: text.to_owned(),
         attachments: Vec::new(),
+        reply_to: None,
     }
 }
 
@@ -566,6 +567,7 @@ async fn a_live_message_steers_a_running_turn_immediately_without_waiting_for_it
             agent: id.clone(),
             text: "Cambia de rumbo ahora.".to_owned(),
             attachments: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -1014,6 +1016,7 @@ async fn whatever_comes_after_a_stopped_gate_says_that_it_does_not_approve_it() 
                         gate: None,
                         mime: "audio/wav".to_owned(),
                         data_b64: "UklGRg==".to_owned(),
+                        reply_to: None,
                     };
                     world.agents(voice).await.unwrap();
                     "arregla el onboarding"
@@ -1921,6 +1924,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
             agent: "bot-sol".into(),
             text: "!say Metrics look steady.".into(),
             attachments: Vec::new(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -2091,6 +2095,7 @@ async fn bot_lifecycle_memory_and_scheduled_task_execution() {
                 agent: "bot-sol".into(),
                 text: "Hello?".into(),
                 attachments: Vec::new(),
+                reply_to: None,
             })
             .await
             .is_err()
@@ -3641,5 +3646,360 @@ async fn dispatch_ignores_legacy_saved_agent_profiles_and_deploys_dynamically() 
             .iter()
             .all(|p| !p.contains("LEGACY_PROFILE_SECRET_INSTRUCTIONS")),
         "legacy saved agent profile instructions must not be injected"
+    );
+}
+
+#[tokio::test]
+async fn bot_send_message_reply_to_persists_clean_text_quotes_prompt_and_handles_missing_target() {
+    let world = World::new("resume").await;
+    world
+        .agents(Command::UpsertBot(Box::new(
+            mh_protocol::agents::BotInput {
+                id: Some("bot-sol".into()),
+                name: "Sol".into(),
+                role: "Analyst".into(),
+                folder: "shield".into(),
+                provider: "google".into(),
+                shape: "flower".into(),
+                color: "#b494f0".into(),
+                expression: "neutral".into(),
+                notifications: true,
+                ..Default::default()
+            },
+        )))
+        .await
+        .unwrap();
+
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-sol".into(),
+            text: "!say Metrics look steady.".into(),
+            attachments: Vec::new(),
+            reply_to: None,
+        })
+        .await
+        .unwrap();
+    world
+        .until("sol initial reply", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-sol")?;
+            (bot.status == Status::Done
+                && bot.messages.iter().any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("Metrics look steady.")
+                }))
+            .then_some(())
+        })
+        .await;
+
+    let sol_reply_id = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-sol")
+        .unwrap()
+        .messages
+        .iter()
+        .find(|m| {
+            m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                && m.text.contains("Metrics look steady.")
+        })
+        .unwrap()
+        .id
+        .clone();
+
+    // Valid reply_to persists on AgentMessage, keeps text clean, and quotes in model prompt.
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-sol".into(),
+            text: "Drill into cohort retention.".into(),
+            attachments: Vec::new(),
+            reply_to: Some(sol_reply_id.clone()),
+        })
+        .await
+        .unwrap();
+    world
+        .until("sol reply to quoted message", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-sol")?;
+            (bot.status == Status::Done
+                && bot
+                    .messages
+                    .iter()
+                    .any(|m| m.text == "Drill into cohort retention.")
+                && bot.messages.len() >= 4)
+                .then_some(())
+        })
+        .await;
+
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-sol")
+        .unwrap()
+        .clone();
+    let owner_reply = bot
+        .messages
+        .iter()
+        .find(|m| m.text == "Drill into cohort retention.")
+        .unwrap();
+    assert_eq!(owner_reply.reply_to.as_deref(), Some(sol_reply_id.as_str()));
+    assert!(!owner_reply.text.contains("[Replying to"));
+    assert_eq!(
+        world.prompts().last().map(String::as_str),
+        Some("[Replying to Sol: \"Metrics look steady.\"]\n\nDrill into cohort retention.")
+    );
+
+    // Missing/deleted reply_to succeeds gracefully with reply_to = None and no quote prefix.
+    world
+        .agents(Command::SendMessage {
+            agent: "bot-sol".into(),
+            text: "Follow up without target.".into(),
+            attachments: Vec::new(),
+            reply_to: Some("missing-msg-id".into()),
+        })
+        .await
+        .unwrap();
+    world
+        .until("sol reply after missing target", |state| {
+            let bot = state.agents.bots().find(|b| b.id == "bot-sol")?;
+            (bot.status == Status::Done
+                && bot
+                    .messages
+                    .iter()
+                    .any(|m| m.text == "Follow up without target.")
+                && bot.messages.len() >= 6)
+                .then_some(())
+        })
+        .await;
+
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-sol")
+        .unwrap()
+        .clone();
+    let missing_reply = bot
+        .messages
+        .iter()
+        .find(|m| m.text == "Follow up without target.")
+        .unwrap();
+    assert_eq!(missing_reply.reply_to, None);
+    assert_eq!(
+        world.prompts().last().map(String::as_str),
+        Some("Follow up without target.")
+    );
+}
+
+#[tokio::test]
+async fn bot_group_reply_to_quotes_routes_to_replied_member_and_handles_missing_target() {
+    let world = World::new("resume").await;
+    for (id, name, role) in [
+        ("bot-nora", "Nora", "Supervisor"),
+        ("bot-teo", "Teo", "Copy"),
+    ] {
+        world
+            .agents(Command::UpsertBot(Box::new(
+                mh_protocol::agents::BotInput {
+                    id: Some(id.into()),
+                    name: name.into(),
+                    role: role.into(),
+                    folder: "shield".into(),
+                    provider: "google".into(),
+                    shape: "flower".into(),
+                    color: "#b494f0".into(),
+                    expression: "neutral".into(),
+                    notifications: true,
+                    ..Default::default()
+                },
+            )))
+            .await
+            .unwrap();
+    }
+    world
+        .agents(Command::UpsertGroup {
+            id: Some("grp-reply".into()),
+            name: "Reply Team".into(),
+            members: vec!["bot-nora".into(), "bot-teo".into()],
+            chief: Some("bot-nora".into()),
+            rules: Some("Keep replies concise.".into()),
+            project: Some("shield".into()),
+            is_bot_group: true,
+            notifications: Some(true),
+        })
+        .await
+        .unwrap();
+
+    world
+        .agents(Command::SendGroupMessage {
+            group: "grp-reply".into(),
+            text: "@Teo draft outline\n!say Outline ready.".into(),
+            attachments: Vec::new(),
+            reply_to: None,
+        })
+        .await
+        .unwrap();
+    world
+        .until("teo initial group reply and nora closing", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "grp-reply")?;
+            let teo_done = grp.messages.iter().any(|m| {
+                matches!(
+                    &m.sender,
+                    mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-teo"
+                ) && m.text.contains("Outline ready.")
+            });
+            let nora_done = grp.messages.iter().any(|m| {
+                matches!(
+                    &m.sender,
+                    mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-nora"
+                )
+            });
+            (teo_done && nora_done).then_some(())
+        })
+        .await;
+
+    let teo_msg_id = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "grp-reply")
+        .unwrap()
+        .messages
+        .iter()
+        .find(|m| {
+            matches!(
+                &m.sender,
+                mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-teo"
+            ) && m.text.contains("Outline ready.")
+        })
+        .unwrap()
+        .id
+        .clone();
+
+    // Valid reply_to with no @mention routes to Teo, quotes Teo, persists reply_to cleanly,
+    // and wakes Nora for the supervisor closing turn afterwards.
+    let prompts_before = world.prompts().len();
+    world
+        .agents(Command::SendGroupMessage {
+            group: "grp-reply".into(),
+            text: "Shorten section two.\n!say Shortened.".into(),
+            attachments: Vec::new(),
+            reply_to: Some(teo_msg_id.clone()),
+        })
+        .await
+        .unwrap();
+    world
+        .until(
+            "teo replied to quoted group message and nora closed",
+            |state| {
+                let grp = state.agents.bot_groups().find(|g| g.id == "grp-reply")?;
+                let teo_msgs = grp
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            &m.sender,
+                            mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-teo"
+                        ) && m.text.contains("Shortened.")
+                    })
+                    .count();
+                let nora_msgs = grp
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            &m.sender,
+                            mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-nora"
+                        )
+                    })
+                    .count();
+                (teo_msgs >= 1 && nora_msgs >= 2).then_some(())
+            },
+        )
+        .await;
+
+    let grp = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "grp-reply")
+        .unwrap()
+        .clone();
+    let owner_reply = grp
+        .messages
+        .iter()
+        .find(|m| {
+            matches!(m.sender, mh_protocol::agents::GroupSender::Owner)
+                && m.text == "Shorten section two.\n!say Shortened."
+        })
+        .unwrap();
+    assert_eq!(owner_reply.reply_to.as_deref(), Some(teo_msg_id.as_str()));
+    let new_prompts = world.prompts();
+    let reply_prompts = &new_prompts[prompts_before..];
+    assert!(
+        reply_prompts.iter().any(|p| {
+            p.contains("[Bot group: Reply Team]")
+                && p.contains("[Replying to Teo: \"Outline ready.\"]\n\nShorten section two.")
+        }),
+        "expected quoted reply prompt routed to Teo, got: {reply_prompts:?}"
+    );
+    assert!(
+        reply_prompts
+            .iter()
+            .any(|p| p.contains("Supervisor closing") && p.contains("Shortened.")),
+        "expected supervisor closing after replied-to bot finished: {reply_prompts:?}"
+    );
+
+    // Missing/deleted reply_to succeeds gracefully with reply_to = None and no quote prefix.
+    let prompts_before_missing = world.prompts().len();
+    world
+        .agents(Command::SendGroupMessage {
+            group: "grp-reply".into(),
+            text: "General status check.\n!say All steady.".into(),
+            attachments: Vec::new(),
+            reply_to: Some("deleted-group-msg".into()),
+        })
+        .await
+        .unwrap();
+    world
+        .until("nora handled message with missing reply_to", |state| {
+            let grp = state.agents.bot_groups().find(|g| g.id == "grp-reply")?;
+            let nora_msgs = grp
+                .messages
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        &m.sender,
+                        mh_protocol::agents::GroupSender::Agent { id, .. } if id == "bot-nora"
+                    ) && m.text.contains("All steady.")
+                })
+                .count();
+            (nora_msgs >= 1).then_some(())
+        })
+        .await;
+
+    let grp = world
+        .state()
+        .agents
+        .bot_groups()
+        .find(|g| g.id == "grp-reply")
+        .unwrap()
+        .clone();
+    let missing_reply = grp
+        .messages
+        .iter()
+        .find(|m| {
+            matches!(m.sender, mh_protocol::agents::GroupSender::Owner)
+                && m.text == "General status check.\n!say All steady."
+        })
+        .unwrap();
+    assert_eq!(missing_reply.reply_to, None);
+    let after_missing = world.prompts();
+    let missing_prompts = &after_missing[prompts_before_missing..];
+    assert!(
+        missing_prompts
+            .iter()
+            .any(|p| { p.contains("General status check.") && !p.contains("[Replying to ") }),
+        "expected unquoted prompt for missing reply_to, got: {missing_prompts:?}"
     );
 }

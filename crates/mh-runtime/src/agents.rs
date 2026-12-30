@@ -8,7 +8,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use mh_core::{Sender, under_home};
 use mh_i18n::Lang;
-use mh_protocol::AgentId;
 use mh_protocol::agents::{
     Agent, AgentAvatar, AgentCompletionNotice, AgentMessage, AgentMessageSender, BotConfig,
     BotListItem, BotMemory, Command, Event, Gate, Group, GroupMessage, GroupSender, Inspector,
@@ -20,6 +19,7 @@ use mh_protocol::history::{
     AgentActivityResponse, AgentThinkingSegment, AgentToolCall, MAX_THINKING_CHARS, ToolCallStatus,
     bound_activity,
 };
+use mh_protocol::{AgentId, MessageId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
@@ -27,7 +27,7 @@ use crate::acp::Response as AcpResponse;
 use crate::attachments;
 use crate::chief::Voice;
 use crate::context::{
-    Speaker, agent_system_with_group, bot_system, collapse, first_words, truncate,
+    self, Speaker, agent_system_with_group, bot_system, collapse, first_words, truncate,
 };
 use crate::conversation::{Conversation, Input, Need, Reattached, RestEvent, Turn};
 use crate::error::{ProviderError, Refusal, failed};
@@ -43,6 +43,23 @@ const NOTE_CHARS: usize = 600;
 const COMPLETION_SUMMARY_CHARS: usize = 360;
 const ANSWER_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
+
+fn reply_snippet(text: &str, error: Option<&str>, attachments: &[Attachment]) -> String {
+    if !text.trim().is_empty() {
+        return text.to_owned();
+    }
+    if let Some(err) = error.map(str::trim).filter(|s| !s.is_empty()) {
+        return err.to_owned();
+    }
+    if !attachments.is_empty() {
+        return attachments
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    String::new()
+}
 const THINKING_EMIT_THROTTLE_MS: i64 = 300;
 
 #[derive(Default)]
@@ -714,6 +731,7 @@ impl Runtime {
                 agent,
                 text,
                 attachments,
+                reply_to,
             } => {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Refusal::EmptyNote);
@@ -723,7 +741,7 @@ impl Runtime {
                     .map(|item| attachments::resolve(&self.host.ctx.data_dir, &item.id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let handle = self.handle(&agent)?;
-                self.deliver_live_note(&handle, &sender, text, resolved, None)
+                self.deliver_live_note(&handle, &sender, text, resolved, None, reply_to)
             }
             Command::ApproveGate { agent, gate } => {
                 let handle = self.handle(&agent)?;
@@ -738,7 +756,7 @@ impl Runtime {
                 }
                 let handle = self.handle(&agent)?;
                 if gate.is_none() && lock(&handle.desk).papers.gate.is_none() {
-                    return self.deliver_live_note(&handle, &sender, note, Vec::new(), None);
+                    return self.deliver_live_note(&handle, &sender, note, Vec::new(), None, None);
                 }
                 self.decide(&handle, &sender, gate.as_deref(), false, |_| Ok(note))
             }
@@ -747,6 +765,7 @@ impl Runtime {
                 gate,
                 mime,
                 data_b64,
+                reply_to,
             } => {
                 let voice = Voice::new(mime, data_b64)?;
                 let handle = self.handle(&agent)?;
@@ -769,7 +788,14 @@ impl Runtime {
                     if *handle.stop.borrow() != epoch {
                         return Err(Refusal::AgentStopped);
                     }
-                    return self.deliver_live_note(&handle, &sender, note, Vec::new(), None);
+                    return self.deliver_live_note(
+                        &handle,
+                        &sender,
+                        note,
+                        Vec::new(),
+                        None,
+                        reply_to,
+                    );
                 }
                 self.decide(&handle, &sender, gate.as_deref(), false, |_| {
                     let stopped = *handle.stop.borrow() != epoch;
@@ -794,7 +820,7 @@ impl Runtime {
                 let handle = self.handle(&agent)?;
                 let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
                 if let Some(text) = text {
-                    return self.deliver_live_note(&handle, &sender, text, Vec::new(), None);
+                    return self.deliver_live_note(&handle, &sender, text, Vec::new(), None, None);
                 }
                 self.update(&handle.desk, |desk| {
                     desk.agent.archived = false;
@@ -1039,6 +1065,7 @@ impl Runtime {
                 group,
                 text,
                 attachments,
+                reply_to,
             } => {
                 if text.trim().is_empty() && attachments.is_empty() {
                     return Err(Refusal::EmptyMessage);
@@ -1051,13 +1078,14 @@ impl Runtime {
                 if !group.is_bot_group {
                     return Err(Refusal::NotBotGroup);
                 }
-                self.deliver_group_message(&sender, group, text, resolved)
+                self.deliver_group_message(&sender, group, text, resolved, reply_to)
                     .await
             }
             Command::SendGroupAudio {
                 group,
                 mime,
                 data_b64,
+                reply_to,
             } => {
                 let voice = Voice::new(mime, data_b64)?;
                 let existing = self.find_group(&group)?;
@@ -1069,7 +1097,7 @@ impl Runtime {
                 if !group.is_bot_group {
                     return Err(Refusal::NotBotGroup);
                 }
-                self.deliver_group_message(&sender, group, text, Vec::new())
+                self.deliver_group_message(&sender, group, text, Vec::new(), reply_to)
                     .await
             }
             Command::UpsertBot(input) => self.upsert_bot(*input).await,
@@ -1586,7 +1614,14 @@ impl Runtime {
                 }
                 let note = format!("[Handoff from @{}] {text}", source.name);
                 let handle = self.handle(&target.id)?;
-                self.deliver_live_note(&handle, &Sender::Agent(source.id), note, Vec::new(), None)
+                self.deliver_live_note(
+                    &handle,
+                    &Sender::Agent(source.id),
+                    note,
+                    Vec::new(),
+                    None,
+                    None,
+                )
             }
             Command::UpsertScheduledTask(input) => self.upsert_scheduled_task(*input),
             Command::RemoveScheduledTask { id } => {
@@ -1666,6 +1701,7 @@ impl Runtime {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         };
         let mut task = task;
         task.group = group.clone();
@@ -1842,7 +1878,7 @@ impl Runtime {
         text: String,
     ) -> Result<(), Refusal> {
         let handle = self.handle(bot)?;
-        self.deliver_live_note(&handle, &Sender::Owner, text, Vec::new(), None)
+        self.deliver_live_note(&handle, &Sender::Owner, text, Vec::new(), None, None)
     }
 
     fn handle(self: &Arc<Self>, wanted: &str) -> Result<Handle, Refusal> {
@@ -1902,6 +1938,16 @@ impl Runtime {
         Ok(subject)
     }
 
+    fn chief_label(&self) -> String {
+        let name = self.host.settings().chief.name;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            "Chief".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    }
+
     fn deliver_live_note(
         &self,
         handle: &Handle,
@@ -1909,8 +1955,19 @@ impl Runtime {
         text: String,
         attachments: Vec<Attachment>,
         group: Option<String>,
+        reply_to: Option<MessageId>,
     ) -> Result<(), Refusal> {
-        self.deliver_note_with_meta(handle, sender, text, attachments, group, None, None, true)
+        self.deliver_note_with_meta(
+            handle,
+            sender,
+            text,
+            attachments,
+            group,
+            None,
+            None,
+            true,
+            reply_to,
+        )
     }
 
     pub(crate) fn deliver_watcher_note(
@@ -1969,6 +2026,7 @@ impl Runtime {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         };
         let target_id = desk.agent.id.clone();
         let target_name = desk.agent.name.clone();
@@ -1997,7 +2055,14 @@ impl Runtime {
         group_batch: Option<String>,
         task_run: Option<TaskRunContext>,
         record_user_msg: bool,
+        reply_to: Option<MessageId>,
     ) -> Result<(), Refusal> {
+        let normalized_reply_to = reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let chief_name = normalized_reply_to.as_ref().map(|_| self.chief_label());
         let mut desk = lock(&handle.desk);
         if desk.dismissed {
             return Err(Refusal::NoAgent);
@@ -2005,6 +2070,28 @@ impl Runtime {
         if desk.agent.is_bot_paused() && task_run.is_none() {
             return Err(Refusal::BotPaused);
         }
+        let quoted_msg = normalized_reply_to
+            .as_deref()
+            .and_then(|id| desk.agent.messages.iter().find(|m| m.id == id));
+        let stored_reply_to = quoted_msg.map(|m| m.id.clone());
+        let model_text = match quoted_msg {
+            Some(quoted) => {
+                let author = match quoted.sender {
+                    AgentMessageSender::Owner => "Owner",
+                    AgentMessageSender::Chief => chief_name.as_deref().unwrap_or("Chief"),
+                    AgentMessageSender::Agent => desk.agent.name.as_str(),
+                };
+                let snippet =
+                    reply_snippet(&quoted.text, quoted.error.as_deref(), &quoted.attachments);
+                let quote = context::reply_quote(author, &snippet);
+                if text.trim().is_empty() {
+                    quote
+                } else {
+                    format!("{quote}\n\n{text}")
+                }
+            }
+            None => text.clone(),
+        };
         let should_steer = working(&desk.agent) && desk.papers.gate.is_none();
         let note = Note {
             attachments: attachments.clone(),
@@ -2012,7 +2099,7 @@ impl Runtime {
             group_batch,
             task_run,
             steer: true,
-            ..Note::new(sender, text.clone())
+            ..Note::new(sender, model_text)
         };
         let msg = record_user_msg.then(|| AgentMessage {
             id: note.id.clone(),
@@ -2026,6 +2113,7 @@ impl Runtime {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: stored_reply_to,
         });
         let agent_id = desk.agent.id.clone();
         if let Some(m) = &msg {
@@ -2069,6 +2157,7 @@ impl Runtime {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         };
         let agent_id = desk.agent.id.clone();
         desk.agent.messages.push(msg.clone());
@@ -2466,6 +2555,7 @@ impl Runtime {
             error: None,
             scheduled_run: None,
             agent_completion: Some(completion.notice.clone()),
+            reply_to: None,
         };
         let bot_id = desk.agent.id.clone();
         desk.agent.messages.push(notice_msg.clone());
@@ -3182,6 +3272,7 @@ impl Worker {
                                 error: None,
                                 scheduled_run: None,
                                 agent_completion: None,
+                                reply_to: None,
                             };
                             posted_msg_id = Some(msg.id.clone());
                             desk.agent.messages.push(msg.clone());
@@ -3206,6 +3297,7 @@ impl Worker {
                                 attachments: Vec::new(),
                                 error: None,
                                 scheduled_run: None,
+                                reply_to: None,
                             };
                             posted_msg_id = Some(gmsg.id.clone());
                             self.runtime.emit_agent(Event::GroupMessageUpserted {
@@ -3242,6 +3334,7 @@ impl Worker {
                         error: Some(note.clone()),
                         scheduled_run: None,
                         agent_completion: None,
+                        reply_to: None,
                     };
                     let mid = msg.id.clone();
                     desk.agent.messages.push(msg.clone());
@@ -3387,6 +3480,7 @@ impl Worker {
                         error: None,
                         scheduled_run: None,
                         agent_completion: None,
+                        reply_to: None,
                     };
                     lock(&desk).agent.messages.push(msg.clone());
                     runtime.emit_agent(Event::AgentMessageUpserted {
@@ -3557,6 +3651,7 @@ impl Worker {
                             error: Some(note.clone()),
                             scheduled_run: None,
                             agent_completion: None,
+                            reply_to: None,
                         };
                         desk.agent.messages.push(msg.clone());
                         self.runtime.emit_agent(Event::AgentMessageUpserted {
@@ -3581,6 +3676,7 @@ impl Worker {
                             error: None,
                             scheduled_run: None,
                             agent_completion: None,
+                            reply_to: None,
                         };
                         desk.agent.messages.push(msg.clone());
                         self.runtime.emit_agent(Event::AgentMessageUpserted {
@@ -4283,10 +4379,18 @@ impl Runtime {
         group: Group,
         text: String,
         attachments: Vec<Attachment>,
+        reply_to: Option<MessageId>,
     ) -> Result<(), Refusal> {
         if !group.is_bot_group {
             return Err(Refusal::NotBotGroup);
         }
+        let quoted_msg = reply_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| group.messages.iter().find(|m| m.id == id))
+            .cloned();
+        let stored_reply_to = quoted_msg.as_ref().map(|m| m.id.clone());
         let msg = GroupMessage {
             id: unique("gm"),
             sender: match sender {
@@ -4307,12 +4411,13 @@ impl Runtime {
             attachments: attachments.clone(),
             error: None,
             scheduled_run: None,
+            reply_to: stored_reply_to,
         };
         self.emit_agent(Event::GroupMessageUpserted {
             group: group.id.clone(),
             message: Box::new(msg),
         });
-        self.route_bot_group_message(&group, sender, text, attachments)?;
+        self.route_bot_group_message(&group, sender, text, attachments, quoted_msg.as_ref())?;
         Ok(())
     }
 
@@ -4322,6 +4427,7 @@ impl Runtime {
         sender: &Sender,
         text: String,
         attachments: Vec<Attachment>,
+        quoted: Option<&GroupMessage>,
     ) -> Result<(), Refusal> {
         let members = self.group_member_bots(group);
         if members.is_empty() {
@@ -4335,6 +4441,13 @@ impl Runtime {
             .into_iter()
             .filter(|b| sender_bot_id != Some(b.id.as_str()))
             .collect();
+        let replied_bot = quoted.and_then(|msg| match &msg.sender {
+            GroupSender::Agent { id, .. } => members
+                .iter()
+                .find(|b| b.id == *id && sender_bot_id != Some(b.id.as_str()) && !b.is_bot_paused())
+                .cloned(),
+            _ => None,
+        });
         let supervisor = group.chief.as_deref().and_then(|cid| {
             members
                 .iter()
@@ -4346,6 +4459,8 @@ impl Runtime {
             .is_some_and(|sup| sender_bot_id == Some(sup.id.as_str()));
         let targets: Vec<Agent> = if !mentioned.is_empty() {
             mentioned
+        } else if let Some(target) = replied_bot {
+            vec![target]
         } else if sender_is_supervisor {
             return Ok(());
         } else if let Some(sup) = &supervisor {
@@ -4391,9 +4506,28 @@ impl Runtime {
                 group.rules.trim()
             )
         };
+        let body = match quoted {
+            Some(msg) => {
+                let chief_name =
+                    matches!(msg.sender, GroupSender::Chief).then(|| self.chief_label());
+                let author = match &msg.sender {
+                    GroupSender::Owner => "Owner",
+                    GroupSender::Chief => chief_name.as_deref().unwrap_or("Chief"),
+                    GroupSender::Agent { name, .. } => name.as_str(),
+                };
+                let snippet = reply_snippet(&msg.text, msg.error.as_deref(), &msg.attachments);
+                let quote = context::reply_quote(author, &snippet);
+                if text.trim().is_empty() {
+                    quote
+                } else {
+                    format!("{quote}\n\n{text}")
+                }
+            }
+            None => text.clone(),
+        };
         let prompt_text = format!(
             "[Bot group: {}]\n[Group rules: {}]\n{}",
-            group.name, rules_block, text
+            group.name, rules_block, body
         );
 
         for bot in active_targets {
@@ -4408,6 +4542,7 @@ impl Runtime {
                         batch_id.clone(),
                         None,
                         false,
+                        None,
                     )
                     .is_ok(),
                 Err(_) => false,
@@ -4476,6 +4611,7 @@ impl Runtime {
             None,
             None,
             false,
+            None,
         );
     }
 
@@ -4558,6 +4694,7 @@ impl Runtime {
                     error: None,
                     scheduled_run: Some(notice),
                     agent_completion: None,
+                    reply_to: None,
                 };
                 {
                     let mut desk = lock(&handle.desk);
@@ -4584,6 +4721,7 @@ impl Runtime {
                     None,
                     Some(ctx.clone()),
                     false,
+                    None,
                 ) {
                     self.complete_task_run(&ctx, &bot.id, false, "Delivery failed", None);
                     return Err(err);
@@ -4664,6 +4802,7 @@ impl Runtime {
                     attachments: Vec::new(),
                     error: None,
                     scheduled_run: Some(notice),
+                    reply_to: None,
                 };
                 self.emit_agent(Event::GroupMessageUpserted {
                     group: group.id.clone(),
@@ -4692,6 +4831,7 @@ impl Runtime {
                                 None,
                                 Some(ctx.clone()),
                                 false,
+                                None,
                             )
                             .is_ok(),
                         Err(_) => false,

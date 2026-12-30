@@ -24,6 +24,7 @@ fn by_voice(agent: &str, gate: Option<String>) -> Command {
         gate,
         mime: "audio/wav".to_owned(),
         data_b64: VOICE.to_owned(),
+        reply_to: None,
     }
 }
 
@@ -261,6 +262,7 @@ async fn a_voice_note_nobody_understands_leaves_the_gate_open() {
         gate: agent.gate_id(),
         mime: "audio/wav".to_owned(),
         data_b64: "no es audio".to_owned(),
+        reply_to: None,
     };
     assert!(world.agents(broken).await.is_err());
 }

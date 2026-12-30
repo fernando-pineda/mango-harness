@@ -2,9 +2,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use mh_i18n::Text;
 use mh_protocol::agents::{Agent, Command as AgentsCommand, Group, GroupMessage, GroupSender};
-use mh_protocol::{Command as Workspace, GroupId, UnixMs};
+use mh_protocol::{Command as Workspace, GroupId, MessageId, UnixMs};
 use rune::{
-    Align, El, GrowthSpec, Icon, ScrollSpec, Side, Tx, auto_grow, col, el, memo, row, spacer, text,
+    Align, El, GrowthSpec, Icon, Key, ScrollSpec, Side, Tx, auto_grow, col, el, icon, memo, row,
+    spacer, text,
 };
 
 use super::{
@@ -17,8 +18,8 @@ use crate::avatar;
 use crate::panel::{ProgressPopover, SubagentsPopover, bots, progress, texts as panel_texts};
 use crate::theme::Tokens;
 use crate::ui::{
-    self, ButtonSize, ChipColor, ContextEntry, LinkButton, LinkKind, MenuItem, body_regular,
-    context_menu, icons, mono, sans,
+    self, ButtonSize, ChipColor, CloseSize, ContextEntry, LinkButton, LinkKind, MenuItem,
+    body_regular, context_menu, icons, mono, sans,
 };
 
 const MAX_LINES: usize = 10;
@@ -139,6 +140,52 @@ pub fn stacked_avatars(s: &AppState, group: &Group, size: f32) -> El {
     stack
 }
 
+pub(crate) fn take_group_reply(s: &mut AppState, group_id: &str) -> Option<MessageId> {
+    let loading = !s.ready;
+    let exists = s.shell.group_reply(group_id).is_some_and(|reply_id| {
+        loading
+            || s.client
+                .state()
+                .agents
+                .groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .is_some_and(|g| g.messages.iter().any(|m| m.id == *reply_id))
+    });
+    let taken = s.shell.take_group_reply(group_id);
+    exists.then_some(taken).flatten()
+}
+
+pub(crate) fn clear_visible_group_reply(s: &mut AppState, group_id: &str) -> bool {
+    let Some(reply_id) = s.shell.group_reply(group_id).cloned() else {
+        return false;
+    };
+    let visible = !s.ready
+        || s.client
+            .state()
+            .agents
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .is_some_and(|g| g.messages.iter().any(|m| m.id == reply_id));
+    s.shell.clear_group_reply(group_id);
+    visible
+}
+
+fn set_group_reply_if_real(s: &mut AppState, group_id: &str, msg_id: &str) {
+    let is_real = s
+        .client
+        .state()
+        .agents
+        .groups
+        .iter()
+        .find(|g| g.id == group_id)
+        .is_some_and(|g| g.messages.iter().any(|m| m.id == msg_id));
+    if is_real {
+        s.shell.set_group_reply(group_id.to_owned(), msg_id.into());
+    }
+}
+
 fn send_group(s: &mut AppState, group_id: GroupId, tx: &mut Tx) {
     let target = attachments::ComposerTarget::Group(group_id.clone());
     let content = s.shell.group_composer(&group_id).text.trim().to_string();
@@ -150,11 +197,13 @@ fn send_group(s: &mut AppState, group_id: GroupId, tx: &mut Tx) {
     if content.is_empty() && attached.is_empty() {
         return;
     }
+    let reply_to = take_group_reply(s, &group_id);
     s.client
         .send(Workspace::Agents(AgentsCommand::SendGroupMessage {
             group: group_id.clone(),
             text: content,
             attachments: attached,
+            reply_to,
         }));
     s.shell.group_composers.remove(&group_id);
     s.shell.attachments.clear_staged(&target);
@@ -207,6 +256,167 @@ fn plain_text(msg: &GroupMessage) -> String {
     }
 }
 
+fn reply_snippet(msg: &GroupMessage) -> String {
+    let raw = plain_text(msg);
+    let cleaned = match &msg.sender {
+        GroupSender::Owner => raw,
+        GroupSender::Chief | GroupSender::Agent { .. } => ui::plain(&raw),
+    };
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn group_sender_name(s: &AppState, t: &Tokens, sender: &GroupSender) -> String {
+    match sender {
+        GroupSender::Owner => panel_texts::YOU.get(t.lang).to_owned(),
+        GroupSender::Chief => s.client.state().settings.chief.name.clone(),
+        GroupSender::Agent { name, .. } => name.clone(),
+    }
+}
+
+fn group_sender_label(s: &AppState, t: &Tokens, sender: &GroupSender) -> String {
+    match sender {
+        GroupSender::Owner => texts::REPLYING_TO_YOU.get(t.lang).to_owned(),
+        GroupSender::Chief => texts::replying_to(t.lang, &s.client.state().settings.chief.name),
+        GroupSender::Agent { name, .. } => texts::replying_to(t.lang, name),
+    }
+}
+
+fn group_sender_avatar(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    sender: &GroupSender,
+    size: f32,
+) -> El {
+    let state = s.client.state();
+    match sender {
+        GroupSender::Owner => el()
+            .size(size, size)
+            .radius(size / 2.0)
+            .fill(t.chip)
+            .center()
+            .child(icon(&icons::NAV_CHIEF, 10.0).color(t.text_2).a11y_hidden()),
+        GroupSender::Chief => avatar::chief(&state.settings.chief.avatar, size),
+        GroupSender::Agent { id, avatar: av, .. } => {
+            match state.agents.agents.iter().find(|a| a.id == *id) {
+                Some(a) if a.is_bot() => avatar::chief(&a.bot_avatar(), size),
+                Some(a) => avatar::deployed(a, &state.settings, size),
+                None => match av.fold_avatar() {
+                    Some(fold) => avatar::chief(&fold, size),
+                    None if group.is_bot_group => avatar::chief(
+                        &mh_protocol::settings::Avatar {
+                            expression: "neutral".into(),
+                            shape: av.shape.clone(),
+                            color: av.color.clone(),
+                        },
+                        size,
+                    ),
+                    None => avatar::agent(av, size),
+                },
+            }
+        }
+    }
+}
+
+fn reply_quote(
+    s: &AppState,
+    t: &Tokens,
+    group: &Group,
+    msg: &GroupMessage,
+    max_w: f32,
+) -> Option<El> {
+    let target_id = msg.reply_to.as_deref()?;
+    let target = group.messages.iter().find(|m| m.id == target_id)?;
+    let sender = group_sender_name(s, t, &target.sender);
+    let snippet = reply_snippet(target);
+    let mut line = row()
+        .key(format!("group-msg-{}-reply-quote", msg.id))
+        .max_w(max_w)
+        .min_w(0.0)
+        .center_y()
+        .gap(4.0)
+        .mb(3.0)
+        .child(icon(&icons::REPLY, 12.0).color(t.muted).a11y_hidden())
+        .child(text(sender).font(ui::caption_1_medium()).color(t.text_2));
+    if !snippet.is_empty() {
+        line = line.child(
+            text(snippet)
+                .font(ui::caption_1_regular())
+                .color(t.muted)
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    Some(line)
+}
+
+fn group_reply_strip(s: &AppState, t: &Tokens, group: &Group) -> Option<El> {
+    let id = s.shell.group_reply(&group.id)?;
+    let message = group.messages.iter().find(|m| m.id == *id);
+    let (label, av, snippet) = match message {
+        Some(msg) => (
+            group_sender_label(s, t, &msg.sender),
+            Some(group_sender_avatar(s, t, group, &msg.sender, 16.0)),
+            Some(reply_snippet(msg)).filter(|s| !s.is_empty()),
+        ),
+        None if s.ready => return None,
+        None => (texts::REPLYING.get(t.lang).to_owned(), None, None),
+    };
+    let gid = group.id.clone();
+    Some(
+        row()
+            .key("group-reply-strip")
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .mt(4.0)
+            .mb(8.0)
+            .ml(6.0)
+            .pl(10.0)
+            .pr(6.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], t.board.border_button_hover)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(6.0)
+                            .min_w(0.0)
+                            .children(av.map(|a| a.key("reply-avatar")))
+                            .child(
+                                text(label)
+                                    .key("reply-label")
+                                    .font(ui::body_2_medium())
+                                    .color(t.board.text_primary)
+                                    .truncate(),
+                            ),
+                    )
+                    .children(snippet.map(|snippet| {
+                        text(snippet)
+                            .font(ui::body_2_regular())
+                            .color(t.board.text_secondary)
+                            .truncate()
+                    })),
+            )
+            .child(
+                ui::close_button(
+                    t,
+                    "group-reply-close",
+                    texts::CANCEL_REPLY.get(t.lang),
+                    CloseSize::Xs,
+                )
+                .help(texts::CANCEL_REPLY.get(t.lang))
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.shell.clear_group_reply(&gid);
+                    tx.focus(GROUP_COMPOSER, false);
+                }),
+            ),
+    )
+}
+
 fn failure(t: &Tokens, msg: &GroupMessage, max_w: f32) -> Option<El> {
     let error = msg.error.as_ref()?;
     Some(
@@ -246,6 +456,8 @@ fn message_actions(s: &AppState, t: &Tokens, group_id: &str, msg: &GroupMessage)
     let content = plain_text(msg);
     let copied = content.clone();
     let gid_reuse = group_id.to_owned();
+    let gid_reply = group_id.to_owned();
+    let id_reply = id.clone();
     let more = id.clone();
     let more_key = format!("group-msg-{id}-more");
     let mut trigger = ui::icon_button(
@@ -283,8 +495,12 @@ fn message_actions(s: &AppState, t: &Tokens, group_id: &str, msg: &GroupMessage)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| copy_text(s, copied.clone(), tx)),
         )
         .child(
-            action(t, id, "reply", texts::REPLY, &icons::REPLY)
-                .on_press(|_: &mut AppState, tx: &mut Tx| tx.focus(GROUP_COMPOSER, false)),
+            action(t, id, "reply", texts::REPLY, &icons::REPLY).on_press(
+                move |s: &mut AppState, tx: &mut Tx| {
+                    set_group_reply_if_real(s, &gid_reply, &id_reply);
+                    tx.focus(GROUP_COMPOSER, false);
+                },
+            ),
         )
         .child(trigger)
 }
@@ -391,6 +607,34 @@ fn group_message_hash(
     msg.id.hash(&mut h);
     msg.text.hash(&mut h);
     msg.error.hash(&mut h);
+    msg.reply_to.hash(&mut h);
+    if let Some(target_id) = msg.reply_to.as_deref()
+        && let Some(target) = group.messages.iter().find(|m| m.id == target_id)
+    {
+        true.hash(&mut h);
+        target.id.hash(&mut h);
+        target.text.hash(&mut h);
+        target.error.hash(&mut h);
+        target.attachments.len().hash(&mut h);
+        for a in &target.attachments {
+            a.id.hash(&mut h);
+            a.name.hash(&mut h);
+        }
+        match &target.sender {
+            GroupSender::Owner => 0u8.hash(&mut h),
+            GroupSender::Chief => {
+                1u8.hash(&mut h);
+                state.settings.chief.name.hash(&mut h);
+            }
+            GroupSender::Agent { id, name, .. } => {
+                2u8.hash(&mut h);
+                id.hash(&mut h);
+                name.hash(&mut h);
+            }
+        }
+    } else {
+        false.hash(&mut h);
+    }
     if let Some(notice) = &msg.scheduled_run {
         notice.task_id.hash(&mut h);
         notice.task_name.hash(&mut h);
@@ -542,6 +786,7 @@ fn build_group_row(
         let copy_body = plain.clone();
         let reuse_gid = group.id.clone();
         let reuse_body = msg.text.clone();
+        let reply_msg_id = msg.id.clone();
         let mut item = col()
             .key(format!("group-msg-{}", msg.id))
             .role("listitem")
@@ -560,10 +805,14 @@ fn build_group_row(
                 let text_to_copy = copy_body.clone();
                 let text_to_reuse = reuse_body.clone();
                 let gid = reuse_gid.clone();
+                let reply_id = reply_msg_id.clone();
                 let entries = vec![
                     ContextEntry::item("copy", texts::COPY.get(lang))
                         .icon(&icons::COPY)
                         .symbol("doc.on.doc"),
+                    ContextEntry::item("reply", texts::REPLY.get(lang))
+                        .icon(&icons::REPLY)
+                        .symbol("arrowshape.turn.up.left"),
                     ContextEntry::item("reuse", texts::REUSE.get(lang))
                         .icon(&icons::REPLY)
                         .symbol("arrowshape.turn.up.left"),
@@ -574,6 +823,10 @@ fn build_group_row(
                     entries,
                     move |s, picked, tx| match picked {
                         "copy" => copy_text(s, text_to_copy.clone(), tx),
+                        "reply" => {
+                            set_group_reply_if_real(s, &gid, &reply_id);
+                            tx.focus(GROUP_COMPOSER, false);
+                        }
                         "reuse" => {
                             composer::add_below(s.shell.group_composer_mut(&gid), &text_to_reuse);
                             tx.focus(GROUP_COMPOSER, false);
@@ -598,11 +851,20 @@ fn build_group_row(
                         .child(mentions::render_owner_text(s, t, &msg.text))
                 });
                 item.items_end()
-                    .child(col().items_end().gap(6.0).children(media).children(bubble))
+                    .children(reply_quote(s, t, group, msg, content_w * 0.82))
+                    .child(
+                        col()
+                            .key("owner-body")
+                            .items_end()
+                            .gap(6.0)
+                            .children(media)
+                            .children(bubble),
+                    )
                     .children(failure(t, msg, prose_w))
-                    .child(actions_slot(shown, || {
-                        message_actions(s, t, &group.id, msg).pr(1.0)
-                    }))
+                    .child(
+                        actions_slot(shown, || message_actions(s, t, &group.id, msg).pr(1.0))
+                            .key("actions"),
+                    )
             }
             GroupSender::Chief => {
                 let media = (!msg.attachments.is_empty()).then(|| {
@@ -611,30 +873,38 @@ fn build_group_row(
                 let body = (!msg.text.is_empty() || writing || msg.attachments.is_empty())
                     .then(|| mentions::render_prose(s, t, &msg.text, writing, prose_w));
                 item.items_start()
+                    .children(reply_quote(s, t, group, msg, content_w * 0.82))
                     .child(
-                        row()
-                            .h(21.0)
-                            .center_y()
-                            .gap(5.0)
-                            .mb(2.0)
-                            .child(avatar::chief_live(
-                                &state.settings.chief.avatar,
-                                20.0,
-                                &s.avatar_live,
-                                animated,
-                            ))
+                        col()
+                            .key("msg-body")
+                            .w_full()
+                            .items_start()
                             .child(
-                                text(state.settings.chief.name.clone())
-                                    .font(sans(11.5, 600.0, 20.0, -0.004))
-                                    .color(t.text_2),
-                            ),
+                                row()
+                                    .h(21.0)
+                                    .center_y()
+                                    .gap(5.0)
+                                    .mb(2.0)
+                                    .child(avatar::chief_live(
+                                        &state.settings.chief.avatar,
+                                        20.0,
+                                        &s.avatar_live,
+                                        animated,
+                                    ))
+                                    .child(
+                                        text(state.settings.chief.name.clone())
+                                            .font(sans(11.5, 600.0, 20.0, -0.004))
+                                            .color(t.text_2),
+                                    ),
+                            )
+                            .children(media)
+                            .children(body),
                     )
-                    .children(media)
-                    .children(body)
                     .children(failure(t, msg, prose_w))
-                    .child(actions_slot(shown, || {
-                        message_actions(s, t, &group.id, msg)
-                    }))
+                    .child(
+                        actions_slot(shown, || message_actions(s, t, &group.id, msg))
+                            .key("actions"),
+                    )
             }
             GroupSender::Agent {
                 id,
@@ -674,46 +944,56 @@ fn build_group_row(
                 let body = (!msg.text.is_empty() || msg.attachments.is_empty())
                     .then(|| mentions::render_prose(s, t, &msg.text, false, prose_w));
                 item.items_start()
+                    .children(reply_quote(s, t, group, msg, content_w * 0.82))
                     .child(
-                        row()
-                            .h(21.0)
-                            .center_y()
-                            .gap(6.0)
-                            .mb(2.0)
-                            .child(av_el)
+                        col()
+                            .key("msg-body")
+                            .w_full()
+                            .items_start()
                             .child(
-                                text(name.clone())
-                                    .font(sans(11.5, 600.0, 20.0, -0.004))
-                                    .color(t.text_2),
-                            )
-                            .children(is_sup.then(|| {
-                                el().h(17.0)
-                                    .px(5.0)
-                                    .radius(5.0)
-                                    .fill(t.chip)
-                                    .center()
+                                row()
+                                    .h(21.0)
+                                    .center_y()
+                                    .gap(6.0)
+                                    .mb(2.0)
+                                    .child(av_el)
                                     .child(
-                                        text(bots::texts::SUPERVISES.get(t.lang))
-                                            .font(sans(10.0, 500.0, 13.0, 0.0))
-                                            .color(t.blue),
+                                        text(name.clone())
+                                            .font(sans(11.5, 600.0, 20.0, -0.004))
+                                            .color(t.text_2),
                                     )
-                            }))
-                            .children((!group.is_bot_group && !folder.is_empty()).then(|| {
-                                text(folder.clone())
-                                    .font(mono(10.0, 400.0, 14.0, -0.02))
-                                    .color(t.chip_text)
-                                    .px(5.0)
-                                    .py(1.0)
-                                    .radius(4.0)
-                                    .fill(t.chip)
-                            })),
+                                    .children(is_sup.then(|| {
+                                        el().h(17.0)
+                                            .px(5.0)
+                                            .radius(5.0)
+                                            .fill(t.chip)
+                                            .center()
+                                            .child(
+                                                text(bots::texts::SUPERVISES.get(t.lang))
+                                                    .font(sans(10.0, 500.0, 13.0, 0.0))
+                                                    .color(t.blue),
+                                            )
+                                    }))
+                                    .children((!group.is_bot_group && !folder.is_empty()).then(
+                                        || {
+                                            text(folder.clone())
+                                                .font(mono(10.0, 400.0, 14.0, -0.02))
+                                                .color(t.chip_text)
+                                                .px(5.0)
+                                                .py(1.0)
+                                                .radius(4.0)
+                                                .fill(t.chip)
+                                        },
+                                    )),
+                            )
+                            .children(media)
+                            .children(body),
                     )
-                    .children(media)
-                    .children(body)
                     .children(failure(t, msg, prose_w))
-                    .child(actions_slot(shown, || {
-                        message_actions(s, t, &group.id, msg)
-                    }))
+                    .child(
+                        actions_slot(shown, || message_actions(s, t, &group.id, msg))
+                            .key("actions"),
+                    )
             }
         };
         let row_el = item.focus_selected(last);
@@ -1045,6 +1325,7 @@ pub(crate) fn embedded_chat(
     let target = attachments::ComposerTarget::Group(group.id.clone());
     let rec_target = RecordingTarget::Group(group.id.clone());
     let gid_edit_input = group.id.clone();
+    let gid_esc = group.id.clone();
     let target_paste = target.clone();
     let target_add = target.clone();
     let target_drop = target.clone();
@@ -1056,14 +1337,19 @@ pub(crate) fn embedded_chat(
     let p_key = picker_target.clone();
     let p_focus = picker_target.clone();
 
+    let reply_strip = group_reply_strip(s, t, group);
     let mut composer = if let Some(active) = recording::active_for(s, &rec_target) {
-        ui::composer_card(t).key("group-composer").child(
-            col()
-                .pt(2.0)
-                .gap(16.0)
-                .child(recording::strip(t, active))
-                .child(recording::footer(t)),
-        )
+        ui::composer_card(t)
+            .key("group-composer")
+            .children(reply_strip)
+            .child(
+                col()
+                    .key("group-composer-body")
+                    .pt(2.0)
+                    .gap(16.0)
+                    .child(recording::strip(t, active))
+                    .child(recording::footer(t)),
+            )
     } else {
         let edit_state = s.shell.group_composer(&group.id);
         let prompt = ui::input(
@@ -1090,7 +1376,10 @@ pub(crate) fn embedded_chat(
             picker::follow_caret_for(s, p_caret.clone())
         })
         .on_input_key(move |s: &mut AppState, ev, tx: &mut Tx| {
-            picker::on_key_for(s, &p_key, ev, tx)
+            if picker::on_key_for(s, &p_key, ev, tx) {
+                return true;
+            }
+            ev.key == Key::Escape && clear_visible_group_reply(s, &gid_esc)
         })
         .on_focus_change(move |s: &mut AppState, _, tx: &mut Tx| {
             picker::follow_focus_for(s, p_focus.clone(), tx)
@@ -1098,67 +1387,75 @@ pub(crate) fn embedded_chat(
         .on_submit(move |s: &mut AppState, tx: &mut Tx| send_group(s, gid_send.clone(), tx));
         let prompt = ui::with_tokens(t, prompt, edit_state);
 
-        ui::composer_card(t).key("group-composer").child(
-            col()
-                .pt(2.0)
-                .gap(16.0)
-                .children(attachments::composer_strip_for(s, t, &target))
-                .child(
-                    row()
-                        .w_full()
-                        .px(4.0)
-                        .child(auto_grow(prompt, 1, MAX_LINES)),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            ui::composer_add(
-                                t,
-                                "group-composer-add",
-                                texts::ATTACH_FILES.get(t.lang),
-                            )
-                            .on_press(
-                                move |s: &mut AppState, tx: &mut Tx| {
-                                    attachments::pick_files_for(target_add.clone(), s, tx);
-                                },
-                            ),
-                        )
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(6.0)
-                                .child(
-                                    ui::composer_mic(
-                                        t,
-                                        "group-composer-mic",
-                                        texts::SEND_AUDIO.get(t.lang),
-                                    )
-                                    .on_press(
-                                        move |s: &mut AppState, tx: &mut Tx| {
-                                            recording::start_for(rec_target_start.clone(), s, tx);
-                                        },
-                                    ),
+        ui::composer_card(t)
+            .key("group-composer")
+            .children(reply_strip)
+            .child(
+                col()
+                    .key("group-composer-body")
+                    .pt(2.0)
+                    .gap(16.0)
+                    .children(attachments::composer_strip_for(s, t, &target))
+                    .child(
+                        row()
+                            .w_full()
+                            .px(4.0)
+                            .child(auto_grow(prompt, 1, MAX_LINES)),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .justify_between()
+                            .gap(8.0)
+                            .child(
+                                ui::composer_add(
+                                    t,
+                                    "group-composer-add",
+                                    texts::ATTACH_FILES.get(t.lang),
                                 )
-                                .child(
-                                    ui::composer_send(
-                                        t,
-                                        "group-composer-send",
-                                        texts::SEND_MESSAGE.get(t.lang),
-                                        false,
-                                    )
-                                    .on_press(
-                                        move |s: &mut AppState, tx: &mut Tx| {
-                                            send_group(s, gid_btn.clone(), tx)
-                                        },
-                                    ),
+                                .on_press(
+                                    move |s: &mut AppState, tx: &mut Tx| {
+                                        attachments::pick_files_for(target_add.clone(), s, tx);
+                                    },
                                 ),
-                        ),
-                ),
-        )
+                            )
+                            .child(
+                                row()
+                                    .center_y()
+                                    .gap(6.0)
+                                    .child(
+                                        ui::composer_mic(
+                                            t,
+                                            "group-composer-mic",
+                                            texts::SEND_AUDIO.get(t.lang),
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState, tx: &mut Tx| {
+                                                recording::start_for(
+                                                    rec_target_start.clone(),
+                                                    s,
+                                                    tx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        ui::composer_send(
+                                            t,
+                                            "group-composer-send",
+                                            texts::SEND_MESSAGE.get(t.lang),
+                                            false,
+                                        )
+                                        .on_press(
+                                            move |s: &mut AppState, tx: &mut Tx| {
+                                                send_group(s, gid_btn.clone(), tx)
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    ),
+            )
     };
     if let Some(open) = s
         .shell

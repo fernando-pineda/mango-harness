@@ -394,11 +394,19 @@ pub fn chat_message_bytes(m: &crate::chat::Message) -> usize {
 }
 
 pub fn agent_message_bytes(m: &crate::agents::AgentMessage) -> usize {
-    m.text.len() + m.error.as_deref().map_or(0, str::len) + m.attachments.len() * 128 + 128
+    m.text.len()
+        + m.error.as_deref().map_or(0, str::len)
+        + m.reply_to.as_deref().map_or(0, str::len)
+        + m.attachments.len() * 128
+        + 128
 }
 
 pub fn group_message_bytes(m: &crate::agents::GroupMessage) -> usize {
-    m.text.len() + m.error.as_deref().map_or(0, str::len) + m.attachments.len() * 128 + 160
+    m.text.len()
+        + m.error.as_deref().map_or(0, str::len)
+        + m.reply_to.as_deref().map_or(0, str::len)
+        + m.attachments.len() * 128
+        + 160
 }
 
 pub fn bound_agent_for_wire(agent: &mut Agent) {
@@ -620,6 +628,7 @@ mod tests {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         }
     }
 
@@ -632,6 +641,7 @@ mod tests {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            reply_to: None,
         }
     }
 

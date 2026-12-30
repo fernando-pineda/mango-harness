@@ -2050,6 +2050,10 @@ fn main_pane(
         ),
     };
 
+    let escape_target = match target {
+        ActiveTarget::Bot(bot) => (true, bot.id.clone()),
+        ActiveTarget::Group(group) => (false, group.id.clone()),
+    };
     workspace_card(
         s,
         t,
@@ -2059,6 +2063,13 @@ fn main_pane(
             .min_w(0.0)
             .h_full()
             .min_h(0.0)
+            .on_escape(move |s: &mut AppState, _| {
+                if escape_target.0 {
+                    drawer::clear_visible_agent_reply(s, &escape_target.1);
+                } else {
+                    group_chat::clear_visible_group_reply(s, &escape_target.1);
+                }
+            })
             .children(offline_banner)
             .child(header)
             .child(body),

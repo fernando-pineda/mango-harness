@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use mh_client::Failure;
 use mh_i18n::Lang;
 use mh_protocol::agents::Command as AgentCommand;
-use mh_protocol::{AgentId, Command, GroupId};
+use mh_protocol::{AgentId, Command, GroupId, MessageId};
 use rune::{Cx, El, TextEdit, Tx, el};
 
 use crate::app::AppState;
@@ -56,6 +56,7 @@ pub struct PanelState {
     pub(crate) demo_steps: HashMap<AgentId, Vec<crate::ui::ProgressStep>>,
     pub(crate) demo_task_cards: HashMap<AgentId, Vec<agent_cards::AgentCard>>,
     pub(crate) agent_composers: HashMap<AgentId, TextEdit>,
+    pub(crate) agent_replies: HashMap<AgentId, MessageId>,
     empty_composer: TextEdit,
     pub(crate) bots: bots::BotsState,
     hovered_message: Option<String>,
@@ -77,6 +78,22 @@ impl PanelState {
 
     pub(crate) fn agent_composer_mut(&mut self, id: &str) -> &mut TextEdit {
         self.agent_composers.entry(id.to_owned()).or_default()
+    }
+
+    pub(crate) fn agent_reply(&self, id: &str) -> Option<&MessageId> {
+        self.agent_replies.get(id)
+    }
+
+    pub(crate) fn set_agent_reply(&mut self, agent: AgentId, message: MessageId) {
+        self.agent_replies.insert(agent, message);
+    }
+
+    pub(crate) fn clear_agent_reply(&mut self, agent: &str) -> bool {
+        self.agent_replies.remove(agent).is_some()
+    }
+
+    pub(crate) fn take_agent_reply(&mut self, agent: &str) -> Option<MessageId> {
+        self.agent_replies.remove(agent)
     }
 
     fn hover_agent_message(&mut self, id: &str, inside: bool) {
@@ -197,6 +214,7 @@ pub fn restore(s: &mut AppState, failure: &Failure) {
         agent,
         text,
         attachments,
+        reply_to,
     }) = &failure.command
     {
         crate::shell::composer::add_above(s.panel.agent_composer_mut(agent), text);
@@ -204,6 +222,11 @@ pub fn restore(s: &mut AppState, failure: &Failure) {
             crate::shell::attachments::ComposerTarget::Agent(agent.clone()),
             attachments.clone(),
         );
+        if let Some(reply_id) = reply_to
+            && s.panel.agent_reply(agent).is_none()
+        {
+            s.panel.set_agent_reply(agent.clone(), reply_id.clone());
+        }
     }
 }
 
@@ -271,6 +294,7 @@ pub mod scenes {
                         at: mh_fixtures::NOW_MS - 120_000,
                         attachments: Vec::new(),
                         error: None,
+                        reply_to: None,
                         scheduled_run: None,
                         agent_completion: None,
                     }];

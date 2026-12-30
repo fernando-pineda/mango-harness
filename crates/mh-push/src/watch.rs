@@ -816,6 +816,7 @@ mod tests {
             error: error.map(ToOwned::to_owned),
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         }
     }
 
@@ -833,6 +834,7 @@ mod tests {
             attachments: Vec::new(),
             error: None,
             scheduled_run: None,
+            reply_to: None,
         }
     }
 
@@ -1370,6 +1372,7 @@ mod tests {
                     at: NOW + 1,
                     status: RunStatus::Running,
                 }),
+                reply_to: None,
             }),
         });
         state.apply(&run_notice);
@@ -1634,6 +1637,7 @@ mod tests {
                 status: RunStatus::Done,
             }),
             agent_completion: None,
+            reply_to: None,
         });
         state.agents.agents.push(ops.clone());
 
@@ -1662,6 +1666,7 @@ mod tests {
                     summary: "All good.".into(),
                     at: NOW + 1,
                 }),
+                reply_to: None,
             }),
         });
         state.apply(&notice_event);

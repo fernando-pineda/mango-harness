@@ -19,6 +19,7 @@ struct BotChatBody: View {
     var onOpenBotLearning: ((Learning.Store) -> Void)? = nil
 
     @State private var draft = ""
+    @State private var replyingTo: String?
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
     @State private var isPhotoPickerOpen = false
     @State private var isFileImporterOpen = false
@@ -104,8 +105,16 @@ struct BotChatBody: View {
         }
     }
 
+    private var activeReplyMessage: Agents.Message? {
+        guard let id = replyingTo else { return nil }
+        return agent.messages.first { $0.id == id }
+    }
+
     private func botConversation(_ agent: Agents.Agent) -> some View {
         let messages = agent.messages
+        let messagesByID = Dictionary(
+            messages.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest })
         let lastMessage = messages.last
         let lastItemId = lastMessage?.id
         let lastAgentId = messages.last(where: { $0.sender == .agent })?.id
@@ -167,7 +176,13 @@ struct BotChatBody: View {
                             } else {
                                 BotMessageRow(
                                     message: message,
+                                    agent: agent,
+                                    quotedMessage: message.replyTo.flatMap { messagesByID[$0] },
                                     isArriving: agent.isActive && message.id == lastAgentId,
+                                    onReply: {
+                                        replyingTo = message.id
+                                        focus = .message
+                                    },
                                     onCopy: { text in
                                         UIPasteboard.general.string = text
                                         app.notify("Copied")
@@ -368,6 +383,20 @@ struct BotChatBody: View {
                 .padding(.horizontal, 4)
             }
 
+            if let replyTarget = activeReplyMessage {
+                agentReplyStrip(for: replyTarget, agent: agent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Board.backgroundSecondaryDefault,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Board.borderButtonDefault, lineWidth: 1)
+                    }
+            }
+
             if recorder.isRecording {
                 BoardComposerCard(isActive: true) {
                     RecordingBar(recorder: recorder) {
@@ -532,8 +561,46 @@ struct BotChatBody: View {
         .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 10)
+        .onKeyPress(.escape) {
+            guard activeReplyMessage != nil else { return .ignored }
+            replyingTo = nil
+            return .handled
+        }
         .animation(.easeOut(duration: 0.16), value: isPickerOpen)
         .animation(.easeOut(duration: 0.16), value: isBotLearningOpen)
+        .animation(.easeOut(duration: 0.16), value: activeReplyMessage?.id)
+    }
+
+    private func agentReplyStrip(
+        for message: Agents.Message, agent: Agents.Agent
+    ) -> some View {
+        let isSelf = message.sender == .owner
+        let senderName: String =
+            switch message.sender {
+            case .owner: ""
+            case .chief: client.workspace.settings.chief.displayName
+            case .agent: agent.name
+            }
+        let snippet = chatReplySnippet(
+            text: message.text,
+            error: message.error,
+            attachments: message.attachments,
+            stripMarkdown: !isSelf)
+        return ChatReplyComposerStrip(
+            isSelf: isSelf,
+            senderName: senderName,
+            snippet: snippet,
+            onCancel: { replyingTo = nil }
+        ) {
+            switch message.sender {
+            case .owner:
+                OwnerReplyAvatar()
+            case .chief:
+                ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 16)
+            case .agent:
+                ChiefAvatar(avatar: agent.botAvatar, size: 16)
+            }
+        }
     }
 
     private func draftChanged(from old: String, to new: String) {
@@ -581,14 +648,20 @@ struct BotChatBody: View {
             focus = .message
             return
         }
+        let sentReplyTo = activeReplyMessage?.id
         isSending = true
         Task {
             if await app.attempt(
-                .agents(.sendMessage(agent: agent.id, text: text, attachments: ready)))
+                .agents(
+                    .sendMessage(
+                        agent: agent.id, text: text, attachments: ready, replyTo: sentReplyTo)))
             {
                 if draft == sentDraft {
                     draft = ""
                     isPickerOpen = false
+                }
+                if replyingTo == sentReplyTo || activeReplyMessage == nil {
+                    replyingTo = nil
                 }
                 stagedAttachments.removeAll { sentAttachmentIds.contains($0.id) }
                 scrollToBottomTrigger += 1
@@ -612,14 +685,19 @@ struct BotChatBody: View {
 
     private func retryPendingAudio(to agent: Agents.Agent) {
         guard let pending = pendingAudio, !isSending else { return }
+        let sentReplyTo = activeReplyMessage?.id
         isSending = true
         Task {
             if await app.attempt(
                 .agents(
                     .requestChangesAudio(
-                        agent: agent.id, gate: nil, mime: pending.mime, dataB64: pending.dataB64)))
+                        agent: agent.id, gate: nil, mime: pending.mime, dataB64: pending.dataB64,
+                        replyTo: sentReplyTo)))
             {
                 pendingAudio = nil
+                if replyingTo == sentReplyTo || activeReplyMessage == nil {
+                    replyingTo = nil
+                }
                 scrollToBottomTrigger += 1
             }
             isSending = false
@@ -682,11 +760,124 @@ struct BotChatBody: View {
     }
 }
 
+func chatReplySnippet(
+    text: String,
+    error: String?,
+    attachments: [Chat.Attachment],
+    stripMarkdown: Bool
+) -> String {
+    let raw: String
+    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        raw = stripMarkdown ? Markdown.plain(text) : text
+    } else if let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        raw = error
+    } else {
+        raw = attachments.map(\.name).joined(separator: ", ")
+    }
+    return raw
+        .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+        .joined(separator: " ")
+}
+
+struct OwnerReplyAvatar: View {
+    var body: some View {
+        Image(systemName: "person.fill")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(Board.foregroundIconSecondary)
+            .frame(width: 16, height: 16)
+            .background(Board.backgroundTertiaryDefault, in: .circle)
+    }
+}
+
+struct ChatReplyQuote: View {
+    let isSelf: Bool
+    let senderName: String
+    let snippet: String
+    var alignment: HorizontalAlignment = .leading
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Icon("reply", 12)
+            if isSelf {
+                Text("You")
+                    .type(12.5, .medium)
+                    .lineLimit(1)
+            } else if !senderName.isEmpty {
+                Text(verbatim: senderName)
+                    .type(12.5, .medium)
+                    .lineLimit(1)
+            }
+            if !snippet.isEmpty {
+                Text(verbatim: snippet)
+                    .type(12.5)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .foregroundStyle(Theme.muted)
+        .frame(maxWidth: 280, alignment: alignment == .trailing ? .trailing : .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ChatReplyComposerStrip<Avatar: View>: View {
+    let isSelf: Bool
+    let senderName: String
+    let snippet: String
+    let onCancel: () -> Void
+    @ViewBuilder let avatar: Avatar
+
+    var body: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Board.borderButtonHover)
+                .frame(width: 2, height: 28)
+                .accessibilityHidden(true)
+            avatar
+                .frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                if isSelf {
+                    Text("Replying to yourself")
+                        .boardFont(.caption1Medium)
+                        .foregroundStyle(Board.textPrimary)
+                        .lineLimit(1)
+                } else {
+                    Text("Replying to \(senderName)")
+                        .boardFont(.caption1Medium)
+                        .foregroundStyle(Board.textPrimary)
+                        .lineLimit(1)
+                }
+                if !snippet.isEmpty {
+                    Text(verbatim: snippet)
+                        .boardFont(.caption1Regular)
+                        .foregroundStyle(Board.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 0)
+            BoardCloseButton(size: .xs, label: "Cancel reply", action: onCancel)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
 private struct BotMessageRow: View {
+    @Environment(SyncClient.self) private var client
     let message: Agents.Message
+    let agent: Agents.Agent
+    let quotedMessage: Agents.Message?
     let isArriving: Bool
+    let onReply: () -> Void
     let onCopy: (String) -> Void
     let onReuse: (String) -> Void
+
+    private var copyAsQuote: String {
+        copyText.split(
+            separator: "\n", omittingEmptySubsequences: false
+        ).map { "> \($0)" }.joined(separator: "\n")
+    }
 
     private var copyText: String {
         if !message.text.isEmpty { return message.text }
@@ -699,6 +890,9 @@ private struct BotMessageRow: View {
             switch message.sender {
             case .owner:
                 VStack(alignment: .trailing, spacing: 6) {
+                    if let quoted = quotedMessage {
+                        replyQuote(for: quoted, alignment: .trailing)
+                    }
                     if !message.attachments.isEmpty {
                         ChatAttachmentsView(
                             attachments: message.attachments, alignment: .trailing)
@@ -711,6 +905,9 @@ private struct BotMessageRow: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             case .chief, .agent:
                 VStack(alignment: .leading, spacing: 6) {
+                    if let quoted = quotedMessage {
+                        replyQuote(for: quoted, alignment: .leading)
+                    }
                     if !message.attachments.isEmpty {
                         ChatAttachmentsView(
                             attachments: message.attachments, alignment: .leading)
@@ -727,15 +924,40 @@ private struct BotMessageRow: View {
         }
         .contentShape(.rect)
         .contextMenu {
+            Button("Reply", action: onReply)
             Button("Copy") { onCopy(copyText) }
-            Button("Copy as quote") {
-                let quoted = copyText.split(
-                    separator: "\n", omittingEmptySubsequences: false
-                ).map { "> \($0)" }.joined(separator: "\n")
-                onCopy(quoted)
-            }
+            Button("Copy as quote") { onCopy(copyAsQuote) }
             Button("Reuse") { onReuse(copyText) }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityActions {
+            Button("Reply", action: onReply)
+            Button("Copy") { onCopy(copyText) }
+            Button("Copy as quote") { onCopy(copyAsQuote) }
+            Button("Reuse") { onReuse(copyText) }
+        }
+    }
+
+    private func replyQuote(
+        for quoted: Agents.Message, alignment: HorizontalAlignment
+    ) -> some View {
+        let isSelf = quoted.sender == .owner
+        let senderName: String =
+            switch quoted.sender {
+            case .owner: ""
+            case .chief: client.workspace.settings.chief.displayName
+            case .agent: agent.name
+            }
+        let snippet = chatReplySnippet(
+            text: quoted.text,
+            error: quoted.error,
+            attachments: quoted.attachments,
+            stripMarkdown: !isSelf)
+        return ChatReplyQuote(
+            isSelf: isSelf,
+            senderName: senderName,
+            snippet: snippet,
+            alignment: alignment)
     }
 }
 

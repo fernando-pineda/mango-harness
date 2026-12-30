@@ -626,6 +626,7 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
                     path: "/v1/chat/attachments/a-pdf.pdf".into(),
                 }],
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
                 agent_completion: None,
             });
@@ -700,7 +701,7 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
     assert!(!ui.shows("composer-attachments"));
     assert!(ui.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::SendMessage { agent, text, attachments })
+        Command::Agents(AgentCommand::SendMessage { agent, text, attachments, .. })
             if agent == "bot-sol" && text.is_empty() && attachments.len() == 1 && attachments[0].name == "chart.png"
     )));
 
@@ -725,7 +726,7 @@ fn bot_chat_supports_attachments_voice_and_progress_indicator() {
     assert!(!ui.shows("rec-strip"));
     assert!(ui.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::RequestChangesAudio { agent, gate: None, mime, data_b64 })
+        Command::Agents(AgentCommand::RequestChangesAudio { agent, gate: None, mime, data_b64, .. })
             if agent == "bot-sol" && mime == "audio/wav" && !data_b64.is_empty()
     )));
 }
@@ -782,6 +783,7 @@ fn bot_group_chat_supports_attachments_voice_and_progress_indicator() {
                     path: "/v1/chat/attachments/g-pdf.pdf".into(),
                 }],
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
             });
         });
@@ -813,7 +815,7 @@ fn bot_group_chat_supports_attachments_voice_and_progress_indicator() {
     assert!(!ui.shows("composer-attachments"));
     assert!(ui.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::SendGroupMessage { group, text, attachments })
+        Command::Agents(AgentCommand::SendGroupMessage { group, text, attachments, .. })
             if group == "bot-group-growth"
                 && text.is_empty()
                 && attachments.len() == 1
@@ -839,7 +841,7 @@ fn bot_group_chat_supports_attachments_voice_and_progress_indicator() {
     assert!(!ui.shows("rec-strip"));
     assert!(ui.sent().iter().any(|cmd| matches!(
         cmd,
-        Command::Agents(AgentCommand::SendGroupAudio { group, mime, data_b64 })
+        Command::Agents(AgentCommand::SendGroupAudio { group, mime, data_b64, .. })
             if group == "bot-group-growth" && mime == "audio/wav" && !data_b64.is_empty()
     )));
 }
@@ -905,6 +907,7 @@ fn bot_working_visibility_and_failed_voice_restore_stay_scoped_to_visible_chat()
                 group: "bot-group-growth".into(),
                 mime: "audio/wav".into(),
                 data_b64: wav_b64.clone(),
+                reply_to: None,
             }),
         );
         recording::poll(s, tx);
@@ -1174,6 +1177,7 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
                     at: 1000,
                     attachments: Vec::new(),
                     error: None,
+                    reply_to: None,
                     scheduled_run: None,
                     agent_completion: Some(AgentCompletionNotice {
                         agent_id: "nori-1".into(),
@@ -1195,6 +1199,7 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
                     at: 2000,
                     attachments: Vec::new(),
                     error: None,
+                    reply_to: None,
                     scheduled_run: None,
                     agent_completion: Some(AgentCompletionNotice {
                         agent_id: "milo-1".into(),
@@ -1231,6 +1236,7 @@ fn bot_chat_renders_agent_completion_notices_cleanly_in_en_and_es() {
                             summary: "Timeout".into(),
                             at: 2100,
                         }),
+                        reply_to: None,
                     });
                 }
             });
@@ -1636,6 +1642,7 @@ fn bot_chat_renders_inline_video_player_and_handles_playback_controls_and_errors
                     path: "/v1/chat/attachments/bot-vid-1.mp4".into(),
                 }],
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,
@@ -1687,4 +1694,380 @@ fn bot_chat_renders_inline_video_player_and_handles_playback_controls_and_errors
         active_or_failed,
         "clicking play on bot file:// video must mount player controls or visible error state"
     );
+}
+
+fn hover_key(ui: &mut Harness, key: &str) {
+    let (x, y) = ui.0.find(key).unwrap_or_else(|| panic!("{key}"));
+    ui.0.pointer_move(x, y);
+    ui.0.frame(1.0);
+    ui.0.settle_all();
+    ui.0.frame(1.0);
+}
+
+#[test]
+fn bot_chat_reply_strip_escape_send_quote_and_localization() {
+    use mh_protocol::agents::{AgentMessage, AgentMessageSender};
+
+    let mut ui = Harness::new(|s| {
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+        s.edit_offline(|w| {
+            let sol = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .unwrap();
+            sol.messages.push(AgentMessage {
+                id: "sol-1".into(),
+                sender: AgentMessageSender::Agent,
+                text: "**Weekly** CPA recap".into(),
+                at: 100,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+                agent_completion: None,
+            });
+            sol.messages.push(AgentMessage {
+                id: "own-1".into(),
+                sender: AgentMessageSender::Owner,
+                text: "Keep watching ROAS".into(),
+                at: 200,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+                agent_completion: None,
+            });
+        });
+    });
+
+    // Click Reply on bot message -> shows strip with stripped snippet, focuses composer
+    hover_key(&mut ui, "agent-msg-sol-1");
+    ui.click("agent-msg-sol-1-reply");
+    assert!(ui.shows("agent-reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
+    let labels = ui.labels();
+    assert!(labels.contains("Cancel reply"), "{labels}");
+    let text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(text.contains("Replying to Sol"), "{text}");
+    assert!(text.contains("Weekly CPA recap"), "{text}");
+
+    // Spanish localization for bot message reply
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "es".into()));
+    let es_labels = ui.labels();
+    assert!(es_labels.contains("Cancelar respuesta"), "{es_labels}");
+    let es_text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(es_text.contains("Respondiendo a Sol"), "{es_text}");
+
+    // Switch back to EN, close button clears strip and keeps composer focused
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "en".into()));
+    ui.click("agent-reply-close");
+    assert!(!ui.shows("agent-reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some("agent-chat-composer"));
+
+    // Reply to own message renders "Replying to yourself" / "Respondiendo a ti"
+    hover_key(&mut ui, "agent-msg-own-1");
+    ui.click("agent-msg-own-1-reply");
+    let own_text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(own_text.contains("Replying to yourself"), "{own_text}");
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "es".into()));
+    let own_es =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(own_es.contains("Respondiendo a ti"), "{own_es}");
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "en".into()));
+
+    // Escape clears reply strip while keeping bots-v2 chat open (both inside & outside composer)
+    ui.escape();
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(ui.shows("bots-v2-main"));
+    hover_key(&mut ui, "agent-msg-own-1");
+    ui.click("agent-msg-own-1-reply");
+    assert!(ui.shows("agent-reply-strip"));
+    ui.0.update(|_, tx| tx.focus("agent-msg-own-1", false));
+    ui.0.frame(1.0);
+    ui.escape();
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(ui.shows("bots-v2-main"));
+
+    // Send reply with reply_to, verify strip clears and quote renders on persisted reply
+    hover_key(&mut ui, "agent-msg-sol-1");
+    ui.click("agent-msg-sol-1-reply");
+    ui.click("agent-chat-composer");
+    ui.type_text("Sending reply");
+    ui.click("agent-composer-send");
+    assert!(!ui.shows("agent-reply-strip"));
+    assert!(ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SendMessage { agent, text, reply_to, .. })
+            if agent == "bot-sol" && text == "Sending reply" && reply_to.as_deref() == Some("sol-1")
+    )));
+
+    ui.update(|s| {
+        s.edit_offline(|w| {
+            let sol = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .unwrap();
+            sol.messages.push(AgentMessage {
+                id: "own-2".into(),
+                sender: AgentMessageSender::Owner,
+                text: "Sending reply".into(),
+                at: 300,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: Some("sol-1".into()),
+                scheduled_run: None,
+                agent_completion: None,
+            });
+        });
+    });
+    assert!(ui.shows("agent-msg-own-2-reply-quote"));
+}
+
+#[test]
+fn bot_group_chat_reply_strip_escape_send_voice_and_quote() {
+    use crate::shell::{
+        self,
+        group_chat::GROUP_COMPOSER,
+        recording::{self, RecordingTarget},
+    };
+    use mh_protocol::agents::{GroupMessage, GroupSender};
+
+    let mut ui = Harness::new(|s| {
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel.bots.open_group("bot-group-growth".into());
+        s.edit_offline(|w| {
+            let grp = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+                .unwrap();
+            grp.messages.push(GroupMessage {
+                id: "gm-sol".into(),
+                sender: GroupSender::Agent {
+                    id: "bot-sol".into(),
+                    name: "Sol".into(),
+                    folder: "sonata".into(),
+                    avatar: mh_protocol::agents::AgentAvatar {
+                        shape: "star".into(),
+                        color: "#f29191".into(),
+                        expression: None,
+                    },
+                },
+                text: "**Funnel** looks strong".into(),
+                at: 100,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+            });
+            grp.messages.push(GroupMessage {
+                id: "gm-own".into(),
+                sender: GroupSender::Owner,
+                text: "Let's scale budget".into(),
+                at: 200,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+            });
+        });
+    });
+
+    // Clicking Reply shows strip with sender & snippet and focuses GROUP_COMPOSER
+    hover_key(&mut ui, "group-msg-gm-sol");
+    ui.click("group-msg-gm-sol-reply");
+    assert!(ui.shows("group-reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some(GROUP_COMPOSER));
+    let labels = ui.labels();
+    assert!(labels.contains("Cancel reply"), "{labels}");
+    let text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(text.contains("Replying to Sol"), "{text}");
+    assert!(text.contains("Funnel looks strong"), "{text}");
+
+    // Spanish labels on group reply strip
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "es".into()));
+    assert!(ui.labels().contains("Cancelar respuesta"));
+    let es_text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(es_text.contains("Respondiendo a Sol"), "{es_text}");
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "en".into()));
+
+    // Escape cancels group reply without closing bots-v2-main
+    ui.escape();
+    assert!(!ui.shows("group-reply-strip"));
+    assert!(ui.shows("bots-v2-main"));
+
+    // Replying to Owner shows "Replying to yourself" / "Respondiendo a ti" and close clears it
+    hover_key(&mut ui, "group-msg-gm-own");
+    ui.click("group-msg-gm-own-reply");
+    let own_text =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(own_text.contains("Replying to yourself"), "{own_text}");
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "es".into()));
+    let own_es =
+        ui.0.elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(own_es.contains("Respondiendo a ti"), "{own_es}");
+    ui.update(|s| s.edit_offline(|w| w.settings.general.language = "en".into()));
+    ui.click("group-reply-close");
+    assert!(!ui.shows("group-reply-strip"));
+    assert_eq!(ui.focused().as_deref(), Some(GROUP_COMPOSER));
+
+    // Sending text reply includes reply_to in SendGroupMessage and clears strip
+    hover_key(&mut ui, "group-msg-gm-sol");
+    ui.click("group-msg-gm-sol-reply");
+    ui.click(GROUP_COMPOSER);
+    ui.type_text("Ship it");
+    ui.click("group-composer-send");
+    assert!(!ui.shows("group-reply-strip"));
+    let group_cmd = ui
+        .sent()
+        .iter()
+        .find(|c| matches!(c, Command::Agents(AgentCommand::SendGroupMessage { .. })))
+        .cloned()
+        .expect("SendGroupMessage sent");
+    assert_eq!(
+        group_cmd,
+        Command::Agents(AgentCommand::SendGroupMessage {
+            group: "bot-group-growth".into(),
+            text: "Ship it".into(),
+            attachments: Vec::new(),
+            reply_to: Some("gm-sol".into()),
+        })
+    );
+
+    // Failed SendGroupMessage restores reply_to
+    ui.0.update(|s, _| shell::restore(s, group_cmd));
+    ui.0.frame(1.0);
+    assert!(ui.shows("group-reply-strip"));
+    assert_eq!(
+        ui.state()
+            .shell
+            .group_reply("bot-group-growth")
+            .map(String::as_str),
+        Some("gm-sol")
+    );
+
+    // Voice recording keeps group-reply-strip visible and sends reply_to in SendGroupAudio
+    ui.0.update(|s, tx| {
+        recording::start_with_target(
+            RecordingTarget::Group("bot-group-growth".into()),
+            s,
+            tx,
+            |config, opened| {
+                let (stream, writer) = rune::AudioInputStream::open_synthetic(config).unwrap();
+                writer.push_sine(440.0, 0.5, 16_000);
+                let _ = opened.send(Ok(stream));
+            },
+        );
+    });
+    ui.0.frame(0.1);
+    assert!(ui.shows("rec-strip"));
+    assert!(ui.shows("group-reply-strip"));
+    ui.click("rec-send");
+    assert!(!ui.shows("group-reply-strip"));
+    let audio_cmd = ui
+        .sent()
+        .iter()
+        .find(|c| matches!(c, Command::Agents(AgentCommand::SendGroupAudio { .. })))
+        .cloned()
+        .expect("SendGroupAudio sent");
+    assert!(matches!(
+        &audio_cmd,
+        Command::Agents(AgentCommand::SendGroupAudio {
+            group,
+            reply_to,
+            ..
+        }) if group == "bot-group-growth" && reply_to.as_deref() == Some("gm-sol")
+    ));
+
+    // Persisted group message with reply_to renders quote above bubble, and hides if deleted
+    ui.update(|s| {
+        s.edit_offline(|w| {
+            let grp = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+                .unwrap();
+            grp.messages.push(GroupMessage {
+                id: "gm-reply".into(),
+                sender: GroupSender::Owner,
+                text: "Ship it".into(),
+                at: 300,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: Some("gm-sol".into()),
+                scheduled_run: None,
+            });
+        });
+    });
+    assert!(ui.shows("group-msg-gm-reply-reply-quote"));
+
+    // Restore failed SendGroupAudio and verify deleted target hides strip and quote gracefully
+    ui.0.update(|s, _| shell::restore(s, audio_cmd));
+    ui.0.frame(1.0);
+    assert_eq!(
+        ui.state()
+            .shell
+            .group_reply("bot-group-growth")
+            .map(String::as_str),
+        Some("gm-sol")
+    );
+    ui.update(|s| {
+        s.edit_offline(|w| {
+            let grp = w
+                .agents
+                .groups
+                .iter_mut()
+                .find(|g| g.id == "bot-group-growth")
+                .unwrap();
+            grp.messages.retain(|m| m.id != "gm-sol");
+        });
+    });
+    assert!(!ui.shows("group-reply-strip"));
+    assert!(!ui.shows("group-msg-gm-reply-reply-quote"));
 }
