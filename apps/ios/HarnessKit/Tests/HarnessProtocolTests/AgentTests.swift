@@ -459,4 +459,56 @@ struct AgentTests {
                 == [.bot(id: "cyc-a"), .bot(id: "cyc-b")]
         )
     }
+
+    @Test func autoArchivedFinishedDeployedAgentsLeaveActiveListsAndRecoverOnResume() throws {
+        var state = try Wire.decoder().decode(
+            WorkspaceState.self,
+            from: Data(
+                #"""
+                {"agents":{"agents":[
+                  {"id":"bot-sol","name":"Sol","status":"done","bot":{"role":"Growth","paused":false}},
+                  {"id":"dep-done","name":"Koda","status":"running"},
+                  {"id":"dep-gate","name":"Nori","status":"gate"},
+                  {"id":"child-done","name":"Rina","parent":"bot-sol","status":"running"}
+                ]}}
+                """#.utf8)
+        ).agents
+
+        #expect(state.ungroupedTopLevel.map(\.id) == ["dep-done", "dep-gate"])
+
+        // Runtime auto-archives deployed agent on Done and child on Failed while keeping bots & gates active.
+        let doneUpsert = #"""
+            {"type":"agent_upserted","data":{"id":"dep-done","name":"Koda","status":"done","finished_at":2000,"archived":true}}
+            """#
+        let childFailedUpsert = #"""
+            {"type":"agent_upserted","data":{"id":"child-done","name":"Rina","parent":"bot-sol","status":"failed","finished_at":2100,"archived":true}}
+            """#
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(doneUpsert.utf8)))
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(childFailedUpsert.utf8)))
+
+        let depDone = try #require(state.agents.first { $0.id == "dep-done" })
+        #expect(depDone.archived)
+        #expect(!depDone.recovered)
+        #expect(!depDone.isActiveInPanel)
+        #expect(state.ungroupedTopLevel.map(\.id) == ["dep-gate"])
+
+        let childDone = try #require(state.agents.first { $0.id == "child-done" })
+        #expect(childDone.archived)
+        #expect(!childDone.isActiveInPanel)
+
+        let bot = try #require(state.agents.first { $0.id == "bot-sol" })
+        #expect(bot.isBot)
+        #expect(bot.isActiveInPanel)
+
+        // `mh resume dep-done` sets archived=false, recovered=true so it returns to active lists.
+        let resumedUpsert = #"""
+            {"type":"agent_upserted","data":{"id":"dep-done","name":"Koda","status":"done","finished_at":2000,"archived":false,"recovered":true}}
+            """#
+        state.apply(try Wire.decoder().decode(Agents.Event.self, from: Data(resumedUpsert.utf8)))
+        let recovered = try #require(state.agents.first { $0.id == "dep-done" })
+        #expect(!recovered.archived)
+        #expect(recovered.recovered)
+        #expect(recovered.isActiveInPanel)
+        #expect(state.ungroupedTopLevel.map(\.id) == ["dep-done", "dep-gate"])
+    }
 }

@@ -2671,6 +2671,104 @@ fn floating_agents_gate_stopped_failed_singular_spanish_and_drawer_isolation() {
 }
 
 #[test]
+fn auto_archived_finished_deployed_agents_leave_floating_pill_and_keep_open_drawer_readable() {
+    let mut rt = v2_runtime(|s| {
+        s.edit_offline(|w| {
+            w.agents.agents.retain(|a| a.is_bot());
+            w.agents.agents.push(make_deployed_child(DeployedChild {
+                id: "run-1",
+                name: "Koda",
+                parent: "bot-sol",
+                task: "Audit SQL cohorts",
+                status: Status::Running,
+                shape: "pocket",
+                color: "#86c6e8",
+                started_secs_ago: 60,
+                finished: false,
+                output: "40%",
+            }));
+            w.agents.agents.push(make_deployed_child(DeployedChild {
+                id: "gate-1",
+                name: "Nori",
+                parent: "bot-sol",
+                task: "Review schema gate",
+                status: Status::Gate,
+                shape: "spark",
+                color: "#78c4bc",
+                started_secs_ago: 90,
+                finished: false,
+                output: "SQL review",
+            }));
+        });
+    });
+
+    // Open popover and verify both active agents appear.
+    rt.click("bots-v2-floating-agents");
+    rt.frame(1.0);
+    assert!(shows(&rt, "bots-v2-floating-agents-popover"));
+    assert!(shows(&rt, "bots-v2-floating-agent-run-1"));
+    assert!(shows(&rt, "bots-v2-floating-agent-gate-1"));
+
+    // Open run-1 drawer, then simulate runtime auto-archiving run-1 on Status::Done.
+    rt.click("bots-v2-floating-agent-run-1");
+    rt.frame(1.0);
+    assert_eq!(
+        rt.state.nav.drawer,
+        Some(crate::app::Drawer::Inspector("run-1".into()))
+    );
+    rt.update(|s, _| {
+        s.edit_offline(|w| {
+            let run = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "run-1")
+                .unwrap();
+            run.status = Status::Done;
+            run.finished_at = Some(mh_fixtures::NOW_MS);
+            run.archived = true;
+            run.recovered = false;
+        });
+    });
+    rt.frame(1.0);
+
+    // Drawer for run-1 stays open and readable, while floating pill now lists only gate-1.
+    assert_eq!(
+        rt.state.nav.drawer,
+        Some(crate::app::Drawer::Inspector("run-1".into()))
+    );
+    assert!(shows(&rt, "bots-v2-floating-agents"));
+    // Dismiss drawer first so the top-right floating pill isn't behind the drawer scrim.
+    rt.update(|s, _| s.nav.drawer = None);
+    rt.frame(1.0);
+    rt.click("bots-v2-floating-agents");
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bots-v2-floating-agent-run-1"));
+    assert!(shows(&rt, "bots-v2-floating-agent-gate-1"));
+
+    // Once gate-1 finishes and auto-archives too, the floating pill hides and popover closes.
+    rt.update(|s, tx| {
+        s.edit_offline(|w| {
+            let gate = w
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "gate-1")
+                .unwrap();
+            gate.status = Status::Done;
+            gate.finished_at = Some(mh_fixtures::NOW_MS);
+            gate.archived = true;
+            gate.recovered = false;
+        });
+        crate::panel::poll(s, tx);
+    });
+    rt.frame(1.0);
+    assert!(!shows(&rt, "bots-v2-floating-agents"));
+    assert!(!shows(&rt, "bots-v2-floating-agents-popover"));
+    assert!(!rt.state.panel.bots.floating_agents_open);
+}
+
+#[test]
 fn per_bot_learning_indicator_uses_bot_avatar_copy_hides_model_and_opens_memories() {
     use mh_protocol::learning::{Event as LearningEvent, bot_chat_task_id};
 

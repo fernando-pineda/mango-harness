@@ -407,6 +407,22 @@ fn working(agent: &Agent) -> bool {
     matches!(agent.status, Status::Planning | Status::Running)
 }
 
+fn is_auto_archivable_status(status: Status) -> bool {
+    matches!(status, Status::Done | Status::Failed)
+}
+
+fn is_active_child_status(status: Status) -> bool {
+    matches!(status, Status::Planning | Status::Running | Status::Gate)
+}
+
+fn has_active_child_in(known: &[Agent], parent_id: &str) -> bool {
+    known.iter().any(|child| {
+        child.parent.as_deref() == Some(parent_id)
+            && !child.is_bot()
+            && is_active_child_status(child.status)
+    })
+}
+
 fn papers_file(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("sessions").join(id).join("agent.json")
 }
@@ -804,16 +820,22 @@ impl Runtime {
             }
             Command::Stop { agent } => {
                 let handle = self.handle(&agent)?;
-                let mut desk = lock(&handle.desk);
-                handle.stop.send_modify(|epoch| *epoch += 1);
-                if matches!(desk.agent.status, Status::Done | Status::Failed) {
-                    return Err(Refusal::Ended);
+                let parent_id = {
+                    let mut desk = lock(&handle.desk);
+                    handle.stop.send_modify(|epoch| *epoch += 1);
+                    if matches!(desk.agent.status, Status::Done | Status::Failed) {
+                        return Err(Refusal::Ended);
+                    }
+                    desk.papers.settle(|_| true);
+                    desk.papers.parent_notified_turn =
+                        Some(turn_key(&desk.papers, desk.agent.started_at));
+                    let note = texts::STOPPED.get(self.host.ctx.hub.lang());
+                    self.settle(&mut desk, Status::Failed, note);
+                    desk.agent.parent.clone()
+                };
+                if let Some(parent_id) = parent_id {
+                    self.try_auto_archive_parent(&parent_id);
                 }
-                desk.papers.settle(|_| true);
-                desk.papers.parent_notified_turn =
-                    Some(turn_key(&desk.papers, desk.agent.started_at));
-                let note = texts::STOPPED.get(self.host.ctx.hub.lang());
-                self.settle(&mut desk, Status::Failed, note);
                 Ok(())
             }
             Command::Resume { agent, text } => {
@@ -865,6 +887,9 @@ impl Runtime {
                 }
                 let id = unique("g");
                 desk.agent.status = Status::Gate;
+                desk.agent.archived = false;
+                desk.agent.recovered = false;
+                desk.agent.finished_at = None;
                 desk.papers.asked = Some(Asked {
                     gate: id.clone(),
                     title: request.title.clone(),
@@ -2403,6 +2428,72 @@ impl Runtime {
         });
     }
 
+    fn has_active_child(&self, parent_id: &str) -> bool {
+        let known = self.known_agents();
+        has_active_child_in(&known, parent_id)
+    }
+
+    fn should_auto_archive_desk(&self, desk: &Desk, status: Status) -> bool {
+        !desk.dismissed
+            && !desk.agent.is_bot()
+            && desk.agent.id != CHIEF
+            && desk.papers.gate.is_none()
+            && desk.papers.pending.is_empty()
+            && is_auto_archivable_status(status)
+            && !self.has_active_child(&desk.agent.id)
+    }
+
+    fn try_auto_archive_parent(&self, start_parent_id: &str) {
+        let mut next = Some(start_parent_id.to_owned());
+        let mut visited = HashSet::new();
+        while let Some(parent_id) = next {
+            if parent_id == CHIEF || !visited.insert(parent_id.clone()) {
+                break;
+            }
+            let live_handle = lock(&self.agents.live).get(&parent_id).cloned();
+            if let Some(handle) = live_handle {
+                let mut parent_desk = lock(&handle.desk);
+                if !parent_desk.agent.archived
+                    && !parent_desk.agent.recovered
+                    && self.should_auto_archive_desk(&parent_desk, parent_desk.agent.status)
+                {
+                    parent_desk.agent.archived = true;
+                    parent_desk.agent.recovered = false;
+                    self.show(&mut parent_desk);
+                    next = parent_desk.agent.parent.clone();
+                } else {
+                    break;
+                }
+            } else {
+                let known = self.known_agents();
+                let Some(parent) = known.iter().find(|a| a.id == parent_id) else {
+                    break;
+                };
+                if parent.is_bot()
+                    || parent.id == CHIEF
+                    || parent.archived
+                    || parent.recovered
+                    || !is_auto_archivable_status(parent.status)
+                    || has_active_child_in(&known, &parent.id)
+                {
+                    break;
+                }
+                if let Ok(papers) = self.papers(parent)
+                    && (papers.gate.is_some() || !papers.pending.is_empty())
+                {
+                    break;
+                }
+                let grand_parent = parent.parent.clone();
+                self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                    archived: true,
+                    recovered: false,
+                    ..parent.clone()
+                })));
+                next = grand_parent;
+            }
+        }
+    }
+
     fn settle(&self, desk: &mut Desk, status: Status, note: &str) {
         if status == Status::Failed {
             desk.papers.gate = None;
@@ -2438,9 +2529,13 @@ impl Runtime {
             }
         } else if desk.papers.pending.is_empty() {
             let now = now_ms();
+            let auto_archive = self.should_auto_archive_desk(desk, status);
             desk.agent.status = status;
             desk.agent.finished_at = Some(now);
-            desk.agent.archived = false;
+            desk.agent.archived = auto_archive;
+            if auto_archive {
+                desk.agent.recovered = false;
+            }
             if !desk.agent.is_bot() {
                 let final_tool = if status == Status::Failed {
                     ToolCallStatus::Failed
@@ -2699,6 +2794,8 @@ impl Runtime {
             a.parent.is_none() || papers_file(&self.host.ctx.data_dir, &a.id).is_file()
         });
         let mut reattached_parents = HashSet::new();
+        let mut active_bg_parents = HashSet::new();
+        let opencode_db = opencode::resolve_db_path(&self.host.options);
 
         for agent in top_level {
             let waits = |papers: &Papers| papers.checks_pending || !papers.pending.is_empty();
@@ -2729,21 +2826,23 @@ impl Runtime {
                 }
                 continue;
             };
-            let opencode_bg = !agent.archived
-                && opencode::is_opencode_provider(&agent.provider)
+            let opencode_bg = opencode::is_opencode_provider(&agent.provider)
                 && conversation
                     .thread
                     .record
                     .session
                     .as_deref()
-                    .zip(opencode::resolve_db_path(&self.host.options))
+                    .zip(opencode_db.as_deref())
                     .is_some_and(|(session_id, db)| {
                         opencode::has_pending_background_work(
-                            &db,
+                            db,
                             session_id,
                             conversation.thread.record.opencode_last_seq,
                         )
                     });
+            if opencode_bg {
+                active_bg_parents.insert(agent.id.clone());
+            }
             if !working(&agent) && !waits(&papers) && !opencode_bg {
                 continue;
             }
@@ -2785,9 +2884,66 @@ impl Runtime {
             self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                 status: Status::Failed,
                 finished_at: Some(now_ms()),
+                archived: true,
+                recovered: false,
                 output: texts::INTERRUPTED.get(self.host.ctx.hub.lang()).to_owned(),
                 ..agent
             })));
+        }
+
+        self.sweep_finished_agents(&active_bg_parents);
+    }
+
+    /// Reconcile pre-existing piled-up finished deployed agents on daemon boot
+    /// using the exact same safety rules as live completion (never touches bots,
+    /// Chief, open gates, pending notes, explicitly recovered agents, agents with
+    /// active background work or running/gated children, or any worktrees on disk).
+    fn sweep_finished_agents(&self, skip_ids: &HashSet<AgentId>) {
+        let known = self.known_agents();
+        let active_parents: HashSet<&str> = known
+            .iter()
+            .filter(|a| !a.is_bot() && is_active_child_status(a.status))
+            .filter_map(|a| a.parent.as_deref())
+            .collect();
+        for agent in &known {
+            if agent.is_bot()
+                || agent.id == CHIEF
+                || agent.archived
+                || agent.recovered
+                || !is_auto_archivable_status(agent.status)
+                || skip_ids.contains(&agent.id)
+                || active_parents.contains(agent.id.as_str())
+            {
+                continue;
+            }
+            if let Ok(papers) = self.papers(agent)
+                && (papers.gate.is_some() || !papers.pending.is_empty())
+            {
+                continue;
+            }
+            let live_handle = lock(&self.agents.live).get(&agent.id).cloned();
+            if let Some(handle) = live_handle {
+                let mut desk = lock(&handle.desk);
+                if !desk.dismissed
+                    && !desk.agent.is_bot()
+                    && desk.agent.id != CHIEF
+                    && !desk.agent.archived
+                    && !desk.agent.recovered
+                    && desk.papers.gate.is_none()
+                    && desk.papers.pending.is_empty()
+                    && is_auto_archivable_status(desk.agent.status)
+                {
+                    desk.agent.archived = true;
+                    desk.agent.recovered = false;
+                    self.show(&mut desk);
+                }
+            } else {
+                self.emit_agent(Event::AgentUpserted(Box::new(Agent {
+                    archived: true,
+                    recovered: false,
+                    ..agent.clone()
+                })));
+            }
         }
     }
 
@@ -2844,17 +3000,22 @@ impl Worker {
             Reattached::Idle => {
                 if resumed {
                     self.look_for_pr().await;
-                    let completion = {
+                    let (completion, parent_id) = {
                         let mut desk = lock(&self.desk);
                         if working(&desk.agent) {
                             self.runtime.settle(&mut desk, Status::Done, "");
-                            self.runtime.prepare_parent_completion(&mut desk, "", None)
+                            let completion =
+                                self.runtime.prepare_parent_completion(&mut desk, "", None);
+                            (completion, desk.agent.parent.clone())
                         } else {
-                            None
+                            (None, None)
                         }
                     };
                     if let Some(completion) = completion {
                         self.runtime.notify_parent_bot(completion);
+                    }
+                    if let Some(parent_id) = parent_id {
+                        self.runtime.try_auto_archive_parent(&parent_id);
                     }
                 }
             }
@@ -2862,17 +3023,22 @@ impl Worker {
                 cut = resumed && !gated && self.conversation.interrupted();
                 if resumed && !cut {
                     self.look_for_pr().await;
-                    let completion = {
+                    let (completion, parent_id) = {
                         let mut desk = lock(&self.desk);
                         if working(&desk.agent) {
                             self.runtime.settle(&mut desk, Status::Done, "");
-                            self.runtime.prepare_parent_completion(&mut desk, "", None)
+                            let completion =
+                                self.runtime.prepare_parent_completion(&mut desk, "", None);
+                            (completion, desk.agent.parent.clone())
                         } else {
-                            None
+                            (None, None)
                         }
                     };
                     if let Some(completion) = completion {
                         self.runtime.notify_parent_bot(completion);
+                    }
+                    if let Some(parent_id) = parent_id {
+                        self.runtime.try_auto_archive_parent(&parent_id);
                     }
                 }
             }
@@ -3025,6 +3191,7 @@ impl Worker {
                 desk.agent.status = Status::Running;
                 desk.agent.finished_at = None;
                 desk.agent.archived = false;
+                desk.agent.recovered = false;
                 self.runtime.show(&mut desk);
             }
             self.steer.borrow_and_update();
@@ -3209,11 +3376,20 @@ impl Worker {
         if done {
             self.look_for_pr().await;
         }
-        let (agent_id, agent_name, posted_text, posted_msg_id, run_error, parent_completion) = {
+        let (
+            agent_id,
+            agent_name,
+            parent_id,
+            posted_text,
+            posted_msg_id,
+            run_error,
+            parent_completion,
+        ) = {
             let mut desk = lock(&self.desk);
             desk.papers.settle(|note| heard.contains(&note.id));
             let agent_id = desk.agent.id.clone();
             let agent_name = desk.agent.name.clone();
+            let parent_id = desk.agent.parent.clone();
             desk.agent.activity = None;
             self.runtime.emit_agent(Event::AgentActivity {
                 id: agent_id.clone(),
@@ -3228,6 +3404,9 @@ impl Worker {
                 if let Some(ctx) = task_run.as_ref() {
                     self.runtime
                         .complete_task_run(ctx, &agent_id, false, "Stopped", None);
+                }
+                if let Some(parent_id) = parent_id.as_deref() {
+                    self.runtime.try_auto_archive_parent(parent_id);
                 }
                 return;
             }
@@ -3317,6 +3496,7 @@ impl Worker {
                     (
                         agent_id,
                         agent_name,
+                        parent_id,
                         posted,
                         posted_msg_id,
                         None,
@@ -3352,6 +3532,7 @@ impl Worker {
                     (
                         agent_id,
                         agent_name,
+                        parent_id,
                         String::new(),
                         Some(mid),
                         Some(note),
@@ -3375,6 +3556,9 @@ impl Worker {
         }
         if let Some(completion) = parent_completion {
             self.runtime.notify_parent_bot(completion);
+        }
+        if let Some(parent_id) = parent_id.as_deref() {
+            self.runtime.try_auto_archive_parent(parent_id);
         }
     }
 
@@ -3637,6 +3821,7 @@ impl Worker {
                         id: agent_id.clone(),
                         activity: None,
                     });
+                    let parent_id = desk.agent.parent.clone();
                     let parent_completion = if turn.failed {
                         let note = texts::INTERRUPTED
                             .get(self.runtime.host.ctx.hub.lang())
@@ -3697,6 +3882,9 @@ impl Worker {
                     if let Some(completion) = parent_completion {
                         self.runtime.notify_parent_bot(completion);
                     }
+                    if let Some(parent_id) = parent_id.as_deref() {
+                        self.runtime.try_auto_archive_parent(parent_id);
+                    }
                     *opencode_live = false;
                 }
                 if sync.live_turn_active {
@@ -3707,6 +3895,7 @@ impl Worker {
                             desk.agent.status = Status::Running;
                             desk.agent.finished_at = None;
                             desk.agent.archived = false;
+                            desk.agent.recovered = false;
                             self.runtime.show(&mut desk);
                         }
                         if desk.agent.activity != sync.live_activity {
@@ -3719,7 +3908,7 @@ impl Worker {
                         *opencode_live = true;
                     }
                 } else if std::mem::take(opencode_live) {
-                    let parent_completion = {
+                    let (parent_completion, parent_id) = {
                         let mut desk = lock(&self.desk);
                         if !desk.dismissed && !self.stop.has_changed().unwrap_or(false) {
                             let agent_id = desk.agent.id.clone();
@@ -3732,24 +3921,34 @@ impl Worker {
                                 && desk.papers.pending.is_empty()
                             {
                                 let finished_at = now_ms();
+                                let auto_archive =
+                                    self.runtime.should_auto_archive_desk(&desk, Status::Done);
                                 desk.agent.status = Status::Done;
                                 desk.agent.finished_at = Some(finished_at);
+                                desk.agent.archived = auto_archive;
+                                if auto_archive {
+                                    desk.agent.recovered = false;
+                                }
                                 self.runtime.show(&mut desk);
-                                self.runtime.prepare_parent_completion_with_key(
+                                let completion = self.runtime.prepare_parent_completion_with_key(
                                     &mut desk,
                                     "",
                                     None,
                                     format!("rest-idle:{finished_at}"),
-                                )
+                                );
+                                (completion, desk.agent.parent.clone())
                             } else {
-                                None
+                                (None, None)
                             }
                         } else {
-                            None
+                            (None, None)
                         }
                     };
                     if let Some(completion) = parent_completion {
                         self.runtime.notify_parent_bot(completion);
+                    }
+                    if let Some(parent_id) = parent_id.as_deref() {
+                        self.runtime.try_auto_archive_parent(parent_id);
                     }
                 }
             }
@@ -3807,18 +4006,32 @@ impl Runtime {
         if papers_changed {
             let _ = self.store(desk);
         }
+        let archived = is_auto_archivable_status(status);
+        let mut released_any = false;
         for key in drop_keys {
             if let Some(child) = children.remove(&key)
                 && child.status == Status::Running
                 && self.still_shown(desk, &child)
             {
+                released_any = true;
                 self.emit_agent(Event::AgentUpserted(Box::new(Agent {
                     status,
                     finished_at: Some(now_ms()),
                     activity: None,
+                    archived,
+                    recovered: false,
                     ..child
                 })));
             }
+        }
+        if released_any
+            && !desk.agent.archived
+            && !desk.agent.recovered
+            && self.should_auto_archive_desk(desk, desk.agent.status)
+        {
+            desk.agent.archived = true;
+            desk.agent.recovered = false;
+            self.show(desk);
         }
     }
 
@@ -3899,7 +4112,7 @@ impl Runtime {
                 group,
                 activity: None,
                 plan: Vec::new(),
-                archived: false,
+                archived: is_auto_archivable_status(initial_status),
                 recovered: false,
                 messages: Vec::new(),
                 total_messages: 0,
@@ -3932,6 +4145,10 @@ impl Runtime {
         }
         child.status = status;
         child.task = task;
+        child.archived = is_auto_archivable_status(status);
+        if child.archived {
+            child.recovered = false;
+        }
         if status != Status::Running {
             child.activity = None;
         }
@@ -3941,6 +4158,22 @@ impl Runtime {
         };
         if self.still_shown(&desk, child) {
             self.emit_agent(Event::AgentUpserted(Box::new(child.clone())));
+        }
+        let archive_parent = if is_auto_archivable_status(status)
+            && !desk.agent.archived
+            && !desk.agent.recovered
+            && self.should_auto_archive_desk(&desk, desk.agent.status)
+        {
+            desk.agent.archived = true;
+            desk.agent.recovered = false;
+            self.show(&mut desk);
+            desk.agent.parent.clone()
+        } else {
+            None
+        };
+        drop(desk);
+        if let Some(parent_id) = archive_parent.as_deref() {
+            self.try_auto_archive_parent(parent_id);
         }
     }
 
