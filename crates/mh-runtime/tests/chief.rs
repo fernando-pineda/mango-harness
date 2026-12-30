@@ -529,6 +529,7 @@ async fn a_voice_note_that_nobody_can_hear_is_refused_and_leaves_no_message() {
         gate: agent.gate_id(),
         mime: "audio/wav".to_owned(),
         data_b64: "UklGRg==".to_owned(),
+        reply_to: None,
     };
     let same = world.agents(changes).await.unwrap_err().to_string();
     assert_eq!(same, reason);

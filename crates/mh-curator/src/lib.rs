@@ -2338,6 +2338,7 @@ mod tests {
             scheduled_run: None,
 
             agent_completion: None,
+            reply_to: None,
         }
     }
 

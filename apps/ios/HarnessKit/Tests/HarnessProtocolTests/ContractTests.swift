@@ -117,7 +117,7 @@ struct ContractTests {
             .chat(.regenerate(id: "m2")),
             .chat(.stop),
             .agents(.setEffort(agent: "nori", effort: "high")),
-            .agents(.sendMessage(agent: "nori", text: "Looks good, ship it")),
+            .agents(.sendMessage(agent: "nori", text: "Looks good, ship it", replyTo: "am-0")),
             .agents(.approveGate(agent: "nori", gate: "g-1")),
             .agents(
                 .requestChanges(agent: "nori", gate: "g-1", note: "Falta DELETE solo para admin")),
@@ -132,7 +132,7 @@ struct ContractTests {
                     id: nil, name: "Release crew", rules: "Coordinate releases cleanly",
                     project: "mango-harness", members: ["reviewer", "builder"], chief: "reviewer")),
             .agents(.removeGroup(id: "release-crew")),
-            .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR")),
+            .agents(.sendGroupMessage(group: "release-crew", text: "Check the PR", replyTo: "gm-1")),
             .agents(
                 .sendGroupAudio(
                     group: "release-crew", mime: "audio/mp4", dataB64: "AAECAw==")),
@@ -561,5 +561,71 @@ struct LeniencyTests {
         let encoded = try Wire.encoder().encode(legacy)
         let roundtrip = try Wire.decoder().decode(Settings.Rules.self, from: encoded)
         #expect(roundtrip == legacy)
+    }
+
+    @Test func agentAndGroupMessagesAndCommandsSupportReplyTo() throws {
+        let legacyAgentMsg = try Wire.decoder().decode(
+            Agents.Message.self,
+            from: Data(#"{"id":"am-1","sender":"owner","text":"hi","at":1}"#.utf8))
+        #expect(legacyAgentMsg.replyTo == nil)
+
+        let replyAgentMsg = try Wire.decoder().decode(
+            Agents.Message.self,
+            from: Data(#"{"id":"am-2","sender":"agent","text":"ok","at":2,"reply_to":"am-1"}"#.utf8))
+        #expect(replyAgentMsg.replyTo == "am-1")
+
+        let legacyGroupMsg = try Wire.decoder().decode(
+            Agents.GroupMessage.self,
+            from: Data(#"{"id":"gm-1","sender":{"kind":"owner"},"text":"hi","at":1}"#.utf8))
+        #expect(legacyGroupMsg.replyTo == nil)
+
+        let replyGroupMsg = try Wire.decoder().decode(
+            Agents.GroupMessage.self,
+            from: Data(
+                #"{"id":"gm-2","sender":{"kind":"chief"},"text":"ok","at":2,"reply_to":"gm-1"}"#
+                    .utf8))
+        #expect(replyGroupMsg.replyTo == "gm-1")
+
+        func encodeData(_ command: Command) throws -> [String: Any] {
+            let encoded = try Wire.encoder().encode(command)
+            let root = try #require(
+                JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            let inner = try #require(root["command"] as? [String: Any])
+            return try #require(inner["data"] as? [String: Any])
+        }
+
+        let sendMsgWithout = try encodeData(.agents(.sendMessage(agent: "nori", text: "hi")))
+        #expect(!sendMsgWithout.keys.contains("reply_to"))
+        let sendMsgWith = try encodeData(
+            .agents(.sendMessage(agent: "nori", text: "hi", replyTo: "am-1")))
+        #expect(sendMsgWith["reply_to"] as? String == "am-1")
+
+        let reqAudioWithout = try encodeData(
+            .agents(
+                .requestChangesAudio(
+                    agent: "nori", gate: nil, mime: "audio/mp4", dataB64: "AAECAw==")))
+        #expect(!reqAudioWithout.keys.contains("reply_to"))
+        let reqAudioWith = try encodeData(
+            .agents(
+                .requestChangesAudio(
+                    agent: "nori", gate: nil, mime: "audio/mp4", dataB64: "AAECAw==",
+                    replyTo: "am-1")))
+        #expect(reqAudioWith["reply_to"] as? String == "am-1")
+
+        let sendGroupWithout = try encodeData(
+            .agents(.sendGroupMessage(group: "grp-1", text: "hi")))
+        #expect(!sendGroupWithout.keys.contains("reply_to"))
+        let sendGroupWith = try encodeData(
+            .agents(.sendGroupMessage(group: "grp-1", text: "hi", replyTo: "gm-1")))
+        #expect(sendGroupWith["reply_to"] as? String == "gm-1")
+
+        let groupAudioWithout = try encodeData(
+            .agents(.sendGroupAudio(group: "grp-1", mime: "audio/mp4", dataB64: "AAECAw==")))
+        #expect(!groupAudioWithout.keys.contains("reply_to"))
+        let groupAudioWith = try encodeData(
+            .agents(
+                .sendGroupAudio(
+                    group: "grp-1", mime: "audio/mp4", dataB64: "AAECAw==", replyTo: "gm-1")))
+        #expect(groupAudioWith["reply_to"] as? String == "gm-1")
     }
 }

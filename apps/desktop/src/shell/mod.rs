@@ -33,6 +33,7 @@ pub use look::Look;
 pub struct ShellState {
     pub(crate) composer: TextEdit,
     pub group_composers: HashMap<GroupId, TextEdit>,
+    pub(crate) group_replies: HashMap<GroupId, MessageId>,
     empty_composer: TextEdit,
     pub(crate) group_hovered: Option<String>,
     pub(crate) group_focused: Option<String>,
@@ -71,6 +72,7 @@ impl Default for ShellState {
         Self {
             composer: TextEdit::default(),
             group_composers: HashMap::new(),
+            group_replies: HashMap::new(),
             empty_composer: TextEdit::default(),
             group_hovered: None,
             group_focused: None,
@@ -113,6 +115,22 @@ impl ShellState {
 
     pub fn group_composer_mut(&mut self, id: &str) -> &mut TextEdit {
         self.group_composers.entry(id.to_owned()).or_default()
+    }
+
+    pub(crate) fn group_reply(&self, id: &str) -> Option<&MessageId> {
+        self.group_replies.get(id)
+    }
+
+    pub(crate) fn set_group_reply(&mut self, group: GroupId, message: MessageId) {
+        self.group_replies.insert(group, message);
+    }
+
+    pub(crate) fn clear_group_reply(&mut self, group: &str) -> bool {
+        self.group_replies.remove(group).is_some()
+    }
+
+    pub(crate) fn take_group_reply(&mut self, group: &str) -> Option<MessageId> {
+        self.group_replies.remove(group)
     }
 
     pub(crate) fn hover_group_message(&mut self, id: &str, inside: bool) {
@@ -277,31 +295,52 @@ pub fn restore(s: &mut AppState, command: Command) {
             group,
             text,
             attachments,
+            reply_to,
         }) => {
             composer::add_above(s.shell.group_composer_mut(&group), &text);
-            s.shell
-                .attachments
-                .restore(attachments::ComposerTarget::Group(group), attachments);
+            s.shell.attachments.restore(
+                attachments::ComposerTarget::Group(group.clone()),
+                attachments,
+            );
+            if let Some(reply_id) = reply_to
+                && s.shell.group_reply(&group).is_none()
+            {
+                s.shell.set_group_reply(group, reply_id);
+            }
         }
         Command::Agents(mh_protocol::agents::Command::RequestChangesAudio {
             agent,
             gate: None,
             data_b64,
+            reply_to,
             ..
         }) => {
             if let Some(rec) = recording::returned(&data_b64) {
                 s.shell
                     .returned_audio
-                    .push((recording::RecordingTarget::Agent(agent), rec));
+                    .push((recording::RecordingTarget::Agent(agent.clone()), rec));
+            }
+            if let Some(reply_id) = reply_to
+                && s.panel.agent_reply(&agent).is_none()
+            {
+                s.panel.set_agent_reply(agent, reply_id);
             }
         }
         Command::Agents(mh_protocol::agents::Command::SendGroupAudio {
-            group, data_b64, ..
+            group,
+            data_b64,
+            reply_to,
+            ..
         }) => {
             if let Some(rec) = recording::returned(&data_b64) {
                 s.shell
                     .returned_audio
-                    .push((recording::RecordingTarget::Group(group), rec));
+                    .push((recording::RecordingTarget::Group(group.clone()), rec));
+            }
+            if let Some(reply_id) = reply_to
+                && s.shell.group_reply(&group).is_none()
+            {
+                s.shell.set_group_reply(group, reply_id);
             }
         }
         _ => {}
@@ -703,6 +742,7 @@ pub mod scenes {
                         },
                     ],
                     error: None,
+                    reply_to: None,
                     scheduled_run: None,
 
                     agent_completion: None,

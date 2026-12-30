@@ -660,6 +660,7 @@ public enum Agents {
         public var error: String?
         public var scheduledRun: ScheduledRunNotice?
         public var agentCompletion: AgentCompletionNotice?
+        public var replyTo: String?
     }
 
     public enum GroupSender: Model {
@@ -709,6 +710,7 @@ public enum Agents {
         @Default public var attachments: [Chat.Attachment]
         public var error: String?
         public var scheduledRun: ScheduledRunNotice?
+        public var replyTo: String?
     }
 
     public struct Group: Model, Identifiable {
@@ -1123,10 +1125,13 @@ public enum Agents {
 
     public enum Command: Encodable, Sendable {
         case setEffort(agent: String, effort: String)
-        case sendMessage(agent: String, text: String, attachments: [Chat.Attachment] = [])
+        case sendMessage(
+            agent: String, text: String, attachments: [Chat.Attachment] = [],
+            replyTo: String? = nil)
         case approveGate(agent: String, gate: String?)
         case requestChanges(agent: String, gate: String?, note: String)
-        case requestChangesAudio(agent: String, gate: String?, mime: String, dataB64: String)
+        case requestChangesAudio(
+            agent: String, gate: String?, mime: String, dataB64: String, replyTo: String? = nil)
         case stop(agent: String)
         case dismiss(agent: String)
         case resume(agent: String, text: String? = nil)
@@ -1134,8 +1139,10 @@ public enum Agents {
             id: String?, name: String, rules: String? = nil, project: String? = nil,
             members: [String], chief: String?, isBotGroup: Bool = false, notifications: Bool? = nil)
         case removeGroup(id: String)
-        case sendGroupMessage(group: String, text: String, attachments: [Chat.Attachment] = [])
-        case sendGroupAudio(group: String, mime: String, dataB64: String)
+        case sendGroupMessage(
+            group: String, text: String, attachments: [Chat.Attachment] = [],
+            replyTo: String? = nil)
+        case sendGroupAudio(group: String, mime: String, dataB64: String, replyTo: String? = nil)
         case upsertBot(BotInput)
         case removeBot(id: String)
         case setBotPaused(id: String, paused: Bool)
@@ -1171,18 +1178,26 @@ public enum Agents {
             switch self {
             case .setEffort(let agent, let effort):
                 return TaggedCommand("set_effort", ["agent": agent, "effort": effort])
-            case .sendMessage(let agent, let text, let attachments):
-                return TaggedCommand(
-                    "send_message",
-                    ["agent": agent, "text": text, "attachments": attachments])
+            case .sendMessage(let agent, let text, let attachments, let replyTo):
+                var fields: [String: any Encodable] = [
+                    "agent": agent, "text": text, "attachments": attachments,
+                ]
+                if let replyTo {
+                    fields["replyTo"] = replyTo
+                }
+                return TaggedCommand("send_message", fields)
             case .approveGate(let agent, let gate):
                 return TaggedCommand("approve_gate", ["agent": agent, "gate": gate])
             case .requestChanges(let agent, let gate, let note):
                 return TaggedCommand("request_changes", ["agent": agent, "gate": gate, "note": note])
-            case .requestChangesAudio(let agent, let gate, let mime, let dataB64):
-                return TaggedCommand(
-                    "request_changes_audio",
-                    ["agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64])
+            case .requestChangesAudio(let agent, let gate, let mime, let dataB64, let replyTo):
+                var fields: [String: any Encodable] = [
+                    "agent": agent, "gate": gate, "mime": mime, "dataB64": dataB64,
+                ]
+                if let replyTo {
+                    fields["replyTo"] = replyTo
+                }
+                return TaggedCommand("request_changes_audio", fields)
             case .stop(let agent):
                 return TaggedCommand("stop", ["agent": agent])
             case .dismiss(let agent):
@@ -1205,14 +1220,22 @@ public enum Agents {
                 return TaggedCommand("upsert_group", fields)
             case .removeGroup(let id):
                 return TaggedCommand("remove_group", ["id": id])
-            case .sendGroupMessage(let group, let text, let attachments):
-                return TaggedCommand(
-                    "send_group_message",
-                    ["group": group, "text": text, "attachments": attachments])
-            case .sendGroupAudio(let group, let mime, let dataB64):
-                return TaggedCommand(
-                    "send_group_audio",
-                    ["group": group, "mime": mime, "dataB64": dataB64])
+            case .sendGroupMessage(let group, let text, let attachments, let replyTo):
+                var fields: [String: any Encodable] = [
+                    "group": group, "text": text, "attachments": attachments,
+                ]
+                if let replyTo {
+                    fields["replyTo"] = replyTo
+                }
+                return TaggedCommand("send_group_message", fields)
+            case .sendGroupAudio(let group, let mime, let dataB64, let replyTo):
+                var fields: [String: any Encodable] = [
+                    "group": group, "mime": mime, "dataB64": dataB64,
+                ]
+                if let replyTo {
+                    fields["replyTo"] = replyTo
+                }
+                return TaggedCommand("send_group_audio", fields)
             case .upsertBot(let input):
                 return TaggedCommand("upsert_bot", value: input)
             case .removeBot(let id):

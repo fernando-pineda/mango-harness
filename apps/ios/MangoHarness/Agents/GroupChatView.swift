@@ -16,6 +16,7 @@ struct GroupChatBody: View {
     let group: Agents.Group
 
     @State private var draft = ""
+    @State private var replyingTo: String?
     @State private var stagedAttachments: [ChatModel.StagedAttachment] = []
     @State private var isPhotoPickerOpen = false
     @State private var isFileImporterOpen = false
@@ -42,8 +43,16 @@ struct GroupChatBody: View {
     @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
     @FocusState private var focus: ChatField?
 
+    private var activeReplyMessage: Agents.GroupMessage? {
+        guard let id = replyingTo else { return nil }
+        return group.messages.first { $0.id == id }
+    }
+
     var body: some View {
         let state = client.workspace.agents
+        let messagesByID = Dictionary(
+            group.messages.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest })
         let members = groupMembers(in: state)
         let activeProvider = groupProviderId(group)
         let workingMembers = members.filter(\.isActive)
@@ -110,6 +119,13 @@ struct GroupChatBody: View {
                                     GroupMessageRow(
                                         message: message,
                                         group: group,
+                                        quotedMessage: message.replyTo.flatMap {
+                                            messagesByID[$0]
+                                        },
+                                        onReply: {
+                                            replyingTo = message.id
+                                            focus = .message
+                                        },
                                         onCopy: { text in
                                             UIPasteboard.general.string = text
                                             app.notify("Copied")
@@ -328,6 +344,21 @@ struct GroupChatBody: View {
             || !stagedAttachments.isEmpty
             || pendingAudio != nil
 
+        VStack(alignment: .leading, spacing: 8) {
+            if let replyTarget = activeReplyMessage {
+                groupReplyStrip(for: replyTarget)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Board.backgroundSecondaryDefault,
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Board.borderButtonDefault, lineWidth: 1)
+                    }
+            }
+
         if recorder.isRecording {
             BoardComposerCard(isActive: true) {
                 RecordingBar(recorder: recorder) {
@@ -434,6 +465,49 @@ struct GroupChatBody: View {
             }
             .disabled(client.isReadOnly)
         }
+        }
+        .onKeyPress(.escape) {
+            guard activeReplyMessage != nil else { return .ignored }
+            replyingTo = nil
+            return .handled
+        }
+        .animation(.easeOut(duration: 0.16), value: activeReplyMessage?.id)
+    }
+
+    private func groupReplyStrip(for message: Agents.GroupMessage) -> some View {
+        let isSelf: Bool
+        let senderName: String
+        switch message.sender {
+        case .owner:
+            isSelf = true
+            senderName = ""
+        case .chief:
+            isSelf = false
+            senderName = client.workspace.settings.chief.displayName
+        case .agent(_, let name, _, _):
+            isSelf = false
+            senderName = name
+        }
+        let snippet = chatReplySnippet(
+            text: message.text,
+            error: message.error,
+            attachments: message.attachments,
+            stripMarkdown: !isSelf)
+        return ChatReplyComposerStrip(
+            isSelf: isSelf,
+            senderName: senderName,
+            snippet: snippet,
+            onCancel: { replyingTo = nil }
+        ) {
+            switch message.sender {
+            case .owner:
+                OwnerReplyAvatar()
+            case .chief:
+                ChiefAvatar(avatar: client.workspace.settings.chief.avatar, size: 16)
+            case .agent(let id, _, _, let avatar):
+                GroupAgentAvatarView(id: id, avatar: avatar, size: 16)
+            }
+        }
     }
 
     private func draftChanged(from old: String, to new: String) {
@@ -504,14 +578,20 @@ struct GroupChatBody: View {
             focus = .message
             return
         }
+        let sentReplyTo = activeReplyMessage?.id
         isSending = true
         Task {
             if await app.attempt(
-                .agents(.sendGroupMessage(group: group.id, text: text, attachments: ready)))
+                .agents(
+                    .sendGroupMessage(
+                        group: group.id, text: text, attachments: ready, replyTo: sentReplyTo)))
             {
                 if draft == sentDraft {
                     draft = ""
                     isPickerOpen = false
+                }
+                if replyingTo == sentReplyTo || activeReplyMessage == nil {
+                    replyingTo = nil
                 }
                 stagedAttachments.removeAll { sentAttachmentIds.contains($0.id) }
                 scrollToBottomTrigger += 1
@@ -535,14 +615,19 @@ struct GroupChatBody: View {
 
     private func retryPendingAudio() {
         guard let pending = pendingAudio, !isSending else { return }
+        let sentReplyTo = activeReplyMessage?.id
         isSending = true
         Task {
             if await app.attempt(
                 .agents(
                     .sendGroupAudio(
-                        group: group.id, mime: pending.mime, dataB64: pending.dataB64)))
+                        group: group.id, mime: pending.mime, dataB64: pending.dataB64,
+                        replyTo: sentReplyTo)))
             {
                 pendingAudio = nil
+                if replyingTo == sentReplyTo || activeReplyMessage == nil {
+                    replyingTo = nil
+                }
                 scrollToBottomTrigger += 1
             }
             isSending = false
@@ -605,12 +690,44 @@ struct GroupChatBody: View {
     }
 }
 
+private struct GroupAgentAvatarView: View {
+    @Environment(SyncClient.self) private var client
+    let id: String
+    let avatar: Agents.Avatar
+    let size: CGFloat
+
+    var body: some View {
+        let profiles = client.workspace.settings.agents
+        let live = client.workspace.agents.agents.first(where: { $0.id == id })
+        if let live, live.isBot {
+            ChiefAvatar(avatar: live.botAvatar, size: size)
+        } else if let live {
+            DeployedAvatar(agent: live, profiles: profiles, size: size)
+        } else if let fold = avatar.foldAvatar {
+            ChiefAvatar(avatar: fold, size: size)
+        } else {
+            ChiefAvatar(
+                avatar: Settings.Avatar(
+                    expression: "neutral", shape: avatar.shape, color: avatar.color),
+                size: size)
+        }
+    }
+}
+
 private struct GroupMessageRow: View {
     @Environment(SyncClient.self) private var client
     let message: Agents.GroupMessage
     let group: Agents.Group
+    let quotedMessage: Agents.GroupMessage?
+    let onReply: () -> Void
     let onCopy: (String) -> Void
     let onReuse: (String) -> Void
+
+    private var copyAsQuote: String {
+        copyText.split(
+            separator: "\n", omittingEmptySubsequences: false
+        ).map { "> \($0)" }.joined(separator: "\n")
+    }
 
     private var copyText: String {
         if !message.text.isEmpty { return message.text }
@@ -623,6 +740,9 @@ private struct GroupMessageRow: View {
             switch message.sender {
             case .owner:
                 VStack(alignment: .trailing, spacing: 6) {
+                    if let quoted = quotedMessage {
+                        replyQuote(for: quoted, alignment: .trailing)
+                    }
                     if !message.attachments.isEmpty {
                         ChatAttachmentsView(
                             attachments: message.attachments, alignment: .trailing)
@@ -671,13 +791,16 @@ private struct GroupMessageRow: View {
         }
         .contentShape(.rect)
         .contextMenu {
+            Button("Reply", action: onReply)
             Button("Copy") { onCopy(copyText) }
-            Button("Copy as quote") {
-                let quoted = copyText.split(
-                    separator: "\n", omittingEmptySubsequences: false
-                ).map { "> \($0)" }.joined(separator: "\n")
-                onCopy(quoted)
-            }
+            Button("Copy as quote") { onCopy(copyAsQuote) }
+            Button("Reuse") { onReuse(copyText) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityActions {
+            Button("Reply", action: onReply)
+            Button("Copy") { onCopy(copyText) }
+            Button("Copy as quote") { onCopy(copyAsQuote) }
             Button("Reuse") { onReuse(copyText) }
         }
     }
@@ -686,6 +809,9 @@ private struct GroupMessageRow: View {
         name: String, isSupervisor: Bool, avatar: AnyView, text: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let quoted = quotedMessage {
+                replyQuote(for: quoted, alignment: .leading)
+            }
             HStack(spacing: 7) {
                 avatar
                 Text(verbatim: name).type(13.5, .semibold).foregroundStyle(Theme.text2)
@@ -709,6 +835,33 @@ private struct GroupMessageRow: View {
             if let error = message.error { Failure(text: error) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
+    }
+
+    private func replyQuote(
+        for quoted: Agents.GroupMessage, alignment: HorizontalAlignment
+    ) -> some View {
+        let isSelf: Bool
+        let senderName: String
+        switch quoted.sender {
+        case .owner:
+            isSelf = true
+            senderName = ""
+        case .chief:
+            isSelf = false
+            senderName = client.workspace.settings.chief.displayName
+        case .agent(_, let name, _, _):
+            isSelf = false
+            senderName = name
+        }
+        let snippet = chatReplySnippet(
+            text: quoted.text,
+            error: quoted.error,
+            attachments: quoted.attachments,
+            stripMarkdown: !isSelf)
+        return ChatReplyQuote(
+            isSelf: isSelf,
+            senderName: senderName,
+            snippet: snippet,
+            alignment: alignment)
     }
 }

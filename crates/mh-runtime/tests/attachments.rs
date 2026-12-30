@@ -174,6 +174,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
                 agent: "bot-sol".into(),
                 text: String::new(),
                 attachments: vec![bogus.clone()],
+                reply_to: None,
             })
             .await
             .is_err()
@@ -185,6 +186,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
             agent: "bot-sol".into(),
             text: String::new(),
             attachments: vec![image.clone(), pdf.clone()],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -223,6 +225,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
             gate: None,
             mime: "audio/wav".into(),
             data_b64: "UklGRg==".into(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -269,6 +272,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
                 group: "bg-growth".into(),
                 text: String::new(),
                 attachments: vec![bogus],
+                reply_to: None,
             })
             .await
             .is_err()
@@ -279,6 +283,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
             group: "bg-growth".into(),
             text: "@Sol check files".into(),
             attachments: vec![image.clone(), pdf.clone()],
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -302,6 +307,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
             group: "bg-growth".into(),
             mime: "audio/wav".into(),
             data_b64: "UklGRg==".into(),
+            reply_to: None,
         })
         .await
         .unwrap();
@@ -341,6 +347,7 @@ async fn bot_and_bot_group_receive_attachments_and_voice_messages() {
                 gate: None,
                 mime: "audio/wav".into(),
                 data_b64: "UklGRg==".into(),
+                reply_to: None,
             })
             .await
             .is_err()

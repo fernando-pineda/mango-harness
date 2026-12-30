@@ -212,6 +212,7 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 at: 100,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,
@@ -230,6 +231,7 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 at: 101,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,
@@ -248,6 +250,7 @@ fn bots_v2_sidebar_previews(s: &mut AppState) {
                 at: 102,
                 attachments: Vec::new(),
                 error: None,
+                reply_to: None,
                 scheduled_run: None,
 
                 agent_completion: None,

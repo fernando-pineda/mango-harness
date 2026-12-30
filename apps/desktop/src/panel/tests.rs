@@ -490,6 +490,7 @@ fn bot_groups_live_in_the_bots_tab_and_open_a_bot_group_chat() {
             group: "bot-group-growth".into(),
             text: "Deploy listo".into(),
             attachments: Vec::new(),
+            reply_to: None,
         })]
     );
 }

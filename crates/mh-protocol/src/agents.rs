@@ -750,6 +750,8 @@ pub struct AgentMessage {
     pub scheduled_run: Option<ScheduledRunNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_completion: Option<AgentCompletionNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -777,6 +779,8 @@ pub struct GroupMessage {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_run: Option<ScheduledRunNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1628,6 +1632,8 @@ pub enum Command {
         text: String,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
     },
     ApproveGate {
         agent: AgentId,
@@ -1646,6 +1652,8 @@ pub enum Command {
         gate: Option<String>,
         mime: String,
         data_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
     },
     Stop {
         agent: AgentId,
@@ -1693,11 +1701,15 @@ pub enum Command {
         text: String,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
     },
     SendGroupAudio {
         group: GroupId,
         mime: String,
         data_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MessageId>,
     },
     UpsertBot(Box<BotInput>),
     RemoveBot {
@@ -2676,6 +2688,7 @@ mod tests {
             error: None,
             scheduled_run: None,
             agent_completion: None,
+            reply_to: None,
         };
         let mut state = State::default();
         let Event::AgentUpserted(mut initial) = agent("sol", None) else {
@@ -2815,9 +2828,204 @@ mod tests {
                 summary: "Auth fixed.".into(),
                 at: 200,
             }),
+            reply_to: None,
         };
         let encoded = serde_json::to_value(&with_notice).unwrap();
         let round: AgentMessage = serde_json::from_value(encoded).unwrap();
         assert_eq!(round, with_notice);
+    }
+
+    #[test]
+    fn reply_to_is_backward_compatible_and_preserved_by_reducers() {
+        let old_am: AgentMessage = serde_json::from_value(serde_json::json!({
+            "id": "am-1",
+            "sender": "owner",
+            "text": "hi",
+            "at": 1
+        }))
+        .unwrap();
+        assert_eq!(old_am.reply_to, None);
+        let old_am_json = serde_json::to_value(&old_am).unwrap();
+        assert!(old_am_json.get("reply_to").is_none());
+
+        let old_gm: GroupMessage = serde_json::from_value(serde_json::json!({
+            "id": "gm-1",
+            "sender": { "kind": "owner" },
+            "text": "hi",
+            "at": 1
+        }))
+        .unwrap();
+        assert_eq!(old_gm.reply_to, None);
+        let old_gm_json = serde_json::to_value(&old_gm).unwrap();
+        assert!(old_gm_json.get("reply_to").is_none());
+
+        let with_reply_am = AgentMessage {
+            reply_to: Some("am-0".into()),
+            ..old_am.clone()
+        };
+        let round_am: AgentMessage =
+            serde_json::from_value(serde_json::to_value(&with_reply_am).unwrap()).unwrap();
+        assert_eq!(round_am.reply_to.as_deref(), Some("am-0"));
+
+        let with_reply_gm = GroupMessage {
+            reply_to: Some("gm-0".into()),
+            ..old_gm.clone()
+        };
+        let round_gm: GroupMessage =
+            serde_json::from_value(serde_json::to_value(&with_reply_gm).unwrap()).unwrap();
+        assert_eq!(round_gm.reply_to.as_deref(), Some("gm-0"));
+
+        let send_old: Command = serde_json::from_value(serde_json::json!({
+            "type": "send_message",
+            "data": { "agent": "bot-sol", "text": "hi" }
+        }))
+        .unwrap();
+        assert_eq!(
+            send_old,
+            Command::SendMessage {
+                agent: "bot-sol".into(),
+                text: "hi".into(),
+                attachments: Vec::new(),
+                reply_to: None,
+            }
+        );
+        assert!(
+            serde_json::to_value(&send_old).unwrap()["data"]
+                .get("reply_to")
+                .is_none()
+        );
+
+        let send_reply = Command::SendMessage {
+            agent: "bot-sol".into(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+            reply_to: Some("am-1".into()),
+        };
+        let send_reply_json = serde_json::to_value(&send_reply).unwrap();
+        assert_eq!(send_reply_json["data"]["reply_to"], "am-1");
+        assert_eq!(
+            serde_json::from_value::<Command>(send_reply_json).unwrap(),
+            send_reply
+        );
+
+        let voice_old: Command = serde_json::from_value(serde_json::json!({
+            "type": "request_changes_audio",
+            "data": { "agent": "bot-sol", "mime": "audio/wav", "data_b64": "" }
+        }))
+        .unwrap();
+        assert_eq!(
+            voice_old,
+            Command::RequestChangesAudio {
+                agent: "bot-sol".into(),
+                gate: None,
+                mime: "audio/wav".into(),
+                data_b64: String::new(),
+                reply_to: None,
+            }
+        );
+        let voice_reply = Command::RequestChangesAudio {
+            agent: "bot-sol".into(),
+            gate: None,
+            mime: "audio/wav".into(),
+            data_b64: String::new(),
+            reply_to: Some("am-1".into()),
+        };
+        assert_eq!(
+            serde_json::from_value::<Command>(serde_json::to_value(&voice_reply).unwrap()).unwrap(),
+            voice_reply
+        );
+
+        let gsend_old: Command = serde_json::from_value(serde_json::json!({
+            "type": "send_group_message",
+            "data": { "group": "grp-1", "text": "hi" }
+        }))
+        .unwrap();
+        assert_eq!(
+            gsend_old,
+            Command::SendGroupMessage {
+                group: "grp-1".into(),
+                text: "hi".into(),
+                attachments: Vec::new(),
+                reply_to: None,
+            }
+        );
+        assert!(
+            serde_json::to_value(&gsend_old).unwrap()["data"]
+                .get("reply_to")
+                .is_none()
+        );
+
+        let gsend_reply = Command::SendGroupMessage {
+            group: "grp-1".into(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+            reply_to: Some("gm-1".into()),
+        };
+        assert_eq!(
+            serde_json::from_value::<Command>(serde_json::to_value(&gsend_reply).unwrap()).unwrap(),
+            gsend_reply
+        );
+
+        let gvoice_old: Command = serde_json::from_value(serde_json::json!({
+            "type": "send_group_audio",
+            "data": { "group": "grp-1", "mime": "audio/wav", "data_b64": "" }
+        }))
+        .unwrap();
+        assert_eq!(
+            gvoice_old,
+            Command::SendGroupAudio {
+                group: "grp-1".into(),
+                mime: "audio/wav".into(),
+                data_b64: String::new(),
+                reply_to: None,
+            }
+        );
+        let gvoice_reply = Command::SendGroupAudio {
+            group: "grp-1".into(),
+            mime: "audio/wav".into(),
+            data_b64: String::new(),
+            reply_to: Some("gm-1".into()),
+        };
+        assert_eq!(
+            serde_json::from_value::<Command>(serde_json::to_value(&gvoice_reply).unwrap())
+                .unwrap(),
+            gvoice_reply
+        );
+
+        let mut state = State::default();
+        state.apply(&agent("sol", None));
+        state.apply(&Event::AgentMessageUpserted {
+            agent: "sol".into(),
+            message: Box::new(with_reply_am),
+        });
+        assert_eq!(
+            state.agents[0].messages[0].reply_to.as_deref(),
+            Some("am-0")
+        );
+
+        state.apply(&Event::GroupUpserted(Box::new(Group {
+            id: "grp-1".into(),
+            name: "Ops".into(),
+            members: vec!["sol".into()],
+            chief: None,
+            rules: String::new(),
+            project: None,
+            is_bot_group: true,
+            notifications: true,
+            pinned: false,
+            created_at: 1,
+            updated_at: 1,
+            messages: Vec::new(),
+            total_messages: 0,
+            has_more_messages: false,
+        })));
+        state.apply(&Event::GroupMessageUpserted {
+            group: "grp-1".into(),
+            message: Box::new(with_reply_gm),
+        });
+        assert_eq!(
+            state.groups[0].messages[0].reply_to.as_deref(),
+            Some("gm-0")
+        );
     }
 }

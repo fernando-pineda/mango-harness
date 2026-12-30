@@ -315,6 +315,7 @@ fn agent_events() -> Vec<Event> {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+                reply_to: Some(s("gm-0")),
             }),
         }),
         Event::Agents(agents::Event::AgentUpserted(Box::new(agents::Agent {
@@ -353,6 +354,7 @@ fn agent_events() -> Vec<Event> {
                 attachments: Vec::new(),
                 error: None,
                 scheduled_run: None,
+                reply_to: Some(s("am-0")),
                 agent_completion: Some(agents::AgentCompletionNotice {
                     agent_id: s("nori-1"),
                     agent_name: s("Nori"),
@@ -463,6 +465,7 @@ fn agent_events() -> Vec<Event> {
                     at: 1_798_360_800_000,
                     status: agents::RunStatus::Done,
                 }),
+                reply_to: None,
             }],
             total_messages: 0,
             has_more_messages: false,
@@ -967,6 +970,7 @@ fn commands() -> Vec<Command> {
                 agent: agent(),
                 text: s("Looks good, ship it"),
                 attachments: vec![],
+                reply_to: Some(s("am-0")),
             },
             agents::Command::ApproveGate {
                 agent: agent(),
@@ -982,6 +986,7 @@ fn commands() -> Vec<Command> {
                 gate: Some(s("g-1")),
                 mime: s("audio/mp4"),
                 data_b64: s("AAECAw=="),
+                reply_to: None,
             },
             agents::Command::Stop { agent: agent() },
             agents::Command::Dismiss { agent: agent() },
@@ -1027,11 +1032,13 @@ fn commands() -> Vec<Command> {
                 group: s("release-crew"),
                 text: s("Check the PR"),
                 attachments: vec![],
+                reply_to: Some(s("gm-1")),
             },
             agents::Command::SendGroupAudio {
                 group: s("release-crew"),
                 mime: s("audio/mp4"),
                 data_b64: s("AAECAw=="),
+                reply_to: None,
             },
             agents::Command::UpsertBot(Box::new(agents::BotInput {
                 id: None,

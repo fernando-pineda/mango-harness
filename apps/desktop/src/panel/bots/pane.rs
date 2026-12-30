@@ -54,8 +54,14 @@ fn joined_shell(t: &Tokens, key: &str, label: String) -> El {
         .corners([JOINED_RADIUS, 0.0, 0.0, JOINED_RADIUS])
         .fill(t.sheet)
         .on_press(rune::TxHandler::any(|tx| tx.live_only()))
-        .on_escape(|s: &mut AppState, _| {
-            s.panel.bots.close_joined();
+        .on_escape(|s: &mut AppState, _| match s.panel.bots.joined.clone() {
+            Some(JoinedSelection::Bot(id))
+                if s.panel.bots.bot_tab == BotViewTab::Chat
+                    && drawer::clear_visible_agent_reply(s, &id) => {}
+            Some(JoinedSelection::BotGroup(id))
+                if s.panel.bots.group_tab == BotGroupViewTab::Chat
+                    && group_chat::clear_visible_group_reply(s, &id) => {}
+            _ => s.panel.bots.close_joined(),
         })
 }
 

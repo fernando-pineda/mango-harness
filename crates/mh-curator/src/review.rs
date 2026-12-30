@@ -648,6 +648,7 @@ mod tests {
                 }),
 
                 agent_completion: None,
+                reply_to: None,
             },
             AgentMessage {
                 id: "m1".into(),
@@ -659,6 +660,7 @@ mod tests {
                 scheduled_run: None,
 
                 agent_completion: None,
+                reply_to: None,
             },
             AgentMessage {
                 id: "m2".into(),
@@ -670,6 +672,7 @@ mod tests {
                 scheduled_run: None,
 
                 agent_completion: None,
+                reply_to: None,
             },
         ];
         assert_eq!(bot_message_text(&msgs[0]), "");
