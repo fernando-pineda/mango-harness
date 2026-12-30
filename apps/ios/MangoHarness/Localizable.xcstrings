@@ -243,6 +243,9 @@
         }
       }
     },
+    "%@, %@": {
+      "shouldTranslate": false
+    },
     "%lld active": {
       "localizations": {
         "en": {
@@ -2955,6 +2958,16 @@
         }
       }
     },
+    "Deployed agents": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agentes desplegados"
+          }
+        }
+      }
+    },
     "Deployed agents %lld": {
       "localizations": {
         "es": {
@@ -3091,6 +3104,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Suelta aquí para sacar del grupo"
+          }
+        }
+      }
+    },
+    "Each task runs in the group chat and can be assigned to one bot or everyone.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cada tarea se ejecuta en el chat del grupo y se puede asignar a un bot o a todos."
           }
         }
       }
@@ -3525,22 +3548,22 @@
         }
       }
     },
-    "GROUP OPTIONS": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "OPCIONES DEL GRUPO"
-          }
-        }
-      }
-    },
     "Fullscreen": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Pantalla completa"
+          }
+        }
+      }
+    },
+    "GROUP OPTIONS": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPCIONES DEL GRUPO"
           }
         }
       }
@@ -6145,6 +6168,16 @@
         }
       }
     },
+    "Reviews mistakes after each task and improves memories and wiki in the background.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisa errores después de cada tarea y mejora las memorias y la wiki en segundo plano."
+          }
+        }
+      }
+    },
     "Revoke": {
       "localizations": {
         "es": {
@@ -7465,22 +7498,22 @@
         }
       }
     },
-    "This permanently removes the bot, its chat history, memories and scheduled tasks.": {
-      "localizations": {
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Esto elimina permanentemente el bot, su historial de chat, memorias y tareas programadas."
-          }
-        }
-      }
-    },
     "This path is outside allowed project folders.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
             "value": "Esta ruta está fuera de las carpetas de proyectos permitidas."
+          }
+        }
+      }
+    },
+    "This permanently removes the bot, its chat history, memories and scheduled tasks.": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esto elimina permanentemente el bot, su historial de chat, memorias y tareas programadas."
           }
         }
       }
@@ -8051,6 +8084,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ayer · %@"
+          }
+        }
+      }
+    },
+    "You": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tú"
           }
         }
       }
