@@ -754,7 +754,7 @@ private struct BotNextTaskLine: View {
         let synced = client.workspace.settings.general.language
         let lang = synced.isEmpty ? app.language : synced
         let now = frozenNow.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Date()
-        if let Some(task) = state.nextTaskForBot(botId) {
+        if let task = state.nextTaskForBot(botId) {
             HStack(spacing: 4) {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
@@ -1245,9 +1245,6 @@ struct BotDetailView: View {
         if let bot = state.bots.first(where: { $0.id == id }) {
             VStack(spacing: 0) {
                 botHeader(bot)
-                if !activeDeployed.isEmpty {
-                    DeployedAgentsStrip(agents: activeDeployed)
-                }
 
                 if bot.isBotPaused && bot.messages.isEmpty {
                     VStack(spacing: 12) {
@@ -1392,6 +1389,9 @@ struct BotDetailView: View {
                         .foregroundStyle(Theme.text2)
                         .frame(width: 34, height: 34)
                         .contentShape(.rect.inset(by: -5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Bot options")
             }
         }
         .padding(.horizontal, 14)

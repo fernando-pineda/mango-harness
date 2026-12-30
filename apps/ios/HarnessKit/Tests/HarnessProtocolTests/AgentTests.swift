@@ -238,7 +238,7 @@ struct AgentTests {
     @Test func taskSpecificAvatarExpressionDecodesAndResolvesFoldAvatar() throws {
         let withExpression = try Wire.decoder().decode(
             Agents.Avatar.self,
-            from: Data(#"{"shape":"shield","color":"#a3e0df","expression":"focused"}"#.utf8))
+            from: Data(##"{"shape":"shield","color":"#a3e0df","expression":"focused"}"##.utf8))
         #expect(withExpression.expression == "focused")
         let fold = try #require(withExpression.foldAvatar)
         #expect(fold.shape == "shield")
@@ -247,7 +247,7 @@ struct AgentTests {
 
         let legacyFold = try Wire.decoder().decode(
             Agents.Avatar.self,
-            from: Data(#"{"shape":"flower","color":"#f094d0"}"#.utf8))
+            from: Data(##"{"shape":"flower","color":"#f094d0"}"##.utf8))
         #expect(legacyFold.expression == nil)
         let defaultFold = try #require(legacyFold.foldAvatar)
         #expect(defaultFold.shape == "flower")

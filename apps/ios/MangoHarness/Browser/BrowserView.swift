@@ -35,6 +35,7 @@ private struct ClosedBrowser: View {
 
 private struct LiveBrowser: View {
     @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     let session: Browser.Session
