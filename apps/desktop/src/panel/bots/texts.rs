@@ -1,7 +1,9 @@
 use mh_i18n::Lang::{self, En, Es};
 use mh_i18n::Text;
 use mh_protocol::UnixMs;
-use mh_protocol::agents::{SchedulePreset, ScheduledTask, TaskSchedule};
+use mh_protocol::agents::{
+    AgentCompletionNotice, RunStatus, SchedulePreset, ScheduledTask, TaskSchedule,
+};
 
 use crate::app::AppState;
 
@@ -96,32 +98,69 @@ pub const BOT_STATUS_INACTIVE: Text = Text::new("Bot inactive", "Bot inactivo");
 pub const DELETE_BOT: Text = Text::new("Delete bot", "Eliminar bot");
 pub const DELETE_GROUP: Text = Text::new("Delete group", "Eliminar grupo");
 
-pub fn pr_tag(number: u32) -> String {
-    format!("PR #{number}")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentNoticeKind {
+    Done,
+    Failed,
+    Running,
+    Message,
 }
 
-pub fn duration_short(ms: u64) -> String {
-    let secs = ms / 1000;
-    if secs == 0 {
-        return "<1s".to_owned();
+impl From<RunStatus> for AgentNoticeKind {
+    fn from(status: RunStatus) -> Self {
+        match status {
+            RunStatus::Done => Self::Done,
+            RunStatus::Failed => Self::Failed,
+            RunStatus::Running => Self::Running,
+        }
     }
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    let rem_secs = secs % 60;
-    if hours > 0 {
-        format!("{hours}h {mins:02}m")
-    } else if mins > 0 {
-        format!("{mins}m {rem_secs:02}s")
-    } else {
-        format!("{rem_secs}s")
+}
+
+pub fn agent_completion_display_name(notice: &AgentCompletionNotice) -> &str {
+    let name = notice.agent_name.trim();
+    if !name.is_empty() {
+        return name;
     }
+    notice
+        .task
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
+pub fn agent_notice_sentence(lang: Lang, kind: AgentNoticeKind, name: &str) -> String {
+    let name = name.trim();
+    match (lang, kind, name.is_empty()) {
+        (En, AgentNoticeKind::Done, true) => "Task is done".into(),
+        (En, AgentNoticeKind::Done, false) => format!("Task {name} is done"),
+        (Es, AgentNoticeKind::Done, true) => "La tarea está lista".into(),
+        (Es, AgentNoticeKind::Done, false) => format!("La tarea {name} está lista"),
+        (En, AgentNoticeKind::Failed, true) => "Task failed".into(),
+        (En, AgentNoticeKind::Failed, false) => format!("Task {name} failed"),
+        (Es, AgentNoticeKind::Failed, true) => "La tarea falló".into(),
+        (Es, AgentNoticeKind::Failed, false) => format!("La tarea {name} falló"),
+        (En, AgentNoticeKind::Running, true) => "Task is running".into(),
+        (En, AgentNoticeKind::Running, false) => format!("Task {name} is running"),
+        (Es, AgentNoticeKind::Running, true) => "La tarea está en curso".into(),
+        (Es, AgentNoticeKind::Running, false) => format!("La tarea {name} está en curso"),
+        (En, AgentNoticeKind::Message, true) => "Task sent a message".into(),
+        (En, AgentNoticeKind::Message, false) => format!("Task {name} sent a message"),
+        (Es, AgentNoticeKind::Message, true) => "La tarea envió un mensaje".into(),
+        (Es, AgentNoticeKind::Message, false) => format!("La tarea {name} envió un mensaje"),
+    }
+}
+
+pub fn agent_completion_sentence(lang: Lang, notice: &AgentCompletionNotice) -> String {
+    agent_notice_sentence(
+        lang,
+        AgentNoticeKind::from(notice.status),
+        agent_completion_display_name(notice),
+    )
 }
 
 pub const SCHEDULED_TASK: Text = Text::new("Scheduled task", "Tarea programada");
 pub const GROUP_TASK: Text = Text::new("Group task", "Tarea del grupo");
-pub const AGENT_FINISHED: Text = Text::new("Agent finished", "Agente terminado");
-pub const AGENT_COMPLETED: Text = Text::new("Completed", "Completado");
-pub const AGENT_FAILED: Text = Text::new("Failed", "Fallido");
 pub const COMPLETED: Text = Text::new("Completed", "Completada");
 pub const FAILED: Text = Text::new("Failed", "Fallida");
 pub const RUNNING: Text = Text::new("Running", "En curso");

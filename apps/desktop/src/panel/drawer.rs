@@ -315,7 +315,7 @@ impl Chat<'_> {
             return bots::pane::run_notice_pill(t, notice, false, time_str);
         }
         if let Some(notice) = line.agent_completion {
-            return bots::pane::agent_completion_notice_pill(t, notice, self.content_w);
+            return bots::pane::agent_completion_notice_pill(s, t, notice, self.content_w);
         }
         let lang = t.lang;
         let id = line.id;
@@ -756,14 +756,12 @@ fn row_hash(
     if let Some(notice) = line.agent_completion {
         notice.agent_id.hash(&mut h);
         notice.agent_name.hash(&mut h);
-        notice.folder.hash(&mut h);
         notice.task.hash(&mut h);
         std::mem::discriminant(&notice.status).hash(&mut h);
-        notice.duration_ms.hash(&mut h);
-        notice.pr_number.hash(&mut h);
-        notice.pr_url.hash(&mut h);
-        notice.summary.hash(&mut h);
-        notice.at.hash(&mut h);
+        let av = bots::pane::resolve_notice_fold_avatar_parts(state, notice);
+        av.shape.hash(&mut h);
+        av.expression.hash(&mut h);
+        av.color.hash(&mut h);
     }
     line.attachments.len().hash(&mut h);
     for a in line.attachments {

@@ -152,124 +152,153 @@ pub(crate) fn run_notice_pill(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NoticeFoldAvatarRef<'a> {
+    pub shape: &'a str,
+    pub expression: &'a str,
+    pub color: &'a str,
+}
+
+pub(crate) fn resolve_notice_fold_avatar_parts<'a>(
+    state: &'a mh_protocol::WorkspaceState,
+    notice: &AgentCompletionNotice,
+) -> NoticeFoldAvatarRef<'a> {
+    if let Some(agent) = state.agents.agents.iter().find(|a| a.id == notice.agent_id) {
+        let canonical_shape =
+            mh_protocol::agents::AgentAvatar::canonical_fold_shape(&agent.avatar.shape);
+        let expression = agent
+            .avatar
+            .expression
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("neutral");
+        let color = {
+            let trimmed = agent.avatar.color.trim();
+            if trimmed.is_empty() {
+                avatar::DEFAULT_HEX
+            } else {
+                trimmed
+            }
+        };
+        if agent.avatar.expression.is_some()
+            && let Some(shape) = canonical_shape
+        {
+            return NoticeFoldAvatarRef {
+                shape,
+                expression,
+                color,
+            };
+        }
+        if let Some(pid) = &agent.profile_id
+            && let Some(profile) = state.settings.agents.iter().find(|p| &p.id == pid)
+        {
+            return NoticeFoldAvatarRef {
+                shape: profile.avatar.shape.as_str(),
+                expression: profile.avatar.expression.as_str(),
+                color: profile.avatar.color.as_str(),
+            };
+        }
+        if let Some(shape) = canonical_shape {
+            return NoticeFoldAvatarRef {
+                shape,
+                expression,
+                color,
+            };
+        }
+        if let Some(profile) = state
+            .settings
+            .agents
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(&agent.name))
+        {
+            return NoticeFoldAvatarRef {
+                shape: profile.avatar.shape.as_str(),
+                expression: profile.avatar.expression.as_str(),
+                color: profile.avatar.color.as_str(),
+            };
+        }
+        return NoticeFoldAvatarRef {
+            shape: "pocket",
+            expression,
+            color,
+        };
+    }
+    let trimmed_name = notice.agent_name.trim();
+    if !trimmed_name.is_empty()
+        && let Some(profile) = state
+            .settings
+            .agents
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(trimmed_name))
+    {
+        return NoticeFoldAvatarRef {
+            shape: profile.avatar.shape.as_str(),
+            expression: profile.avatar.expression.as_str(),
+            color: profile.avatar.color.as_str(),
+        };
+    }
+    NoticeFoldAvatarRef {
+        shape: "pocket",
+        expression: "neutral",
+        color: avatar::DEFAULT_HEX,
+    }
+}
+
+pub(crate) fn resolve_notice_fold_avatar(
+    state: &mh_protocol::WorkspaceState,
+    notice: &AgentCompletionNotice,
+) -> mh_protocol::settings::Avatar {
+    let parts = resolve_notice_fold_avatar_parts(state, notice);
+    mh_protocol::settings::Avatar {
+        expression: parts.expression.into(),
+        shape: parts.shape.into(),
+        color: parts.color.into(),
+    }
+}
+
+pub(crate) fn agent_notice_row(
+    t: &Tokens,
+    fold_avatar: &mh_protocol::settings::Avatar,
+    kind: texts::AgentNoticeKind,
+    name: &str,
+    content_w: f32,
+) -> El {
+    let sentence = texts::agent_notice_sentence(t.lang, kind, name);
+    row()
+        .role("listitem")
+        .label(sentence.clone())
+        .w_full()
+        .max_w(content_w)
+        .py(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(avatar::chief(fold_avatar, 20.0))
+        .child(
+            text(sentence)
+                .font(sans(12.5, 500.0, 18.0, -0.005))
+                .color(t.text_2)
+                .min_w(0.0)
+                .grow(1.0)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
 pub(crate) fn agent_completion_notice_pill(
+    s: &AppState,
     t: &Tokens,
     notice: &AgentCompletionNotice,
     content_w: f32,
 ) -> El {
-    let (status_color, status_icon, status_text) = match notice.status {
-        RunStatus::Done => (t.green, &icons::CHECK, texts::AGENT_COMPLETED.get(t.lang)),
-        RunStatus::Failed => (t.red, &icons::CLOSE, texts::AGENT_FAILED.get(t.lang)),
-        RunStatus::Running => (t.amber, &icons::CLOCK, texts::RUNNING.get(t.lang)),
-    };
-    let task_line = notice
-        .task
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    let show_folder = content_w >= 360.0 && !notice.folder.trim().is_empty();
-    let show_task = content_w >= 460.0 && !task_line.is_empty();
-    let name_max_w = (content_w * 0.24).clamp(64.0, 140.0);
-    let folder_max_w = (content_w * 0.20).clamp(60.0, 130.0);
-    let task_max_w = (content_w * 0.28).clamp(64.0, 200.0);
-
-    let mut a11y_parts = vec![
-        texts::AGENT_FINISHED.get(t.lang).to_owned(),
-        notice.agent_name.clone(),
-    ];
-    if !notice.folder.trim().is_empty() {
-        a11y_parts.push(format!("#{}", notice.folder.trim()));
-    }
-    if !task_line.is_empty() {
-        a11y_parts.push(task_line.to_owned());
-    }
-    if let Some(pr) = notice.pr_number {
-        a11y_parts.push(texts::pr_tag(pr));
-    }
-    if let Some(ms) = notice.duration_ms {
-        a11y_parts.push(texts::duration_short(ms));
-    }
-    a11y_parts.push(status_text.to_owned());
-
-    let mut inner = row()
-        .max_w(content_w)
-        .h(25.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(9.0)
-        .clip_rounded(9.0)
-        .fill(t.chip)
-        .child(
-            text(texts::AGENT_FINISHED.get(t.lang))
-                .font(sans(11.5, 500.0, 15.0, 0.0))
-                .color(t.text_2)
-                .a11y_hidden(),
-        )
-        .child(separator(t, 11.0, 0.7))
-        .child(
-            text(notice.agent_name.clone())
-                .font(sans(11.5, 500.0, 15.0, 0.0))
-                .color(t.text)
-                .max_w(name_max_w)
-                .truncate()
-                .a11y_hidden(),
-        );
-    if show_folder {
-        inner = inner.child(separator(t, 11.0, 0.7)).child(
-            text(format!("#{}", notice.folder.trim()))
-                .font(sans(11.0, 400.0, 15.0, 0.0))
-                .color(t.text_2)
-                .max_w(folder_max_w)
-                .truncate()
-                .a11y_hidden(),
-        );
-    }
-    if show_task {
-        inner = inner.child(separator(t, 11.0, 0.7)).child(
-            text(task_line.to_owned())
-                .font(sans(11.5, 400.0, 15.0, 0.0))
-                .color(t.text_2)
-                .max_w(task_max_w)
-                .truncate()
-                .a11y_hidden(),
-        );
-    }
-    if let Some(pr) = notice.pr_number {
-        inner = inner.child(separator(t, 11.0, 0.7)).child(
-            text(texts::pr_tag(pr))
-                .font(sans(11.0, 500.0, 15.0, 0.0))
-                .color(t.text)
-                .a11y_hidden(),
-        );
-    }
-    if let Some(ms) = notice.duration_ms {
-        inner = inner.child(separator(t, 11.0, 0.7)).child(
-            text(texts::duration_short(ms))
-                .font(sans(11.0, 400.0, 15.0, 0.0))
-                .color(t.text_2)
-                .a11y_hidden(),
-        );
-    }
-    inner = inner.child(separator(t, 11.0, 0.7)).child(
-        row()
-            .gap(3.0)
-            .center_y()
-            .child(icon(status_icon, 12.0).color(status_color).a11y_hidden())
-            .child(
-                text(status_text)
-                    .font(sans(11.5, 500.0, 15.0, 0.0))
-                    .color(status_color)
-                    .a11y_hidden(),
-            ),
-    );
-    el().role("listitem")
-        .label(a11y_parts.join(" · "))
-        .w_full()
-        .py(2.0)
-        .center()
-        .child(inner)
+    let fold_avatar = resolve_notice_fold_avatar(s.client.state(), notice);
+    agent_notice_row(
+        t,
+        &fold_avatar,
+        texts::AgentNoticeKind::from(notice.status),
+        texts::agent_completion_display_name(notice),
+        content_w,
+    )
 }
 
 /* ============================================================
