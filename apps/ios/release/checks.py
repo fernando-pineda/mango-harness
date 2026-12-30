@@ -10,7 +10,7 @@ LANGUAGES = ("en", "es")
 HTTP_DOMAINS = {"100.64.0.0/10", "ts.net"}
 DEMO = ("demoscene", "demo.json")
 NAMES = ("kinal", "medstone", "aspire", "shield", "fernando", "pineda")
-AVATAR_SHAPES = {"Shield"}
+AVATAR_SHAPES = {"Shield", "shield"}
 KNOWN_SDK_LOCAL_URL = re.compile(
     r"http://localhost:8969/stream(?![A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-])"
 )
