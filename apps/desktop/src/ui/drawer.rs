@@ -4,9 +4,9 @@ use super::popover::EASE_OUT;
 use super::{scrim, shadowed};
 use crate::theme::Tokens;
 
-pub const DRAWER_FLOATS: bool = false;
+pub const DRAWER_FLOATS: bool = true;
 pub const DRAWER_INSET: f32 = inset(DRAWER_FLOATS);
-const RADIUS: f32 = 24.0;
+pub const DRAWER_RADIUS: f32 = 24.0;
 const SHEET: Curve = Curve::tween(0.3, Easing::cubic(0.32, 0.72, 0.0, 1.0));
 const FADE: Curve = Curve::tween(0.3, EASE_OUT);
 
@@ -42,17 +42,18 @@ pub(super) fn drawer_shape(
         .role("dialog")
         .label(label.into())
         .pin(None, edge, edge, edge)
-        .fill(t.drawer)
         .border_layout()
         .on_press(TxHandler::any(|tx| tx.live_only()))
         .focusable(false)
         .transition(slide.fade_last(0.01))
         .transition_motion(SHEET, SHEET);
     if floats {
-        shadowed(panel, &t.board.shadow_xs)
-            .radius(RADIUS)
-            .clip_rounded(RADIUS)
-            .border(1.0, t.board.separator_border)
+        let card = panel
+            .fill(t.board.background_secondary_default)
+            .radius(DRAWER_RADIUS)
+            .clip_rounded(DRAWER_RADIUS)
+            .border(1.0, t.board.border_button_white);
+        shadowed(card, &t.board.shadow_sidebar)
     } else {
         let shade = if dark {
             Color::BLACK.alpha(0.3)
@@ -60,6 +61,7 @@ pub(super) fn drawer_shape(
             Color::srgb(0x141419).alpha(0.12)
         };
         panel
+            .fill(t.drawer)
             .border_sides([0.0, 0.0, 0.0, 1.0], t.line_strong)
             .box_shadow(Shadow {
                 x: -24.0,
