@@ -80,9 +80,10 @@ pub fn poll(s: &AppState) -> bool {
     let mut changed = false;
     let mut sizes = Vec::new();
     {
-        let images = s.panel.images.borrow();
-        for ((path, _), held) in images.iter() {
+        let mut images = s.panel.images.borrow_mut();
+        for ((path, _), held) in images.iter_mut() {
             if !held.settled && held.image.is_ready() {
+                held.settled = true;
                 changed = true;
                 if let Some(size) = held.image.size() {
                     sizes.push((path.clone(), size));

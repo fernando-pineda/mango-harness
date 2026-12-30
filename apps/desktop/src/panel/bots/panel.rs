@@ -503,6 +503,7 @@ impl BotDotState {
     }
 }
 
+#[cfg(test)]
 pub fn bot_dot_state(agents: &mh_protocol::agents::State, bot: &Agent) -> BotDotState {
     if working::is_bot_working(agents, bot) {
         BotDotState::Working
@@ -549,8 +550,14 @@ pub fn bot_avatar_with_dot_scoped(
     scope: Option<&str>,
 ) -> El {
     let av = bot.bot_avatar();
-    let dot_state = bot_dot_state(&s.client.state().agents, bot);
-    let is_working = dot_state == BotDotState::Working;
+    let is_working = working::is_bot_working_indexed(s, &bot.id);
+    let dot_state = if is_working {
+        BotDotState::Working
+    } else if bot.is_bot_paused() {
+        BotDotState::Inactive
+    } else {
+        BotDotState::Active
+    };
     let allow_animation = s.frozen_now.is_none() && !s.disconnected();
     let (dot_size, border_w, pin_inset) = if size >= 48.0 {
         (12.0, 2.0, 2.0)
@@ -593,11 +600,18 @@ pub fn bot_avatar_with_dot_scoped(
 
 pub fn group_avatar_stack(s: &AppState, _t: &Tokens, group: &Group, item_size: f32) -> El {
     let agents_state = &s.client.state().agents;
-    let mut bots: Vec<(&Agent, bool)> = agents_state
-        .group_member_bots(group)
-        .into_iter()
-        .map(|b| (b, working::is_bot_working(agents_state, b)))
-        .collect();
+    let idx = s.workspace_index();
+    let mut bots: Vec<(&Agent, bool)> = idx
+        .group_members
+        .get(&group.id)
+        .map(|indices| {
+            indices
+                .iter()
+                .filter_map(|&i| agents_state.agents.get(i))
+                .map(|b| (b, idx.is_bot_working(&b.id)))
+                .collect()
+        })
+        .unwrap_or_default();
     bots.sort_by_key(|(b, is_working)| (!*is_working, !group.matches_chief(b)));
     bots.truncate(3);
     let allow_animation = s.frozen_now.is_none() && !s.disconnected();

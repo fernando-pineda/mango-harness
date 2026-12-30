@@ -12,7 +12,9 @@ use std::sync::mpsc;
 
 use anyhow::{Context, ensure};
 use mh_protocol::history::{AgentActivityResponse, AgentDiffResponse, HistoryPage};
-use mh_protocol::{ClientMsg, Command, Event, UnixMs, WorkspaceState, agents, chat};
+use mh_protocol::{
+    AgentId, ClientMsg, Command, Event, UnixMs, WorkspaceState, agents, chat, settings,
+};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use config::{Config, ConfigError, Endpoint};
@@ -138,13 +140,208 @@ impl PendingChange {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DomainRevs {
+    pub roster: u64,
+    pub agents: u64,
+    pub schedules: u64,
+    pub chat: u64,
+    pub settings: u64,
+    pub connectors: u64,
+    pub providers: u64,
+    pub learning: u64,
+    pub browser: u64,
+    pub journeys: u64,
+}
+
+impl DomainRevs {
+    fn bump_all(&mut self) {
+        self.roster += 1;
+        self.agents += 1;
+        self.schedules += 1;
+        self.chat += 1;
+        self.settings += 1;
+        self.connectors += 1;
+        self.providers += 1;
+        self.learning += 1;
+        self.browser += 1;
+        self.journeys += 1;
+    }
+
+    fn bump_for_event(&mut self, event: &Event) {
+        match event {
+            Event::Chat(_) => self.chat += 1,
+            Event::Agents(e) => {
+                self.agents += 1;
+                match e {
+                    agents::Event::ScheduledTaskUpserted(_)
+                    | agents::Event::ScheduledTaskRemoved { .. } => {
+                        self.schedules += 1;
+                    }
+                    agents::Event::AgentTextAppended { .. }
+                    | agents::Event::AgentMessageUpserted { .. }
+                    | agents::Event::GroupMessageUpserted { .. }
+                    | agents::Event::GroupTextAppended { .. }
+                    | agents::Event::AgentActivity { .. }
+                    | agents::Event::AgentActivityUpdated { .. } => {}
+                    _ => {
+                        self.roster += 1;
+                    }
+                }
+            }
+            Event::Providers(_) => self.providers += 1,
+            Event::Learning(_) => self.learning += 1,
+            Event::Connectors(_) => self.connectors += 1,
+            Event::Browser(_) => self.browser += 1,
+            Event::Settings(_) => {
+                self.settings += 1;
+                self.roster += 1;
+            }
+            Event::Journeys(_) => self.journeys += 1,
+        }
+    }
+
+    fn bump_for_pending(&mut self, change: &PendingChange) {
+        match change {
+            PendingChange::Event(event) => self.bump_for_event(event),
+            PendingChange::BotProvider { .. } | PendingChange::AgentEffort { .. } => {
+                self.agents += 1;
+                self.roster += 1;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ConfirmedAgentFields {
+    provider: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl ConfirmedAgentFields {
+    fn capture(agent: &agents::Agent) -> Self {
+        Self {
+            provider: agent.provider.clone(),
+            model: agent.model.clone(),
+            effort: agent.effort.clone(),
+        }
+    }
+
+    fn restore(&self, agent: &mut agents::Agent) {
+        agent.provider = self.provider.clone();
+        agent.model = self.model.clone();
+        agent.effort = self.effort.clone();
+    }
+}
+
+#[derive(Default)]
+struct ConfirmedOverlay {
+    settings: Option<settings::State>,
+    agents: std::collections::HashMap<AgentId, ConfirmedAgentFields>,
+}
+
+impl ConfirmedOverlay {
+    fn is_empty(&self) -> bool {
+        self.settings.is_none() && self.agents.is_empty()
+    }
+
+    fn capture_for(&mut self, state: &WorkspaceState, change: &PendingChange) {
+        match change {
+            PendingChange::Event(Event::Settings(_)) => {
+                self.settings.get_or_insert_with(|| state.settings.clone());
+            }
+            PendingChange::BotProvider { id, .. } => {
+                if !self.agents.contains_key(id)
+                    && let Some(a) = state.agents.agents.iter().find(|a| a.id == *id)
+                {
+                    self.agents
+                        .insert(id.clone(), ConfirmedAgentFields::capture(a));
+                }
+            }
+            PendingChange::AgentEffort { agent, .. } => {
+                if !self.agents.contains_key(agent)
+                    && let Some(a) = state.agents.agents.iter().find(|a| a.id == *agent)
+                {
+                    self.agents
+                        .insert(agent.clone(), ConfirmedAgentFields::capture(a));
+                }
+            }
+            PendingChange::Event(_) => {}
+        }
+    }
+
+    fn apply_daemon_event(&mut self, state: &mut WorkspaceState, event: &Event) -> bool {
+        if self.is_empty() {
+            state.apply(event);
+            return false;
+        }
+        match event {
+            Event::Settings(se) => {
+                if let Some(confirmed) = &mut self.settings {
+                    confirmed.apply(se);
+                } else {
+                    state.settings.apply(se);
+                }
+                self.settings.is_some()
+            }
+            Event::Agents(agents::Event::AgentUpserted(agent)) => {
+                let touched = self.agents.contains_key(&agent.id);
+                state.apply(event);
+                if touched
+                    && let Some(updated) = state.agents.agents.iter().find(|a| a.id == agent.id)
+                {
+                    self.agents
+                        .insert(agent.id.clone(), ConfirmedAgentFields::capture(updated));
+                }
+                touched
+            }
+            Event::Agents(agents::Event::AgentRemoved { id }) => {
+                self.agents.remove(id);
+                state.apply(event);
+                false
+            }
+            _ => {
+                state.apply(event);
+                false
+            }
+        }
+    }
+
+    fn restore_into(&mut self, state: &mut WorkspaceState) {
+        if let Some(settings) = self.settings.take() {
+            state.settings = settings;
+        }
+        for (id, saved) in self.agents.drain() {
+            if let Some(agent) = state.agents.agents.iter_mut().find(|a| a.id == id) {
+                saved.restore(agent);
+            }
+        }
+    }
+
+    fn reapply_pending(&self, state: &mut WorkspaceState, pending: &[(u64, PendingChange)]) {
+        if let Some(settings) = &self.settings {
+            state.settings = settings.clone();
+        }
+        for (id, saved) in &self.agents {
+            if let Some(agent) = state.agents.agents.iter_mut().find(|a| a.id == *id) {
+                saved.restore(agent);
+            }
+        }
+        for (_, change) in pending {
+            change.apply(state);
+        }
+    }
+}
+
 pub struct Client {
     state: WorkspaceState,
-    confirmed: Option<Box<WorkspaceState>>,
+    overlay: ConfirmedOverlay,
     pending: Vec<(u64, PendingChange)>,
     unanswered: Vec<(u64, Command)>,
     revision: u64,
     snapshot_rev: u64,
+    revs: DomainRevs,
     online: bool,
     installing: bool,
     outdated: Option<Outdated>,
@@ -489,11 +686,12 @@ impl Client {
         state.normalize();
         Self {
             state,
-            confirmed: None,
+            overlay: ConfirmedOverlay::default(),
             pending: Vec::new(),
             unanswered: Vec::new(),
             revision: 0,
             snapshot_rev: 0,
+            revs: DomainRevs::default(),
             online: false,
             installing: false,
             outdated: None,
@@ -513,6 +711,10 @@ impl Client {
 
     pub fn snapshot_revision(&self) -> u64 {
         self.snapshot_rev
+    }
+
+    pub fn revs(&self) -> DomainRevs {
+        self.revs
     }
 
     pub fn online(&self) -> bool {
@@ -660,10 +862,10 @@ impl Client {
     }
 
     pub fn prepend_chat_history(&mut self, page: HistoryPage<chat::Message>) {
-        self.daemon_state()
+        self.state
             .chat
             .prepend_history(page.messages, page.has_more, page.total);
-        self.rebuild();
+        self.revs.chat += 1;
         self.revision += 1;
     }
 
@@ -673,14 +875,14 @@ impl Client {
         page: HistoryPage<agents::AgentMessage>,
     ) {
         if let Some(agent) = self
-            .daemon_state()
+            .state
             .agents
             .agents
             .iter_mut()
             .find(|a| a.id == agent_id)
         {
             agent.prepend_history(page.messages, page.has_more, page.total);
-            self.rebuild();
+            self.revs.agents += 1;
             self.revision += 1;
         }
     }
@@ -691,14 +893,14 @@ impl Client {
         page: HistoryPage<agents::GroupMessage>,
     ) {
         if let Some(group) = self
-            .daemon_state()
+            .state
             .agents
             .groups
             .iter_mut()
             .find(|g| g.id == group_id)
         {
             group.prepend_history(page.messages, page.has_more, page.total);
-            self.rebuild();
+            self.revs.agents += 1;
             self.revision += 1;
         }
     }
@@ -707,6 +909,7 @@ impl Client {
         match &mut self.backend {
             Backend::Offline { sent } => {
                 if let Some(change) = simulated_change(&command, &self.state) {
+                    self.revs.bump_for_pending(&change);
                     change.apply(&mut self.state);
                     self.revision += 1;
                 }
@@ -772,6 +975,7 @@ impl Client {
             return Vec::new();
         }
         let mut changed = false;
+        let mut needs_overlay_rebuild = false;
         let mut events = Vec::new();
         for update in updates {
             match update {
@@ -783,18 +987,29 @@ impl Client {
                 }
                 Update::Snapshot(mut state) => {
                     state.normalize();
-                    *self.daemon_state() = *state;
+                    self.state = *state;
+                    self.overlay = ConfirmedOverlay::default();
+                    for (_, change) in &self.pending {
+                        self.overlay.capture_for(&self.state, change);
+                    }
+                    needs_overlay_rebuild = !self.pending.is_empty();
                     self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
+                    self.revs.bump_all();
                     changed = true;
                 }
                 Update::Event(event) => {
-                    self.daemon_state().apply(&event);
+                    if self.overlay.apply_daemon_event(&mut self.state, &event) {
+                        needs_overlay_rebuild = true;
+                    }
+                    self.revs.bump_for_event(&event);
                     events.push(*event);
                     changed = true;
                 }
                 Update::Pairing(pairing) => {
-                    self.pairing = pairing;
-                    changed = true;
+                    if self.pairing != pairing {
+                        self.pairing = pairing;
+                        changed = true;
+                    }
                 }
                 Update::Installing(installing) => {
                     if self.installing != installing {
@@ -803,8 +1018,10 @@ impl Client {
                     }
                 }
                 Update::Outdated(outdated) => {
-                    self.outdated = outdated;
-                    changed = true;
+                    if self.outdated != outdated {
+                        self.outdated = outdated;
+                        changed = true;
+                    }
                 }
                 Update::Settled { id, failure } => {
                     if failure.is_some() {
@@ -812,13 +1029,19 @@ impl Client {
                     }
                     self.failures.extend(failure.map(|failure| *failure));
                     if self.settle(id) {
+                        needs_overlay_rebuild = true;
                         changed = true;
                     }
                 }
             }
         }
-        if changed {
+        if needs_overlay_rebuild {
             self.rebuild();
+            self.revs.settings += 1;
+            self.revs.agents += 1;
+            self.revs.roster += 1;
+        }
+        if changed {
             self.revision += 1;
         }
         events
@@ -836,15 +1059,11 @@ impl Client {
         std::mem::take(&mut self.failures)
     }
 
-    fn daemon_state(&mut self) -> &mut WorkspaceState {
-        self.confirmed.as_deref_mut().unwrap_or(&mut self.state)
-    }
-
     fn expect(&mut self, id: u64, command: &Command) -> bool {
         self.unanswered.push((id, command.clone()));
         if let Some(change) = expected_change(command) {
-            self.confirmed
-                .get_or_insert_with(|| Box::new(self.state.clone()));
+            self.overlay.capture_for(&self.state, &change);
+            self.revs.bump_for_pending(&change);
             change.apply(&mut self.state);
             self.pending.push((id, change));
             return true;
@@ -865,14 +1084,9 @@ impl Client {
 
     fn rebuild(&mut self) {
         if self.pending.is_empty() {
-            if let Some(confirmed) = self.confirmed.take() {
-                self.state = *confirmed;
-            }
-        } else if let Some(confirmed) = &self.confirmed {
-            self.state = (**confirmed).clone();
-            for (_, change) in &self.pending {
-                change.apply(&mut self.state);
-            }
+            self.overlay.restore_into(&mut self.state);
+        } else {
+            self.overlay.reapply_pending(&mut self.state, &self.pending);
         }
     }
 }
@@ -1209,5 +1423,63 @@ mod tests {
             .unwrap();
         client.poll();
         assert_eq!(client.revision(), rev_before_noop);
+    }
+
+    #[test]
+    fn granular_domain_revs_isolate_streaming_deltas_from_roster_and_schedules() {
+        let (mut client, updates, _sent) = linked();
+        let mut initial = WorkspaceState::default();
+        let mut bot: agents::Agent = serde_json::from_value(serde_json::json!({
+            "id": "bot-sol",
+            "name": "Sol",
+            "folder": "mango",
+            "provider": "google",
+            "task": "Bot",
+            "status": "running",
+            "started_at": 1,
+            "finished_at": null,
+            "progress": null,
+            "output": "",
+            "parent": null,
+            "avatar": { "shape": "slender", "color": "#5b8def" },
+            "inspector": null,
+            "bot": { "role": "Ops", "soul": "", "instructions": "", "pinned": true }
+        }))
+        .unwrap();
+        bot.messages.push(agents::AgentMessage {
+            id: "m-1".into(),
+            sender: agents::AgentMessageSender::Agent,
+            text: "Hello".into(),
+            at: 2,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: None,
+            reply_to: None,
+        });
+        initial.agents.agents.push(bot);
+        updates.send(Update::Snapshot(Box::new(initial))).unwrap();
+        client.poll();
+
+        let revs0 = client.revs();
+        updates
+            .send(Update::Event(Box::new(Event::Agents(
+                agents::Event::AgentTextAppended {
+                    agent: "bot-sol".into(),
+                    id: "m-1".into(),
+                    text: " world".into(),
+                },
+            ))))
+            .unwrap();
+        client.poll();
+        let revs1 = client.revs();
+        assert_eq!(revs1.agents, revs0.agents + 1);
+        assert_eq!(revs1.roster, revs0.roster);
+        assert_eq!(revs1.schedules, revs0.schedules);
+        assert_eq!(revs1.settings, revs0.settings);
+        assert_eq!(
+            client.state().agents.agents[0].messages[0].text,
+            "Hello world"
+        );
     }
 }

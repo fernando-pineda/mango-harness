@@ -147,7 +147,7 @@ struct TaggedCommand: Encodable {
 
 extension Array where Element: Identifiable {
     mutating func upsert(_ element: Element) {
-        if let index = firstIndex(where: { $0.id == element.id }) {
+        if let index = lastIndex(where: { $0.id == element.id }) {
             self[index] = element
         } else {
             append(element)
@@ -155,7 +155,7 @@ extension Array where Element: Identifiable {
     }
 
     mutating func update(_ id: Element.ID, _ change: (inout Element) -> Void) {
-        guard let index = firstIndex(where: { $0.id == id }) else { return }
+        guard let index = lastIndex(where: { $0.id == id }) else { return }
         change(&self[index])
     }
 

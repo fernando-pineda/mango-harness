@@ -39,7 +39,40 @@ public enum Markdown {
         var end: Int
     }
 
+    private final class BoundedCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private let limit: Int
+        private var storage: [Key: Value] = [:]
+
+        init(limit: Int) {
+            self.limit = limit
+        }
+
+        func get(_ key: Key) -> Value? {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage[key]
+        }
+
+        func set(_ key: Key, value: Value) {
+            lock.lock()
+            defer { lock.unlock() }
+            if storage.count >= limit {
+                storage.removeAll(keepingCapacity: true)
+            }
+            storage[key] = value
+        }
+    }
+
+    private static let blocksCache = BoundedCache<String, [Block]>(limit: 512)
+    private static let plainCache = BoundedCache<String, String>(limit: 512)
+    private static let maxCachedBytes = 16_384
+
     public static func blocks(_ source: String, isArriving: Bool = false) -> [Block] {
+        let cacheable = !isArriving && source.utf8.count <= maxCachedBytes
+        if cacheable, let hit = blocksCache.get(source) {
+            return hit
+        }
         var endedWithNewline = source.last?.isNewline ?? false
         var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { String($0) }
@@ -50,11 +83,23 @@ public enum Markdown {
         if isArriving {
             lines = holdPendingTable(lines, endedWithNewline: endedWithNewline)
         }
-        return parseLines(lines, isArriving: isArriving)
+        let parsed = parseLines(lines, isArriving: isArriving)
+        if cacheable {
+            blocksCache.set(source, value: parsed)
+        }
+        return parsed
     }
 
     public static func plain(_ source: String) -> String {
-        plainLines(blocks(source)).joined(separator: "\n")
+        let cacheable = source.utf8.count <= maxCachedBytes
+        if cacheable, let hit = plainCache.get(source) {
+            return hit
+        }
+        let result = plainLines(blocks(source)).joined(separator: "\n")
+        if cacheable {
+            plainCache.set(source, value: result)
+        }
+        return result
     }
 
     private static func plainLines(_ blocks: [Block]) -> [String] {

@@ -59,8 +59,7 @@ pub fn chief_live(avatar: &Avatar, size: f32, live: &AvatarLive, animated: bool)
     let hex = resolve_hex(&avatar.color);
     let clock = Rc::clone(&live.clock);
     canvas_with_live(&live.rev, move |_, _, _| {
-        let pose = AvatarPose::at(clock.get());
-        fold::draw_fold_shape(shape, eyes, &hex, size, pose, true)
+        fold::draw_fold_shape_animated(shape, eyes, &hex, size, clock.get(), true)
     })
     .size(size, size)
     .a11y_hidden()
@@ -105,8 +104,7 @@ pub fn bot_live(
         BotAvatarMode::Working if allow_animation => {
             let clock = Rc::clone(&live.clock);
             canvas_with_live(&live.rev, move |_, _, _| {
-                let pose = AvatarPose::at(clock.get());
-                fold::draw_fold_shape(shape, eyes, &hex, size, pose, true)
+                fold::draw_fold_shape_animated(shape, eyes, &hex, size, clock.get(), true)
             })
             .size(size, size)
             .a11y_hidden()

@@ -2270,6 +2270,11 @@ impl Runtime {
     }
 
     fn record_thinking_chunk(&self, desk: &Mutex<Desk>, raw_chunk: &str) {
+        fn contains_acp_ascii(s: &str) -> bool {
+            s.as_bytes()
+                .windows(3)
+                .any(|w| w.eq_ignore_ascii_case(b"acp"))
+        }
         let mut desk = lock(desk);
         if desk.dismissed || desk.agent.is_bot() {
             return;
@@ -2282,16 +2287,24 @@ impl Runtime {
             .last_mut()
             .filter(|seg| seg.active)
         {
-            if !raw_chunk.is_empty() && last.text.chars().count() < MAX_THINKING_CHARS {
+            if !raw_chunk.is_empty() && last.text.len() < MAX_THINKING_CHARS * 4 {
+                let prev_len = last.text.len();
                 last.text.push_str(raw_chunk);
-                if last.text.to_ascii_lowercase().contains("acp") {
+                let mut check_start = prev_len.saturating_sub(2);
+                while check_start > 0 && !last.text.is_char_boundary(check_start) {
+                    check_start -= 1;
+                }
+                if contains_acp_ascii(&last.text[check_start..])
+                    || (last.text.len() > MAX_THINKING_CHARS
+                        && last.text.chars().count() > MAX_THINKING_CHARS)
+                {
                     last.text = sanitize_preserving_whitespace(&last.text, MAX_THINKING_CHARS);
                 }
             }
             false
         } else {
             let after_message = desk.agent.messages.last().map(|m| m.id.clone());
-            let initial = if raw_chunk.to_ascii_lowercase().contains("acp") {
+            let initial = if contains_acp_ascii(raw_chunk) || raw_chunk.len() > MAX_THINKING_CHARS {
                 sanitize_preserving_whitespace(raw_chunk, MAX_THINKING_CHARS)
             } else {
                 raw_chunk.to_owned()
@@ -3645,7 +3658,13 @@ impl Worker {
                 });
                 if let Some(mid) = &streaming_msg_id {
                     let mut locked = lock(&desk);
-                    if let Some(m) = locked.agent.messages.iter_mut().find(|m| &m.id == mid) {
+                    if let Some(m) = locked
+                        .agent
+                        .messages
+                        .iter_mut()
+                        .rev()
+                        .find(|m| &m.id == mid)
+                    {
                         m.text.push_str(text);
                     }
                     runtime.emit_agent(Event::AgentTextAppended {

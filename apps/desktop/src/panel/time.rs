@@ -11,7 +11,11 @@ pub fn ticking_now<'a>(
     cx: &Cx<AppState>,
     agents: impl IntoIterator<Item = &'a Agent>,
 ) -> UnixMs {
-    if s.frozen_now.is_none() && agents.into_iter().any(|a| a.finished_at.is_none()) {
+    if s.frozen_now.is_none()
+        && agents
+            .into_iter()
+            .any(|a| a.finished_at.is_none() && crate::shell::working::is_agent_working(a))
+    {
         cx.wake_at_unix((cx.unix_ms().div_euclid(SECOND_MS) + 1) * SECOND_MS);
     }
     s.now_ms(cx)

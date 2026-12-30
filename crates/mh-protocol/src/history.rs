@@ -140,20 +140,17 @@ pub fn bound_activity(activity: &mut AgentActivityResponse) {
     for seg in &mut activity.thinking {
         truncate_chars_in_place(&mut seg.text, MAX_THINKING_CHARS);
     }
-    loop {
-        let total: usize = activity
-            .tool_calls
+    let mut total: usize = activity
+        .tool_calls
+        .iter()
+        .map(tool_call_bytes)
+        .sum::<usize>()
+        + activity
+            .thinking
             .iter()
-            .map(tool_call_bytes)
-            .sum::<usize>()
-            + activity
-                .thinking
-                .iter()
-                .map(thinking_segment_bytes)
-                .sum::<usize>();
-        if total <= MAX_ACTIVITY_TOTAL_BYTES {
-            break;
-        }
+            .map(thinking_segment_bytes)
+            .sum::<usize>();
+    while total > MAX_ACTIVITY_TOTAL_BYTES {
         let drop_tool = match (activity.tool_calls.first(), activity.thinking.first()) {
             (Some(t), Some(th)) if activity.tool_calls.len() > 1 && activity.thinking.len() > 1 => {
                 t.started_at <= th.started_at
@@ -163,9 +160,11 @@ pub fn bound_activity(activity: &mut AgentActivityResponse) {
             _ => break,
         };
         if drop_tool {
-            activity.tool_calls.remove(0);
+            let removed = activity.tool_calls.remove(0);
+            total = total.saturating_sub(tool_call_bytes(&removed));
         } else {
-            activity.thinking.remove(0);
+            let removed = activity.thinking.remove(0);
+            total = total.saturating_sub(thinking_segment_bytes(&removed));
         }
     }
 }

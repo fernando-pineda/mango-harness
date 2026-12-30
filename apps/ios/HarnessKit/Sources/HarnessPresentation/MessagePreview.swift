@@ -48,9 +48,51 @@ public enum MessagePreview: Sendable {
         }
     }
 
+    private struct CacheKey: Hashable, Sendable {
+        let raw: String
+        let attachmentHint: String
+    }
+
+    private final class PreviewCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let limit = 1024
+        private var storage: [CacheKey: String] = [:]
+
+        func get(_ key: CacheKey) -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage[key]
+        }
+
+        func set(_ key: CacheKey, value: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            if storage.count >= limit {
+                storage.removeAll(keepingCapacity: true)
+            }
+            storage[key] = value
+        }
+    }
+
+    private static let cache = PreviewCache()
+    private static let maxCachedBytes = 4096
+
     /// Format a raw Markdown message into a clean single-line plain preview.
     public static func format(_ raw: String, attachmentHint: String) -> String {
         guard !raw.isEmpty else { return "" }
+        let cacheable = raw.utf8.count <= maxCachedBytes
+        let key = CacheKey(raw: raw, attachmentHint: attachmentHint)
+        if cacheable, let hit = cache.get(key) {
+            return hit
+        }
+        let formatted = formatUncached(raw, attachmentHint: attachmentHint)
+        if cacheable {
+            cache.set(key, value: formatted)
+        }
+        return formatted
+    }
+
+    private static func formatUncached(_ raw: String, attachmentHint: String) -> String {
         var out = Output()
         var fenceChar: Character?
         var fenceLen = 0

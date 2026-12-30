@@ -12,7 +12,7 @@ use crate::ui::{self, mono};
 
 pub const LINE: &str = "chief-working";
 const PATIENCE_SECS: f64 = 1.0;
-const DOTS_TICK_SECS: f64 = 0.08;
+const DOTS_TICK_SECS: f64 = crate::app::ANIM_TICK_SECS;
 const APPEAR: Curve = Curve::tween(0.15, rune::Easing::EASE);
 
 pub struct Working {
@@ -25,6 +25,8 @@ pub struct Working {
     pub agent_since: Option<f64>,
     pub agent_elapsed: f64,
     pub agent_step: u64,
+    chief_wake_armed: bool,
+    agent_wake_armed: bool,
     chief_dots_rev: LiveRev,
     agent_dots_rev: LiveRev,
     chief_step_live: Rc<Cell<u64>>,
@@ -48,6 +50,8 @@ impl Default for Working {
             agent_since: None,
             agent_elapsed: 0.0,
             agent_step: 0,
+            chief_wake_armed: false,
+            agent_wake_armed: false,
             chief_dots_rev: LiveRev::new(),
             agent_dots_rev: LiveRev::new(),
             chief_step_live: Rc::new(Cell::new(0)),
@@ -78,6 +82,7 @@ pub fn is_agent_working(agent: &Agent) -> bool {
     matches!(agent.status, Status::Planning | Status::Running)
 }
 
+#[cfg(test)]
 pub fn has_working_subagent(agents: &mh_protocol::agents::State, bot_id: &str) -> bool {
     agents.agents.iter().any(|agent| {
         if agent.id == bot_id
@@ -107,8 +112,13 @@ pub fn has_working_subagent(agents: &mh_protocol::agents::State, bot_id: &str) -
     })
 }
 
+#[cfg(test)]
 pub fn is_bot_working(agents: &mh_protocol::agents::State, bot: &Agent) -> bool {
     is_agent_working(bot) || has_working_subagent(agents, &bot.id)
+}
+
+pub fn is_bot_working_indexed(s: &AppState, bot_id: &str) -> bool {
+    s.workspace_index().is_bot_working(bot_id)
 }
 
 pub fn has_visible_running_watcher(s: &AppState) -> bool {
@@ -141,36 +151,36 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
         return false;
     }
     let state = s.client.state();
-    if state
-        .chat
-        .chief_subagents
-        .iter()
-        .any(|sub| sub.status == mh_protocol::chat::SubagentRunStatus::Running)
+    if !s.nav.bots_v2
+        && state
+            .chat
+            .chief_subagents
+            .iter()
+            .any(|sub| sub.status == mh_protocol::chat::SubagentRunStatus::Running)
     {
         return true;
     }
+    let idx = s.workspace_index();
     if s.nav.bots_v2 {
-        if state.agents.bots().any(is_agent_working) {
+        if idx.has_any_working_bot {
             return true;
         }
-        let has_working_subagent = |bot_id: &str| {
-            state
-                .agents
-                .subagents(bot_id)
-                .any(|a| !a.is_bot() && a.is_active_in_panel() && is_agent_working(a))
-        };
         match crate::panel::bots::workspace::active_selection(s) {
             Some(crate::panel::bots::workspace::ActiveTarget::Bot(bot))
-                if has_working_subagent(&bot.id) =>
+                if idx.has_working_child(&state.agents, &bot.id) =>
             {
                 return true;
             }
             Some(crate::panel::bots::workspace::ActiveTarget::Group(group))
-                if state
-                    .agents
-                    .group_member_bots(group)
-                    .into_iter()
-                    .any(|b| has_working_subagent(&b.id)) =>
+                if idx.group_members.get(&group.id).is_some_and(|members| {
+                    members.iter().any(|&i| {
+                        state
+                            .agents
+                            .agents
+                            .get(i)
+                            .is_some_and(|b| idx.has_working_child(&state.agents, &b.id))
+                    })
+                }) =>
             {
                 return true;
             }
@@ -180,43 +190,29 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
     if s.nav.panel_open {
         match s.panel.bots.tab {
             crate::panel::bots::PanelTab::Deployed => {
-                if state
-                    .agents
-                    .agents
-                    .iter()
-                    .any(|a| !a.is_bot() && a.is_active_in_panel() && is_agent_working(a))
-                {
+                if idx.has_any_working_deployed {
                     return true;
                 }
             }
             crate::panel::bots::PanelTab::Bots => {
-                if state
-                    .agents
-                    .bots()
-                    .any(|bot| is_bot_working(&state.agents, bot))
-                {
+                if !idx.working_bot_ids.is_empty() {
                     return true;
                 }
                 if let Some(joined) = &s.panel.bots.joined {
                     match joined {
                         crate::panel::bots::JoinedSelection::Bot(id) => {
-                            if state
-                                .agents
-                                .subagents(id)
-                                .any(|a| a.is_active_in_panel() && is_agent_working(a))
-                            {
+                            if idx.has_working_child(&state.agents, id) {
                                 return true;
                             }
                         }
                         crate::panel::bots::JoinedSelection::BotGroup(gid) => {
-                            if let Some(group) = state.agents.bot_groups().find(|g| &g.id == gid)
-                                && state.agents.group_member_bots(group).into_iter().any(|b| {
-                                    state
-                                        .agents
-                                        .subagents(&b.id)
-                                        .any(|a| a.is_active_in_panel() && is_agent_working(a))
+                            if idx.group_members.get(gid).is_some_and(|members| {
+                                members.iter().any(|&i| {
+                                    state.agents.agents.get(i).is_some_and(|b| {
+                                        idx.has_working_child(&state.agents, &b.id)
+                                    })
                                 })
-                            {
+                            }) {
                                 return true;
                             }
                         }
@@ -226,17 +222,63 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
         }
     }
     if let Some(Drawer::Inspector(id)) = &s.nav.drawer
-        && (state
-            .agents
-            .agents
-            .iter()
-            .any(|a| &a.id == id && is_agent_working(a))
-            || state
-                .agents
-                .subagents(id)
-                .any(|a| a.is_active_in_panel() && is_agent_working(a)))
+        && (idx.agent(&state.agents, id).is_some_and(is_agent_working)
+            || idx.has_working_child(&state.agents, id))
     {
         return true;
+    }
+    false
+}
+
+// True only when a mounted status line reads `agent_color` / `agent_timer` (`agent_activity_row`
+// or deployed-agent drawer activity). Keeping `agent_color.snap` / `agent_timer.set` gated on
+// this preserves Rune's active-shape splice fast path when only avatars/spinners are visible.
+fn has_visible_agent_status_line(s: &AppState) -> bool {
+    let state = s.client.state();
+    let idx = s.workspace_index();
+    if let Some(Drawer::Inspector(id)) = &s.nav.drawer
+        && (idx.agent(&state.agents, id).is_some_and(is_agent_working)
+            || idx.has_working_child(&state.agents, id))
+    {
+        return true;
+    }
+    if s.nav.bots_v2 {
+        return match crate::panel::bots::workspace::active_selection(s) {
+            Some(crate::panel::bots::workspace::ActiveTarget::Bot(bot)) => is_agent_working(bot),
+            Some(crate::panel::bots::workspace::ActiveTarget::Group(group)) => {
+                idx.group_members.get(&group.id).is_some_and(|members| {
+                    members.iter().any(|&i| {
+                        state
+                            .agents
+                            .agents
+                            .get(i)
+                            .is_some_and(|b| !b.is_bot_paused() && is_agent_working(b))
+                    })
+                })
+            }
+            None => false,
+        };
+    }
+    if s.nav.panel_open
+        && matches!(s.panel.bots.tab, crate::panel::bots::PanelTab::Bots)
+        && let Some(joined) = &s.panel.bots.joined
+    {
+        return match joined {
+            crate::panel::bots::JoinedSelection::Bot(id) => {
+                idx.agent(&state.agents, id).is_some_and(is_agent_working)
+            }
+            crate::panel::bots::JoinedSelection::BotGroup(gid) => {
+                idx.group_members.get(gid).is_some_and(|members| {
+                    members.iter().any(|&i| {
+                        state
+                            .agents
+                            .agents
+                            .get(i)
+                            .is_some_and(|b| !b.is_bot_paused() && is_agent_working(b))
+                    })
+                })
+            }
+        };
     }
     false
 }
@@ -245,9 +287,14 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
     if s.client.state().chat.chief_subagents.is_empty() {
         s.shell.chief_subagents_open = false;
     }
-    let busy = s.client.state().chat.chief_busy && !s.disconnected();
-    let activity = s.client.state().chat.chief_activity.clone();
+    let busy = !s.nav.bots_v2 && s.client.state().chat.chief_busy && !s.disconnected();
+    let activity = if busy {
+        s.client.state().chat.chief_activity.clone()
+    } else {
+        None
+    };
     let agent_busy = has_visible_working_agent(s);
+    let show_agent_status = agent_busy && has_visible_agent_status_line(s);
     let frozen = s.frozen_now.is_some();
     let t = theme::tokens(s.dark());
     let working = &mut s.shell.working;
@@ -264,13 +311,18 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         let due = since + PATIENCE_SECS;
         working.shown = now >= due;
         if !working.shown {
-            tx.wake_at(due);
+            working.chief_wake_armed = true;
+            tx.wake_at_key(crate::app::WAKE_WORKING_CHIEF, due);
         } else if since.is_finite() {
             let shown_at = *working.shown_at.get_or_insert(now);
             working.elapsed = (now - shown_at).max(0.0);
             working.step = (working.elapsed / DOTS_TICK_SECS).floor() as u64;
             if !frozen {
-                tx.wake_at(shown_at + (working.step + 1) as f64 * DOTS_TICK_SECS);
+                working.chief_wake_armed = true;
+                tx.wake_at_key(
+                    crate::app::WAKE_WORKING_CHIEF,
+                    crate::app::next_aligned_tick(now, DOTS_TICK_SECS),
+                );
             }
             if working.step != old_step {
                 working.chief_step_live.set(working.step);
@@ -284,7 +336,7 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                 working.chief_timer.set(format!("{:.1}s", working.elapsed));
             }
         }
-    } else {
+    } else if working.since.is_some() || working.shown || working.chief_wake_armed {
         working.since = None;
         working.shown = false;
         working.shown_at = None;
@@ -294,6 +346,10 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         working.chief_step_live.set(0);
         working.chief_timer.set("0.0s");
         working.chief_color.snap(t.board.text_secondary);
+        if working.chief_wake_armed {
+            working.chief_wake_armed = false;
+            tx.cancel_wake(crate::app::WAKE_WORKING_CHIEF);
+        }
     }
     if agent_busy {
         let since = *working.agent_since.get_or_insert(now);
@@ -301,29 +357,39 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
             working.agent_elapsed = (now - since).max(0.0);
             working.agent_step = (working.agent_elapsed / DOTS_TICK_SECS).floor() as u64;
             if !frozen {
-                tx.wake_at(since + (working.agent_step + 1) as f64 * DOTS_TICK_SECS);
+                working.agent_wake_armed = true;
+                tx.wake_at_key(
+                    crate::app::WAKE_WORKING_AGENT,
+                    crate::app::next_aligned_tick(now, DOTS_TICK_SECS),
+                );
             }
             if working.agent_step != old_agent_step {
                 working.agent_step_live.set(working.agent_step);
                 working.agent_dots_rev.bump();
-                working
-                    .agent_color
-                    .snap(shimmer_color(&t, working.agent_elapsed, !frozen));
+                if show_agent_status {
+                    working
+                        .agent_color
+                        .snap(shimmer_color(&t, working.agent_elapsed, !frozen));
+                }
             }
             let new_agent_tenths = (working.agent_elapsed * 10.0) as u64;
-            if new_agent_tenths != old_agent_tenths {
+            if show_agent_status && new_agent_tenths != old_agent_tenths {
                 working
                     .agent_timer
                     .set(format!("{:.1}s", working.agent_elapsed));
             }
         }
-    } else if !frozen {
+    } else if !frozen && (working.agent_since.is_some() || working.agent_wake_armed) {
         working.agent_since = None;
         working.agent_elapsed = 0.0;
         working.agent_step = 0;
         working.agent_step_live.set(0);
         working.agent_timer.set("0.0s");
         working.agent_color.snap(t.board.text_secondary);
+        if working.agent_wake_armed {
+            working.agent_wake_armed = false;
+            tx.cancel_wake(crate::app::WAKE_WORKING_AGENT);
+        }
     }
     working.shown != was_shown || (working.shown && activity_changed)
 }

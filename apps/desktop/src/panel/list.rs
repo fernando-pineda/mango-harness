@@ -124,7 +124,7 @@ fn render_pane(s: &AppState, cx: &mut Cx<AppState>, joined_active: Option<&str>)
     if shown.is_empty() {
         return pane.child(no_matches(&t));
     }
-    let now = time::ticking_now(s, cx, &agents.agents);
+    let now = time::ticking_now(s, cx, shown.iter().copied());
     let mut rows = Vec::new();
     for agent in shown {
         let active = joined_active == Some(agent.id.as_str());

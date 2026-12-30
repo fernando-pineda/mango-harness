@@ -193,20 +193,22 @@ impl State {
 
     pub fn apply(&mut self, event: &Event) {
         match event {
-            Event::MessageUpserted(m) => match self.messages.iter_mut().find(|x| x.id == m.id) {
-                Some(x) => *x = m.clone(),
-                None => {
-                    self.messages.push(m.clone());
-                    if self.has_more_messages || self.total_messages > 0 {
-                        self.total_messages = self
-                            .total_messages
-                            .saturating_add(1)
-                            .max(self.messages.len() as u32);
+            Event::MessageUpserted(m) => {
+                match self.messages.iter_mut().rev().find(|x| x.id == m.id) {
+                    Some(x) => *x = m.clone(),
+                    None => {
+                        self.messages.push(m.clone());
+                        if self.has_more_messages || self.total_messages > 0 {
+                            self.total_messages = self
+                                .total_messages
+                                .saturating_add(1)
+                                .max(self.messages.len() as u32);
+                        }
                     }
                 }
-            },
+            }
             Event::TextAppended { id, text } => {
-                if let Some(m) = self.messages.iter_mut().find(|m| &m.id == id) {
+                if let Some(m) = self.messages.iter_mut().rev().find(|m| &m.id == id) {
                     m.text.push_str(text);
                 }
             }

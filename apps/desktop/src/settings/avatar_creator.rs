@@ -189,7 +189,9 @@ pub fn is_avatar_creator_visible(s: &AppState) -> bool {
 
 pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     if !is_avatar_creator_visible(s) {
-        s.settings.avatar_anim.last_tick = None;
+        if s.settings.avatar_anim.last_tick.take().is_some() {
+            tx.cancel_wake(crate::app::WAKE_AVATAR_CREATOR);
+        }
         return false;
     }
     let anim = &mut s.settings.avatar_anim;
@@ -215,7 +217,7 @@ pub fn tick(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         false
     };
     anim.live.set(clock);
-    tx.wake_at(clock + FRAME_SECS);
+    tx.wake_at_key(crate::app::WAKE_AVATAR_CREATOR, clock + FRAME_SECS);
     arc_moved
 }
 

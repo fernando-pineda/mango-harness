@@ -609,7 +609,7 @@ fn group_message_hash(
     msg.error.hash(&mut h);
     msg.reply_to.hash(&mut h);
     if let Some(target_id) = msg.reply_to.as_deref()
-        && let Some(target) = group.messages.iter().find(|m| m.id == target_id)
+        && let Some(target) = group.messages.iter().rev().find(|m| m.id == target_id)
     {
         true.hash(&mut h);
         target.id.hash(&mut h);
@@ -660,7 +660,7 @@ fn group_message_hash(
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
     t.font_zoom_pct.hash(&mut h);
-    s.mentions.targets(state).version().hash(&mut h);
+    s.mentions.targets_for(s).version().hash(&mut h);
     match &msg.sender {
         GroupSender::Owner => 0u8.hash(&mut h),
         GroupSender::Chief => {
@@ -683,7 +683,7 @@ fn group_message_hash(
             av.shape.hash(&mut h);
             av.color.hash(&mut h);
             av.expression.hash(&mut h);
-            if let Some(a) = state.agents.agents.iter().find(|a| a.id == *id) {
+            if let Some(a) = s.workspace_index().agent(&state.agents, id) {
                 a.profile_id.hash(&mut h);
                 a.avatar.shape.hash(&mut h);
                 a.avatar.color.hash(&mut h);
@@ -698,6 +698,11 @@ fn group_message_hash(
     h.finish()
 }
 
+struct GroupRowContext {
+    last_chief_id: Option<MessageId>,
+    last_by_agent: std::collections::HashMap<mh_protocol::AgentId, MessageId>,
+}
+
 fn build_group_row(
     s: &AppState,
     t: &Tokens,
@@ -705,6 +710,7 @@ fn build_group_row(
     index: usize,
     today: i64,
     content_w: f32,
+    ctx: &GroupRowContext,
 ) -> El {
     let state = s.client.state();
     let total = group.messages.len();
@@ -731,22 +737,14 @@ fn build_group_row(
     let (writing, animated) = match &msg.sender {
         GroupSender::Owner => (false, false),
         GroupSender::Chief => {
-            let is_last_chief = group
-                .messages
-                .iter()
-                .rfind(|m| matches!(m.sender, GroupSender::Chief))
-                .is_some_and(|l| l.id == msg.id);
-            let w = state.chat.chief_busy && is_last_chief;
+            let w = state.chat.chief_busy && ctx.last_chief_id.as_deref() == Some(msg.id.as_str());
             (w, live_enabled && w)
         }
         GroupSender::Agent { id, .. } => {
-            let matched = state.agents.agents.iter().find(|a| a.id == *id);
+            let matched = s.workspace_index().agent(&state.agents, id);
             let working_now = matched.is_some_and(working::is_agent_working);
-            let is_last_from_agent = group
-                .messages
-                .iter()
-                .rfind(|m| matches!(&m.sender, GroupSender::Agent { id: other, .. } if other == id))
-                .is_some_and(|l| l.id == msg.id);
+            let is_last_from_agent =
+                ctx.last_by_agent.get(id).map(String::as_str) == Some(msg.id.as_str());
             let w = working_now && is_last_from_agent;
             (w, live_enabled && w)
         }
@@ -1248,6 +1246,26 @@ pub(crate) fn embedded_chat(
         let gid_key = group.id.clone();
         let gid_build = group.id.clone();
         let total = group.messages.len();
+        let mut last_chief_id: Option<MessageId> = None;
+        let mut last_by_agent: std::collections::HashMap<mh_protocol::AgentId, MessageId> =
+            std::collections::HashMap::new();
+        for m in group.messages.iter().rev() {
+            match &m.sender {
+                GroupSender::Chief if last_chief_id.is_none() => {
+                    last_chief_id = Some(m.id.clone());
+                }
+                GroupSender::Agent { id, .. } => {
+                    last_by_agent
+                        .entry(id.clone())
+                        .or_insert_with(|| m.id.clone());
+                }
+                _ => {}
+            }
+        }
+        let row_ctx = std::rc::Rc::new(GroupRowContext {
+            last_chief_id,
+            last_by_agent,
+        });
         let version = (
             group.id.as_str(),
             total,
@@ -1272,12 +1290,8 @@ pub(crate) fn embedded_chat(
                 est_msg_h,
                 move |s: &AppState, index, emit| {
                     let id = s
-                        .client
-                        .state()
-                        .agents
-                        .groups
-                        .iter()
-                        .find(|g| g.id == gid_key)
+                        .workspace_index()
+                        .group(&s.client.state().agents, &gid_key)
                         .and_then(|g| g.messages.get(index))
                         .map(|m| m.id.as_str())
                         .unwrap_or("");
@@ -1286,17 +1300,12 @@ pub(crate) fn embedded_chat(
                 move |s: &AppState, index| {
                     ui::with_font_scale(s.font_scale(), || {
                         let t = s.tokens();
-                        let Some(group) = s
-                            .client
-                            .state()
-                            .agents
-                            .groups
-                            .iter()
-                            .find(|g| g.id == gid_build)
-                        else {
+                        let idx = s.workspace_index();
+                        let Some(group) = idx.group(&s.client.state().agents, &gid_build) else {
                             return el();
                         };
-                        build_group_row(s, &t, group, index, today, content_w)
+                        drop(idx);
+                        build_group_row(s, &t, group, index, today, content_w, &row_ctx)
                     })
                 },
             );

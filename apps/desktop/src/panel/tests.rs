@@ -3,6 +3,7 @@ mod bots_v2;
 mod chat;
 mod groups;
 mod options;
+mod perf;
 
 use std::collections::BTreeSet;
 

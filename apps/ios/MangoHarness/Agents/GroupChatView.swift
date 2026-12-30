@@ -24,21 +24,8 @@ struct GroupChatBody: View {
     @State private var isPickerOpen = false
     @State private var pickerKind: ComposerPicker.Kind = .mention
     @State private var pickerSearch = ""
-    private struct ScrollSnapshot: Equatable {
-        let isNearBottom: Bool
-        let containerHeight: CGFloat
-        let contentHeight: Int
-    }
-
     @State private var isSending = false
-    @State private var isLoadingOlder = false
-    @State private var isPinnedToBottom = true
-    @State private var isUserScrolling = false
-    @State private var lastNearBottom = true
-    @State private var lastContainerHeight: CGFloat = 0
-    @State private var lastContentHeight: CGFloat = 0
     @State private var scrollToBottomTrigger = 0
-    @State private var scrollTask: Task<Void, Never>?
     @State private var recorder = Recorder()
     @State private var pendingAudio: (mime: String, dataB64: String, durationMs: Int)?
     @FocusState private var focus: ChatField?
@@ -50,194 +37,25 @@ struct GroupChatBody: View {
 
     var body: some View {
         let state = client.workspace.agents
-        let messagesByID = Dictionary(
-            group.messages.map { ($0.id, $0) },
-            uniquingKeysWith: { _, latest in latest })
         let members = groupMembers(in: state)
         let activeProvider = groupProviderId(group)
         let workingMembers = members.filter(\.isActive)
 
-        let lastMessage = group.messages.last
-        let lastMessageIsOwner: Bool =
-            if case .owner = lastMessage?.sender { true } else { false }
-        let lastMessageTextCount = lastMessage?.text.count ?? 0
-
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if group.hasMoreMessages {
-                            LoadOlderMessagesButton(isLoading: isLoadingOlder) {
-                                guard !isLoadingOlder else { return }
-                                let anchorID = group.messages.first?.id
-                                isPinnedToBottom = false
-                                isLoadingOlder = true
-                                Task {
-                                    defer { isLoadingOlder = false }
-                                    do {
-                                        try await client.loadOlderGroupMessages(groupID: group.id)
-                                        if let anchorID {
-                                            await Task.yield()
-                                            var tx = Transaction()
-                                            tx.disablesAnimations = true
-                                            withTransaction(tx) {
-                                                proxy.scrollTo(anchorID, anchor: .top)
-                                            }
-                                        }
-                                    } catch {
-                                        app.notify("Could not load older messages.")
-                                    }
-                                }
-                            }
-                        }
-                        ForEach(Array(group.messages.enumerated()), id: \.element.id) {
-                            index, message in
-                            let previousAt = index > 0 ? group.messages[index - 1].at : nil
-                            let showDayMarker =
-                                message.at > 0
-                                && (previousAt == nil
-                                    || !Calendar.current.isDate(
-                                        Date(milliseconds: message.at),
-                                        inSameDayAs: Date(milliseconds: previousAt ?? 0)))
-                            VStack(spacing: 12) {
-                                if showDayMarker {
-                                    Ticking(every: 60) { now in
-                                        Moment.marker(
-                                            message.at, now: now, calendar: .current,
-                                            locale: locale
-                                        )
-                                        .type(12.5)
-                                        .foregroundStyle(Theme.muted)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.top, index == 0 ? 2 : 6)
-                                    .padding(.bottom, 2)
-                                }
-                                if let notice = message.scheduledRun {
-                                    ScheduledRunNoticePill(notice: notice, isGroup: true)
-                                } else {
-                                    GroupMessageRow(
-                                        message: message,
-                                        group: group,
-                                        quotedMessage: message.replyTo.flatMap {
-                                            messagesByID[$0]
-                                        },
-                                        onReply: {
-                                            replyingTo = message.id
-                                            focus = .message
-                                        },
-                                        onCopy: { text in
-                                            UIPasteboard.general.string = text
-                                            app.notify("Copied")
-                                        },
-                                        onReuse: { text in
-                                            appendDraft(text)
-                                            focus = .message
-                                        })
-                                }
-                            }
-                            .id(message.id)
-                        }
-                        Color.clear
-                            .frame(height: 1)
-                            .id(Self.bottomAnchorId)
-                    }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 18)
+            GroupConversationPane(
+                group: group,
+                workingMemberCount: workingMembers.count,
+                scrollToBottomTrigger: scrollToBottomTrigger,
+                onReply: { messageId in
+                    replyingTo = messageId
+                    focus = .message
+                },
+                onReuse: { text in
+                    appendDraft(text)
+                    focus = .message
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
-                .onScrollPhaseChange { _, newPhase in
-                    switch newPhase {
-                    case .tracking, .interacting, .decelerating:
-                        isUserScrolling = true
-                        scrollTask?.cancel()
-                        scrollTask = nil
-                    case .animating where scrollTask == nil:
-                        isUserScrolling = true
-                    case .idle:
-                        if isUserScrolling {
-                            isPinnedToBottom = lastNearBottom
-                            isUserScrolling = false
-                        }
-                    default:
-                        break
-                    }
-                }
-                .onScrollGeometryChange(for: ScrollSnapshot.self) { geo in
-                    ScrollSnapshot(
-                        isNearBottom: ChatScrollStickiness.isNearBottom(
-                            contentHeight: geo.contentSize.height,
-                            contentInsetBottom: geo.contentInsets.bottom,
-                            offsetY: geo.contentOffset.y,
-                            containerHeight: geo.containerSize.height),
-                        containerHeight: geo.containerSize.height,
-                        contentHeight: Int(geo.contentSize.height.rounded()))
-                } action: { _, snap in
-                    let shouldReanchor = ChatScrollStickiness.shouldReanchor(
-                        previousContainerHeight: Double(lastContainerHeight),
-                        containerHeight: Double(snap.containerHeight),
-                        previousContentHeight: Double(lastContentHeight),
-                        contentHeight: Double(snap.contentHeight),
-                        isPinnedToBottom: isPinnedToBottom,
-                        isUserScrolling: isUserScrolling)
-                    lastContainerHeight = snap.containerHeight
-                    lastContentHeight = CGFloat(snap.contentHeight)
-                    lastNearBottom = snap.isNearBottom
-                    if !isLoadingOlder && (snap.isNearBottom || isUserScrolling) {
-                        isPinnedToBottom = snap.isNearBottom
-                    }
-                    if shouldReanchor {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .onAppear {
-                    if isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .task(id: group.id) {
-                    if isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active && isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .onChange(of: scrollToBottomTrigger) { _, _ in
-                    isPinnedToBottom = true
-                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                }
-                .onChange(of: group.messages.count) { oldCount, newCount in
-                    guard newCount > oldCount, !isLoadingOlder else { return }
-                    if isPinnedToBottom {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .onChange(of: lastMessage?.id) { _, _ in
-                    if isPinnedToBottom || lastMessageIsOwner {
-                        isPinnedToBottom = true
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-                .onChange(of: lastMessageTextCount) { _, _ in
-                    if isPinnedToBottom && !isUserScrolling {
-                        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-                    }
-                }
-                .onChange(of: workingMembers.count) { _, _ in
-                    if isPinnedToBottom && !isUserScrolling {
-                        scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
-                    }
-                }
-            }
-            .accessibilityLabel("Group conversation")
+            )
+            .equatable()
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(workingMembers) { member in
@@ -295,8 +113,6 @@ struct GroupChatBody: View {
             .animation(.easeOut(duration: 0.16), value: isPickerOpen)
         }
         .onDisappear {
-            scrollTask?.cancel()
-            scrollTask = nil
             if recorder.isRecording { recorder.cancel() }
         }
         .photosPicker(
@@ -532,30 +348,6 @@ struct GroupChatBody: View {
             draft = trimmed
         } else {
             draft += "\n\(trimmed)"
-        }
-    }
-
-    private func scrollToBottom(proxy: ScrollViewProxy, lastItemId: String?) {
-        scrollTask?.cancel()
-        guard isPinnedToBottom, !isUserScrolling else { return }
-        if let lastItemId {
-            proxy.scrollTo(lastItemId, anchor: .bottom)
-        }
-        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-        scrollTask = Task { @MainActor in
-            defer { scrollTask = nil }
-            for delayMs in [0, 50, 160, 320] {
-                if delayMs > 0 {
-                    try? await Task.sleep(for: .milliseconds(delayMs))
-                } else {
-                    await Task.yield()
-                }
-                guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
-                if let lastItemId {
-                    proxy.scrollTo(lastItemId, anchor: .bottom)
-                }
-                proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
-            }
         }
     }
 
@@ -863,5 +655,257 @@ private struct GroupMessageRow: View {
             senderName: senderName,
             snippet: snippet,
             alignment: alignment)
+    }
+}
+
+private struct GroupConversationPane: View, Equatable {
+    private static let bottomAnchorId = "__group-chat-bottom__"
+
+    private struct ScrollSnapshot: Equatable {
+        let isNearBottom: Bool
+        let containerHeight: CGFloat
+        let contentHeight: Int
+    }
+
+    @Environment(AppModel.self) private var app
+    @Environment(SyncClient.self) private var client
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
+
+    let group: Agents.Group
+    let workingMemberCount: Int
+    let scrollToBottomTrigger: Int
+    let onReply: (String) -> Void
+    let onReuse: (String) -> Void
+
+    @State private var isLoadingOlder = false
+    @State private var isPinnedToBottom = true
+    @State private var isUserScrolling = false
+    @State private var lastNearBottom = true
+    @State private var lastContainerHeight: CGFloat = 0
+    @State private var lastContentHeight: CGFloat = 0
+    @State private var scrollTask: Task<Void, Never>?
+    @State private var deltaScrollTask: Task<Void, Never>?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.group == rhs.group
+            && lhs.workingMemberCount == rhs.workingMemberCount
+            && lhs.scrollToBottomTrigger == rhs.scrollToBottomTrigger
+    }
+
+    var body: some View {
+        let messagesByID = Dictionary(
+            group.messages.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest })
+        let lastMessage = group.messages.last
+        let lastMessageIsOwner: Bool =
+            if case .owner = lastMessage?.sender { true } else { false }
+        let lastMessageTextCount = lastMessage?.text.count ?? 0
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if group.hasMoreMessages {
+                        LoadOlderMessagesButton(isLoading: isLoadingOlder) {
+                            guard !isLoadingOlder else { return }
+                            let anchorID = group.messages.first?.id
+                            isPinnedToBottom = false
+                            isLoadingOlder = true
+                            Task {
+                                defer { isLoadingOlder = false }
+                                do {
+                                    try await client.loadOlderGroupMessages(groupID: group.id)
+                                    if let anchorID {
+                                        await Task.yield()
+                                        var tx = Transaction()
+                                        tx.disablesAnimations = true
+                                        withTransaction(tx) {
+                                            proxy.scrollTo(anchorID, anchor: .top)
+                                        }
+                                    }
+                                } catch {
+                                    app.notify("Could not load older messages.")
+                                }
+                            }
+                        }
+                    }
+                    ForEach(Array(group.messages.enumerated()), id: \.element.id) {
+                        index, message in
+                        let previousAt = index > 0 ? group.messages[index - 1].at : nil
+                        let showDayMarker =
+                            message.at > 0
+                            && (previousAt == nil
+                                || !Calendar.current.isDate(
+                                    Date(milliseconds: message.at),
+                                    inSameDayAs: Date(milliseconds: previousAt ?? 0)))
+                        VStack(spacing: 12) {
+                            if showDayMarker {
+                                Ticking(every: 60) { now in
+                                    Moment.marker(
+                                        message.at, now: now, calendar: .current,
+                                        locale: locale
+                                    )
+                                    .type(12.5)
+                                    .foregroundStyle(Theme.muted)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, index == 0 ? 2 : 6)
+                                .padding(.bottom, 2)
+                            }
+                            if let notice = message.scheduledRun {
+                                ScheduledRunNoticePill(notice: notice, isGroup: true)
+                            } else {
+                                GroupMessageRow(
+                                    message: message,
+                                    group: group,
+                                    quotedMessage: message.replyTo.flatMap {
+                                        messagesByID[$0]
+                                    },
+                                    onReply: { onReply(message.id) },
+                                    onCopy: { text in
+                                        UIPasteboard.general.string = text
+                                        app.notify("Copied")
+                                    },
+                                    onReuse: onReuse)
+                            }
+                        }
+                        .id(message.id)
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomAnchorId)
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 18)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, newPhase in
+                switch newPhase {
+                case .tracking, .interacting, .decelerating:
+                    isUserScrolling = true
+                    scrollTask?.cancel()
+                    scrollTask = nil
+                    deltaScrollTask?.cancel()
+                    deltaScrollTask = nil
+                case .animating where scrollTask == nil:
+                    isUserScrolling = true
+                case .idle:
+                    if isUserScrolling {
+                        isPinnedToBottom = lastNearBottom
+                        isUserScrolling = false
+                    }
+                default:
+                    break
+                }
+            }
+            .onScrollGeometryChange(for: ScrollSnapshot.self) { geo in
+                ScrollSnapshot(
+                    isNearBottom: ChatScrollStickiness.isNearBottom(
+                        contentHeight: geo.contentSize.height,
+                        contentInsetBottom: geo.contentInsets.bottom,
+                        offsetY: geo.contentOffset.y,
+                        containerHeight: geo.containerSize.height),
+                    containerHeight: geo.containerSize.height,
+                    contentHeight: Int(geo.contentSize.height.rounded()))
+            } action: { _, snap in
+                let shouldReanchor = ChatScrollStickiness.shouldReanchor(
+                    previousContainerHeight: Double(lastContainerHeight),
+                    containerHeight: Double(snap.containerHeight),
+                    previousContentHeight: Double(lastContentHeight),
+                    contentHeight: Double(snap.contentHeight),
+                    isPinnedToBottom: isPinnedToBottom,
+                    isUserScrolling: isUserScrolling)
+                lastContainerHeight = snap.containerHeight
+                lastContentHeight = CGFloat(snap.contentHeight)
+                lastNearBottom = snap.isNearBottom
+                if !isLoadingOlder && (snap.isNearBottom || isUserScrolling) {
+                    isPinnedToBottom = snap.isNearBottom
+                }
+                if shouldReanchor {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onAppear {
+                if isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onDisappear {
+                scrollTask?.cancel()
+                scrollTask = nil
+                deltaScrollTask?.cancel()
+                deltaScrollTask = nil
+            }
+            .task(id: group.id) {
+                if isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active && isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                isPinnedToBottom = true
+                scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+            }
+            .onChange(of: group.messages.count) { oldCount, newCount in
+                guard newCount > oldCount, !isLoadingOlder else { return }
+                if isPinnedToBottom {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onChange(of: lastMessage?.id) { _, _ in
+                if isPinnedToBottom || lastMessageIsOwner {
+                    isPinnedToBottom = true
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+            .onChange(of: lastMessageTextCount) { _, _ in
+                guard isPinnedToBottom && !isUserScrolling, deltaScrollTask == nil else { return }
+                deltaScrollTask = Task { @MainActor in
+                    defer { deltaScrollTask = nil }
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+                    proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+                }
+            }
+            .onChange(of: workingMemberCount) { _, _ in
+                if isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, lastItemId: lastMessage?.id)
+                }
+            }
+        }
+        .accessibilityLabel("Group conversation")
+    }
+
+    private func scrollToBottom(proxy: ScrollViewProxy, lastItemId: String?) {
+        scrollTask?.cancel()
+        guard isPinnedToBottom, !isUserScrolling else { return }
+        if let lastItemId {
+            proxy.scrollTo(lastItemId, anchor: .bottom)
+        }
+        proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+        scrollTask = Task { @MainActor in
+            defer { scrollTask = nil }
+            for delayMs in [0, 50, 160, 320] {
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                } else {
+                    await Task.yield()
+                }
+                guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling else { return }
+                if let lastItemId {
+                    proxy.scrollTo(lastItemId, anchor: .bottom)
+                }
+                proxy.scrollTo(Self.bottomAnchorId, anchor: .bottom)
+            }
+        }
     }
 }

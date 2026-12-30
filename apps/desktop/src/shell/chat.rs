@@ -158,18 +158,19 @@ fn message_hash(s: &AppState, t: &Tokens, message: &Message, meta: RowMeta<'_>) 
     t.font_zoom_pct.hash(&mut h);
     s.frozen_now.is_some().hash(&mut h);
     s.disconnected().hash(&mut h);
-    s.mentions.targets(state).version().hash(&mut h);
+    s.mentions.targets_for(s).version().hash(&mut h);
     if message.role == Role::Chief {
         state.settings.chief.name.hash(&mut h);
         state.settings.chief.avatar.shape.hash(&mut h);
         state.settings.chief.avatar.expression.hash(&mut h);
         state.settings.chief.avatar.color.hash(&mut h);
         message.routed.len().hash(&mut h);
+        let idx = s.workspace_index();
         for id in &message.routed {
             id.hash(&mut h);
             let active = matches!(&s.nav.drawer, Some(Drawer::Inspector(open)) if open == id);
             active.hash(&mut h);
-            if let Some(agent) = state.agents.agents.iter().find(|a| &a.id == id) {
+            if let Some(agent) = idx.agent(&state.agents, id) {
                 agent.name.hash(&mut h);
                 agent.folder.hash(&mut h);
                 std::mem::discriminant(&agent.status).hash(&mut h);
@@ -197,6 +198,18 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
     }
     let beside = head_fits_beside(cx);
     let today = time::day(now, s.local_time(now));
+    let last_chief_id: Option<MessageId> = s
+        .client
+        .state()
+        .chat
+        .chief_busy
+        .then(|| {
+            messages
+                .iter()
+                .rfind(|m| m.role == Role::Chief)
+                .map(|m| m.id.clone())
+        })
+        .flatten();
     let version = (
         total,
         messages.first().map(|m| m.id.as_str()),
@@ -288,10 +301,7 @@ pub fn stream(s: &AppState, cx: &Cx<AppState>, now: UnixMs) -> El {
                     }
                     let writing = chat.chief_busy
                         && message.role == Role::Chief
-                        && messages
-                            .iter()
-                            .rfind(|m| m.role == Role::Chief)
-                            .is_some_and(|m| m.id == message.id);
+                        && last_chief_id.as_deref() == Some(message.id.as_str());
                     let hash = message_hash(
                         s,
                         &t,

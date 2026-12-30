@@ -1,11 +1,13 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use mh_i18n::Text;
-use rune::{Color, LineCap, Path, Shape};
+use rune::{Area, Color, FillRule, LineCap, Path, Shape};
 
 use super::texts;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FoldShape {
     Slender,
     Pocket,
@@ -83,7 +85,7 @@ impl FoldShape {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Eyes {
     Neutral,
     Happy,
@@ -926,7 +928,12 @@ fn draw_face_into(
                 a.sin() * lid_radius,
             ]
         };
-        let mut pts = Vec::with_capacity(64);
+        let (corner_steps, edge_steps) = if css_size <= 32.0 {
+            (3usize, 2usize)
+        } else {
+            (6usize, 4usize)
+        };
+        let mut pts = Vec::with_capacity(4 * (corner_steps + 1 + edge_steps));
         let mut push_plot = |v: [f32; 4]| {
             let [x, y, lid_x, lid_y] = v;
             let arch = 1.0 - (lid_x / w.max(0.01)).powi(2);
@@ -942,14 +949,14 @@ fn draw_face_into(
             ));
         };
         for corner in 0..4 {
-            for step in 0..=6 {
-                let a = (corner as f32 + step as f32 / 6.0) * FRAC_PI_2;
+            for step in 0..=corner_steps {
+                let a = (corner as f32 + step as f32 / corner_steps as f32) * FRAC_PI_2;
                 push_plot(vertex(corner, a));
             }
             let end = vertex(corner, (corner + 1) as f32 * FRAC_PI_2);
             let next = vertex((corner + 1) % 4, (corner + 1) as f32 * FRAC_PI_2);
-            for step in 1..=4 {
-                let f = step as f32 / 4.0;
+            for step in 1..=edge_steps {
+                let f = step as f32 / edge_steps as f32;
                 push_plot([
                     end[0] + (next[0] - end[0]) * f,
                     end[1] + (next[1] - end[1]) * f,
@@ -958,7 +965,8 @@ fn draw_face_into(
                 ]);
             }
         }
-        out = out.fill_path(&Path::new().polygon(pts), ink);
+        let eye_area = Area::new(&Path::new().polygon(pts), FillRule::NonZero);
+        out = out.fill_area(&eye_area, ink);
 
         if rig.brow > 0.01 {
             let raw_alpha = rig.brow.clamp(0.0, 1.0);
@@ -1014,13 +1022,135 @@ fn draw_face_into(
                 let a = start_a + FRAC_PI_2 - (k as f32 / 6.0) * PI;
                 poly.push([start_p[0] + a.cos() * half_t, start_p[1] + a.sin() * half_t]);
             }
-            out = out.fill_path(&Path::new().polygon(poly), brow_color);
+            let brow_area = Area::new(&Path::new().polygon(poly), FillRule::NonZero);
+            out = out.fill_area(&brow_area, brow_color);
         }
     }
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StaticFoldKey {
+    shape: FoldShape,
+    eyes: Eyes,
+    hex: String,
+    size_bucket: u8,
+    sleeping: bool,
+    show_face: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AnimatedFoldKey {
+    shape: FoldShape,
+    eyes: Eyes,
+    hex: String,
+    size_bucket: u8,
+    show_face: bool,
+}
+
+#[derive(Default)]
+struct AnimatedFoldCache {
+    frame: i64,
+    entries: HashMap<AnimatedFoldKey, Shape>,
+}
+
+const STATIC_FOLD_CACHE_LIMIT: usize = 512;
+
+thread_local! {
+    static STATIC_FOLD_CACHE: RefCell<HashMap<StaticFoldKey, Shape>> =
+        RefCell::new(HashMap::new());
+    static ANIMATED_FOLD_CACHE: RefCell<AnimatedFoldCache> =
+        RefCell::new(AnimatedFoldCache::default());
+}
+
+fn size_bucket(css_size: f32) -> u8 {
+    if css_size <= 32.0 {
+        0
+    } else if css_size <= 48.0 {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn draw_fold_shape_animated(
+    shape: FoldShape,
+    eyes: Eyes,
+    hex_color: &str,
+    css_size: f32,
+    clock: f64,
+    show_face: bool,
+) -> Shape {
+    let frame = (clock / crate::app::ANIM_TICK_SECS).floor() as i64;
+    let bucket = size_bucket(css_size);
+    ANIMATED_FOLD_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.frame != frame {
+            cache.frame = frame;
+            cache.entries.clear();
+        }
+        let key = AnimatedFoldKey {
+            shape,
+            eyes,
+            hex: hex_color.to_owned(),
+            size_bucket: bucket,
+            show_face,
+        };
+        if let Some(hit) = cache.entries.get(&key) {
+            return hit.clone();
+        }
+        let pose = AvatarPose::at(clock);
+        let built = build_fold_shape(shape, eyes, hex_color, css_size, pose, show_face);
+        if cache.entries.len() < 128 {
+            cache.entries.insert(key, built.clone());
+        }
+        built
+    })
+}
+
 pub fn draw_fold_shape(
+    shape: FoldShape,
+    eyes: Eyes,
+    hex_color: &str,
+    css_size: f32,
+    pose: AvatarPose,
+    show_face: bool,
+) -> Shape {
+    let is_canonical_static = !pose.animated
+        && ((pose.sleeping
+            && (pose.blink - 0.22).abs() < 1e-4
+            && pose.gaze[0].abs() < 1e-4
+            && (pose.gaze[1] - 0.16).abs() < 1e-4)
+            || (!pose.sleeping
+                && pose.phase == 0.0
+                && (pose.blink - 1.0).abs() < 1e-4
+                && pose.gaze == [0.0, 0.0]));
+    if is_canonical_static {
+        let key = StaticFoldKey {
+            shape,
+            eyes,
+            hex: hex_color.to_owned(),
+            size_bucket: size_bucket(css_size),
+            sleeping: pose.sleeping,
+            show_face,
+        };
+        return STATIC_FOLD_CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some(hit) = cache.get(&key) {
+                return hit.clone();
+            }
+            let built = build_fold_shape(shape, eyes, hex_color, css_size, pose, show_face);
+            if cache.len() >= STATIC_FOLD_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, built.clone());
+            built
+        });
+    }
+    build_fold_shape(shape, eyes, hex_color, css_size, pose, show_face)
+}
+
+fn build_fold_shape(
     shape: FoldShape,
     eyes: Eyes,
     hex_color: &str,
@@ -1103,7 +1233,7 @@ pub fn draw_fold_shape(
             [x - fold * bearing.cos(), y - fold * 0.45 * bearing.sin()]
         };
         let trace = |front: bool, start: f32, end: f32, closed: bool| -> Path {
-            let steps = 72usize;
+            let steps = if css_size <= 32.0 { 32usize } else { 72usize };
             let mut p = Path::new();
             for i in 0..=steps {
                 let a = start + (end - start) * (i as f32 / steps as f32);
@@ -1216,8 +1346,10 @@ pub fn draw_fold_shape(
     let front_xf = root.mul(face_turn);
 
     let mut out = Shape::new().view_box(200.0, 200.0);
-    out = out.fill_path(&transform_path(&back, back_xf), back_color);
-    out = out.fill_path(&transform_path(&paper, front_xf), front_color);
+    let back_area = Area::new(&transform_path(&back, back_xf), FillRule::NonZero);
+    let paper_area = Area::new(&transform_path(&paper, front_xf), FillRule::NonZero);
+    out = out.fill_area(&back_area, back_color);
+    out = out.fill_area(&paper_area, front_color);
     if css_size > 48.0 {
         let crease_color = hsl_to_color(hue, sat * 0.65, 27.0, 0.18);
         out = out.stroke_path(

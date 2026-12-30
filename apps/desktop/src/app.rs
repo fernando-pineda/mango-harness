@@ -8,7 +8,7 @@ use mh_i18n::Lang;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::settings::Theme;
 use mh_protocol::{AgentId, UnixMs};
-use rune::{Cx, El, ImageCache, KeyEvent, LocalTime, Tx, Waker, col, el, row};
+use rune::{Cx, El, ImageCache, KeyEvent, LocalTime, Tx, WakeKey, Waker, col, el, row};
 
 use crate::keep_awake::Controller;
 use crate::{journeys, live, panel, settings, shell, theme, ui, zoom};
@@ -18,7 +18,25 @@ const MINUTE_MS: i64 = 60_000;
 const CONNECT_GRACE_SECS: f64 = 1.0;
 const RECONNECT_GRACE_SECS: f64 = 5.0;
 const CONFIG_RETRY_SECS: f64 = 2.0;
-const AVATAR_FRAME_SECS: f64 = 1.0 / 20.0;
+pub(crate) const ANIM_TICK_SECS: f64 = 0.08;
+
+pub(crate) const WAKE_AVATAR: WakeKey = WakeKey::new(1);
+pub(crate) const WAKE_WORKING_CHIEF: WakeKey = WakeKey::new(2);
+pub(crate) const WAKE_WORKING_AGENT: WakeKey = WakeKey::new(3);
+pub(crate) const WAKE_AVATAR_CREATOR: WakeKey = WakeKey::new(4);
+pub(crate) const WAKE_DRAFT: WakeKey = WakeKey::new(5);
+const WAKE_STARTUP: WakeKey = WakeKey::new(6);
+const WAKE_RECONNECT: WakeKey = WakeKey::new(7);
+const WAKE_CONFIG_RETRY: WakeKey = WakeKey::new(8);
+pub(crate) const WAKE_TOAST: WakeKey = WakeKey::new(9);
+
+#[inline]
+pub(crate) fn next_aligned_tick(clock: f64, period: f64) -> f64 {
+    if !clock.is_finite() || period <= 0.0 {
+        return period;
+    }
+    (((clock + 1e-6) / period).floor() + 1.0) * period
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -69,6 +87,7 @@ type BootstrapRx = Receiver<Result<BootstrapOutcome, String>>;
 
 pub struct AppState {
     pub client: Client,
+    client_epoch: u64,
     load_config: Option<LoadConfig>,
     needs_local_bootstrap: bool,
     local_bootstrap: Option<BootstrapRx>,
@@ -87,6 +106,7 @@ pub struct AppState {
     pub demo_fullscreen: Option<bool>,
     pub frozen_now: Option<UnixMs>,
     pub avatar_live: crate::avatar::AvatarLive,
+    avatar_next_tick: f64,
     pub toasts: ui::Toasts,
     pub context_menu: Option<ui::ContextMenuState>,
     pub gallery: ui::gallery::Gallery,
@@ -95,6 +115,7 @@ pub struct AppState {
     pub live: live::LiveState,
     pub shell: shell::ShellState,
     pub mentions: shell::mentions::MentionCache,
+    pub(crate) index: RefCell<panel::index::WorkspaceIndex>,
     pub panel: panel::PanelState,
     pub journeys: journeys::JourneysState,
     pub settings: settings::SettingsState,
@@ -132,6 +153,7 @@ impl AppState {
     pub fn with(state: mh_protocol::WorkspaceState) -> Self {
         Self {
             client: Client::offline(state),
+            client_epoch: 1,
             load_config: None,
             needs_local_bootstrap: false,
             local_bootstrap: None,
@@ -150,6 +172,7 @@ impl AppState {
             demo_fullscreen: None,
             frozen_now: Some(mh_fixtures::NOW_MS),
             avatar_live: crate::avatar::AvatarLive::default(),
+            avatar_next_tick: 0.0,
             toasts: ui::Toasts::default(),
             context_menu: None,
             gallery: ui::gallery::Gallery::default(),
@@ -158,6 +181,7 @@ impl AppState {
             live: live::LiveState::default(),
             shell: shell::ShellState::default(),
             mentions: shell::mentions::MentionCache::default(),
+            index: RefCell::new(panel::index::WorkspaceIndex::default()),
             panel: panel::PanelState::default(),
             journeys: journeys::JourneysState::default(),
             settings: settings::SettingsState::default(),
@@ -172,6 +196,21 @@ impl AppState {
 
     pub fn font_scale(&self) -> f32 {
         self.zoom.scale()
+    }
+
+    pub(crate) fn client_epoch(&self) -> u64 {
+        self.client_epoch
+    }
+
+    pub(crate) fn workspace_index(&self) -> std::cell::Ref<'_, panel::index::WorkspaceIndex> {
+        let revs = self.client.revs();
+        self.index.borrow_mut().ensure(
+            self.client_epoch,
+            revs.roster,
+            revs.schedules,
+            &self.client.state().agents,
+        );
+        self.index.borrow()
     }
 
     pub fn tokens(&self) -> theme::Tokens {
@@ -241,6 +280,7 @@ impl AppState {
         edit(&mut state);
         self.client = Client::offline(state);
         self.panel.bots.invalidate_order_cache();
+        self.client_epoch = self.client_epoch.wrapping_add(1);
     }
 
     pub fn waker_clone(&self) -> Option<Waker> {
@@ -303,6 +343,8 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
         Ok(config) => {
             let folder = config.outbox.clone();
             s.client = Client::connect(config, waker);
+            s.client_epoch = s.client_epoch.wrapping_add(1);
+            tx.cancel_wake(WAKE_CONFIG_RETRY);
             s.told_in_use = s.in_use();
             s.client.set_active(s.told_in_use);
             if let Some(folder) = folder {
@@ -315,7 +357,7 @@ fn connect(s: &mut AppState, load: LoadConfig, clock: f64, tx: &mut Tx) -> bool 
         }
         Err(error) => {
             s.retry_at = clock + CONFIG_RETRY_SECS;
-            tx.wake_at(s.retry_at);
+            tx.wake_at_key(WAKE_CONFIG_RETRY, s.retry_at);
             let notice = Some(match &s.bootstrap_error {
                 Some(boot_err) => shell::texts::local_daemon_failed(s.lang(), boot_err),
                 None => shell::texts::unreadable_config(s.lang(), &error.to_string()),
@@ -352,7 +394,7 @@ fn poll_local_bootstrap(s: &mut AppState, clock: f64, tx: &mut Tx) -> Option<boo
         }
         Err(mpsc::TryRecvError::Empty) => {
             if clock < CONNECT_GRACE_SECS {
-                tx.wake_at(CONNECT_GRACE_SECS);
+                tx.wake_at_key(WAKE_STARTUP, CONNECT_GRACE_SECS);
                 return Some(false);
             }
             let notice = shell::texts::CONNECTING.get(s.lang());
@@ -371,6 +413,7 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         s.ready = true;
         s.startup_notice = None;
         s.bootstrap_error = None;
+        tx.cancel_wake(WAKE_STARTUP);
         return true;
     }
     if let Some(changed) = poll_local_bootstrap(s, clock, tx) {
@@ -385,7 +428,7 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
             shell::texts::local_daemon_failed(s.lang(), s.bootstrap_error.as_deref().unwrap_or(""))
         }
         None if clock < CONNECT_GRACE_SECS => {
-            tx.wake_at(CONNECT_GRACE_SECS);
+            tx.wake_at_key(WAKE_STARTUP, CONNECT_GRACE_SECS);
             return false;
         }
         None => shell::texts::CONNECTING.get(s.lang()).into(),
@@ -398,13 +441,15 @@ fn follow_startup(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 fn follow_link(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     let lost = s.link_lost;
     if s.client.online() || s.updating() {
-        s.lost_at = None;
+        if s.lost_at.take().is_some() {
+            tx.cancel_wake(WAKE_RECONNECT);
+        }
         s.link_lost = false;
     } else {
         let due = *s.lost_at.get_or_insert(clock) + RECONNECT_GRACE_SECS;
         s.link_lost = clock >= due || s.client.outdated().is_some();
         if !s.link_lost {
-            tx.wake_at(due);
+            tx.wake_at_key(WAKE_RECONNECT, due);
         }
     }
     s.link_lost != lost
@@ -420,6 +465,32 @@ pub fn report_failure(s: &mut AppState, failure: Failure, tx: &mut Tx) {
     shell::restore(s, failure.command);
 }
 
+fn has_visible_learning(s: &AppState) -> bool {
+    let state = s.client.state();
+    if state.learning.active_tasks.is_empty() {
+        return false;
+    }
+    if !s.nav.bots_v2 {
+        return true;
+    }
+    match panel::bots::workspace::active_selection(s) {
+        Some(panel::bots::workspace::ActiveTarget::Bot(bot)) => state
+            .learning
+            .is_bot_learning(&bot.id, &state.agents.agents),
+        Some(panel::bots::workspace::ActiveTarget::Group(group)) => {
+            let idx = s.workspace_index();
+            idx.group_members.get(&group.id).is_some_and(|members| {
+                members.iter().any(|&i| {
+                    state.agents.agents.get(i).is_some_and(|b| {
+                        state.learning.is_bot_learning(&b.id, &state.agents.agents)
+                    })
+                })
+            })
+        }
+        None => false,
+    }
+}
+
 fn needs_workspace_live_animation(s: &AppState) -> bool {
     if s.frozen_now.is_some()
         || !s.visible
@@ -431,7 +502,10 @@ fn needs_workspace_live_animation(s: &AppState) -> bool {
         return false;
     }
     let state = s.client.state();
-    if state.chat.chief_busy || !state.learning.active_tasks.is_empty() {
+    if !s.nav.bots_v2 && state.chat.chief_busy {
+        return true;
+    }
+    if has_visible_learning(s) {
         return true;
     }
     if shell::working::has_visible_running_watcher(s) {
@@ -469,8 +543,14 @@ pub fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     tell_use(s);
     changed |= s.toasts.poll(clock, tx);
     if needs_workspace_live_animation(s) {
-        s.avatar_live.set(clock);
-        tx.wake_at(clock + AVATAR_FRAME_SECS);
+        if s.avatar_next_tick == 0.0 || clock >= s.avatar_next_tick - 1e-6 {
+            s.avatar_live.set(clock);
+            s.avatar_next_tick = next_aligned_tick(clock, ANIM_TICK_SECS);
+        }
+        tx.wake_at_key(WAKE_AVATAR, s.avatar_next_tick);
+    } else if s.avatar_next_tick > 0.0 {
+        s.avatar_next_tick = 0.0;
+        tx.cancel_wake(WAKE_AVATAR);
     }
     changed
 }
@@ -962,6 +1042,7 @@ mod tests {
     #[test]
     fn idle_workspace_schedules_no_avatar_animation_ticks() {
         let mut state = AppState::demo();
+        state.nav.bots_v2 = false;
         state.frozen_now = None;
         state.nav.panel_open = false;
         state.nav.drawer = None;

@@ -411,8 +411,12 @@ impl Post {
     }
 
     fn tell(&mut self, notices: Vec<Notice>) {
+        if notices.is_empty() {
+            return;
+        }
+        let snapshot = self.hub.snapshot();
+        let lang = Lang::from_code(&snapshot.settings.general.language);
         for notice in notices {
-            let snapshot = self.hub.snapshot();
             let gate = notice.gate();
             if let Some(gate) = &gate {
                 if !is_gate_open(&snapshot, gate) {
@@ -426,11 +430,9 @@ impl Post {
                     }
                 }
             }
-            let settings = snapshot.settings;
-            let lang = Lang::from_code(&settings.general.language);
             let push = Arc::new(Push {
                 id: notice.id(),
-                payload: payload::payload(&notice, &settings, lang),
+                payload: payload::payload(&notice, &snapshot.settings, lang),
             });
             for phone in self.registry.phones().into_values() {
                 let (relay, registry, hub) =
@@ -486,11 +488,14 @@ impl Post {
     }
 
     fn sync_held(&self) {
+        let next = self.watch.held_gates();
         let mut live = self
             .live
             .lock()
             .expect("no code panics with live push status");
-        live.held_gates = self.watch.held_gates();
+        if live.held_gates != next {
+            live.held_gates = next;
+        }
     }
 
     fn log(&self, saved: io::Result<()>) {

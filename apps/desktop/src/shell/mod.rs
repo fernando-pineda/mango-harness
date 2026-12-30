@@ -56,7 +56,7 @@ pub struct ShellState {
     focused_message: Option<MessageId>,
     pinned_actions: Vec<MessageId>,
     more: Option<MessageId>,
-    usage: Option<String>,
+    pub(crate) usage: Option<String>,
     provider_open: bool,
     model_query: TextEdit,
     learning_open: bool,

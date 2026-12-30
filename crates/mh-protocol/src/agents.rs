@@ -1744,7 +1744,7 @@ impl State {
             }
             Event::AgentMessageUpserted { agent, message } => {
                 if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent) {
-                    match a.messages.iter_mut().find(|m| m.id == message.id) {
+                    match a.messages.iter_mut().rev().find(|m| m.id == message.id) {
                         Some(existing) => *existing = (**message).clone(),
                         None => {
                             a.messages.push((**message).clone());
@@ -1760,7 +1760,7 @@ impl State {
             }
             Event::AgentTextAppended { agent, id, text } => {
                 if let Some(a) = self.agents.iter_mut().find(|a| &a.id == agent)
-                    && let Some(m) = a.messages.iter_mut().find(|m| &m.id == id)
+                    && let Some(m) = a.messages.iter_mut().rev().find(|m| &m.id == id)
                 {
                     m.text.push_str(text);
                 }
@@ -1799,7 +1799,7 @@ impl State {
             Event::GroupMessageUpserted { group, message } => {
                 if let Some(g) = self.groups.iter_mut().find(|g| &g.id == group) {
                     g.updated_at = g.updated_at.max(message.at);
-                    match g.messages.iter_mut().find(|m| m.id == message.id) {
+                    match g.messages.iter_mut().rev().find(|m| m.id == message.id) {
                         Some(existing) => *existing = (**message).clone(),
                         None => {
                             g.messages.push((**message).clone());
@@ -1815,7 +1815,7 @@ impl State {
             }
             Event::GroupTextAppended { group, id, text } => {
                 if let Some(g) = self.groups.iter_mut().find(|g| &g.id == group)
-                    && let Some(m) = g.messages.iter_mut().find(|m| &m.id == id)
+                    && let Some(m) = g.messages.iter_mut().rev().find(|m| &m.id == id)
                 {
                     m.text.push_str(text);
                 }

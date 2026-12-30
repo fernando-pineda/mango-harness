@@ -1028,7 +1028,7 @@ fn row_hash(
     line.error.hash(&mut h);
     line.reply_to.hash(&mut h);
     if let Some(target_id) = line.reply_to
-        && let Some(target) = agent.messages.iter().find(|m| m.id == target_id)
+        && let Some(target) = agent.messages.iter().rev().find(|m| m.id == target_id)
     {
         true.hash(&mut h);
         target.id.hash(&mut h);
@@ -1079,7 +1079,7 @@ fn row_hash(
     s.dark().hash(&mut h);
     std::mem::discriminant(&t.lang).hash(&mut h);
     content_w.to_bits().hash(&mut h);
-    s.mentions.targets(state).version().hash(&mut h);
+    s.mentions.targets_for(s).version().hash(&mut h);
     if line.sender == AgentMessageSender::Chief {
         state.settings.chief.name.hash(&mut h);
         state.settings.chief.avatar.shape.hash(&mut h);
@@ -1680,6 +1680,17 @@ fn conversation(
     let aid_key: AgentId = agent.id.clone();
     let aid_build: AgentId = agent.id.clone();
     let est_msg_h = EST_MSG_H * s.font_scale();
+    let last_agent_msg_id: Option<String> = if note.is_some() {
+        Some("task-note".into())
+    } else if show_answer {
+        Some("task-1".into())
+    } else {
+        agent
+            .messages
+            .iter()
+            .rfind(|m| m.sender == AgentMessageSender::Agent)
+            .map(|m| m.id.clone())
+    };
     let list = col()
         .key(format!("agent-chat-messages-{}", agent.id))
         .role("list")
@@ -1695,14 +1706,8 @@ fn conversation(
             total,
             est_msg_h,
             move |s: &AppState, index, emit| {
-                if let Some(agent) = s
-                    .client
-                    .state()
-                    .agents
-                    .agents
-                    .iter()
-                    .find(|a| a.id == aid_key)
-                {
+                let idx = s.workspace_index();
+                if let Some(agent) = idx.agent(&s.client.state().agents, &aid_key) {
                     let act = show_activity
                         .then(|| s.panel.activity.get(&agent.id))
                         .flatten();
@@ -1737,16 +1742,11 @@ fn conversation(
             },
             move |s: &AppState, index| {
                 ui::set_font_scale(s.font_scale());
-                let Some(agent) = s
-                    .client
-                    .state()
-                    .agents
-                    .agents
-                    .iter()
-                    .find(|a| a.id == aid_build)
-                else {
+                let idx = s.workspace_index();
+                let Some(agent) = idx.agent(&s.client.state().agents, &aid_build) else {
                     return el();
                 };
+                drop(idx);
                 let t = s.tokens();
                 let act = show_activity
                     .then(|| s.panel.activity.get(&agent.id))
@@ -1845,6 +1845,7 @@ fn conversation(
                     let mut h = DefaultHasher::new();
                     agent.id.hash(&mut h);
                     group.id.hash(&mut h);
+                    act.revision.hash(&mut h);
                     effective_expanded.hash(&mut h);
                     shows_pinned_live.hash(&mut h);
                     std::mem::discriminant(&agent.status).hash(&mut h);
@@ -1856,14 +1857,13 @@ fn conversation(
                     t.font_zoom_pct.hash(&mut h);
                     content_w.to_bits().hash(&mut h);
                     let show_children = effective_expanded || shows_pinned_live;
-                    let mut child_tk_buf = String::new();
-                    for &item_ref in &group.items {
-                        item_ref.hash(&mut h);
-                        match item_ref {
-                            ActivityItemRef::Thinking(i) => {
-                                if let Some(seg) = act.thinking.get(i) {
-                                    seg.hash(&mut h);
-                                    if show_children {
+                    if show_children {
+                        let mut child_tk_buf = String::new();
+                        for &item_ref in &group.items {
+                            item_ref.hash(&mut h);
+                            match item_ref {
+                                ActivityItemRef::Thinking(i) => {
+                                    if let Some(seg) = act.thinking.get(i) {
                                         child_tk_buf.clear();
                                         child_tk_buf.push_str(&agent.id);
                                         child_tk_buf.push(':');
@@ -1877,11 +1877,8 @@ fn conversation(
                                         .hash(&mut h);
                                     }
                                 }
-                            }
-                            ActivityItemRef::ToolCall(i) => {
-                                if let Some(tc) = act.tool_calls.get(i) {
-                                    tc.hash(&mut h);
-                                    if show_children {
+                                ActivityItemRef::ToolCall(i) => {
+                                    if let Some(tc) = act.tool_calls.get(i) {
                                         child_tk_buf.clear();
                                         child_tk_buf.push_str(&agent.id);
                                         child_tk_buf.push(':');
@@ -2061,19 +2058,9 @@ fn conversation(
                         )
                     });
                 }
-                let (_, show_answer, note, _) = row_layout(agent, show_task_fallback);
+                let (_, _, note, _) = row_layout(agent, show_task_fallback);
                 let is_working = matches!(agent.status, Status::Planning | Status::Running);
-                let last_agent = if note.is_some() {
-                    Some("task-note")
-                } else if show_answer {
-                    Some("task-1")
-                } else {
-                    agent
-                        .messages
-                        .iter()
-                        .rfind(|m| m.sender == AgentMessageSender::Agent)
-                        .map(|m| m.id.as_str())
-                };
+                let last_agent = last_agent_msg_id.as_deref();
                 let failed_note = (agent.status == Status::Failed).then_some(note).flatten();
                 let line = match entry {
                     TimelineEntry::Task => Line {

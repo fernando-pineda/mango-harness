@@ -324,5 +324,20 @@ struct SubagentsPresentationTests {
         #expect(state.botDotState(for: try bot("bot-sub-done")) == .active)
         #expect(state.botDotState(for: try bot("bot-paused-sub")) == .working)
         #expect(state.botDotState(for: try bot("bot-sub-recovered")) == .working)
+
+        let index = BotsListIndex(state: state)
+        for b in state.bots {
+            #expect(index.botDotState(for: b) == state.botDotState(for: b))
+            #expect(index.isBotWorking(b) == state.isBotWorking(b))
+        }
+    }
+
+    @Test func markdownAndMessagePreviewCachesReturnIdenticalResults() {
+        let sample = "## Status\n\nChecked **pipeline** with `cargo test` — all green."
+        #expect(Markdown.blocks(sample) == Markdown.blocks(sample))
+        #expect(Markdown.plain(sample) == Markdown.plain(sample))
+        #expect(
+            MessagePreview.format(sample, attachmentHint: "Attachment")
+                == MessagePreview.format(sample, attachmentHint: "Attachment"))
     }
 }

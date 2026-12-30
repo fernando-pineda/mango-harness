@@ -68,6 +68,16 @@ impl Registry {
     }
 
     pub fn forget_agent_gates(&self, agent: &str, keep: Option<&str>) -> io::Result<()> {
+        let has_stale = {
+            let saved = self.lock();
+            saved
+                .told_gates
+                .iter()
+                .any(|(aid, gid)| aid == agent && keep != Some(gid.as_str()))
+        };
+        if !has_stale {
+            return Ok(());
+        }
         self.change(|saved| {
             saved
                 .told_gates
