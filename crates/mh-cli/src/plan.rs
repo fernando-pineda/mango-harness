@@ -8293,6 +8293,100 @@ mod tests {
     }
 
     #[test]
+    fn status_filters_auto_archived_agents_while_finished_all_resume_answer_and_messages_work() {
+        let mut st = state();
+        // Keep Nori (Status::Gate, active) and add an auto-archived Done agent + Failed agent.
+        let mut done = st.agents.agents[0].clone();
+        done.id = "koda-done".to_owned();
+        done.name = "Koda".to_owned();
+        done.status = mh_protocol::agents::Status::Done;
+        done.archived = true;
+        done.recovered = false;
+        done.finished_at = Some(120_000);
+        done.output = "PR #219".to_owned();
+        done.answer = "Finished cleanly with PR #219.".to_owned();
+        done.inspector = None;
+        done.messages = vec![mh_protocol::agents::AgentMessage {
+            id: "am-1".to_owned(),
+            sender: mh_protocol::agents::AgentMessageSender::Agent,
+            text: "Finished cleanly with PR #219.".to_owned(),
+            at: 120_000,
+            attachments: Vec::new(),
+            error: None,
+            scheduled_run: None,
+            agent_completion: None,
+            reply_to: None,
+        }];
+        let mut failed = done.clone();
+        failed.id = "rina-failed".to_owned();
+        failed.name = "Rina".to_owned();
+        failed.status = mh_protocol::agents::Status::Failed;
+        failed.output = "Stopped".to_owned();
+        st.agents.agents.push(done);
+        st.agents.agents.push(failed);
+
+        // Default `mh status` shows only active/gate agents + hint for archived ones.
+        let Plan::Print(active_out) = run_in(&st, None, &["status"]).unwrap() else {
+            panic!("expected print");
+        };
+        assert!(active_out.contains("Nori"), "{active_out}");
+        assert!(!active_out.contains("Koda"), "{active_out}");
+        assert!(!active_out.contains("Rina"), "{active_out}");
+        assert!(active_out.contains("--finished"), "{active_out}");
+
+        // `mh status --finished` lists only auto-archived agents.
+        let Plan::Print(fin_out) = run_in(&st, None, &["status", "--finished"]).unwrap() else {
+            panic!("expected print");
+        };
+        assert!(!fin_out.contains("Nori"), "{fin_out}");
+        assert!(fin_out.contains("Koda"), "{fin_out}");
+        assert!(fin_out.contains("Rina"), "{fin_out}");
+
+        // `mh status --all` lists both active and archived agents.
+        let Plan::Print(all_out) = run_in(&st, None, &["status", "--all"]).unwrap() else {
+            panic!("expected print");
+        };
+        assert!(all_out.contains("Nori"), "{all_out}");
+        assert!(all_out.contains("Koda"), "{all_out}");
+        assert!(all_out.contains("Rina"), "{all_out}");
+
+        // `mh answer`, `mh messages`, and `mh resume` all work on auto-archived agents.
+        let Plan::Print(ans_out) = run_in(&st, None, &["answer", "koda-done"]).unwrap() else {
+            panic!("expected print");
+        };
+        assert_eq!(ans_out, "Finished cleanly with PR #219.");
+
+        let Plan::Print(msg_out) = run_in(&st, None, &["messages", "koda-done"]).unwrap() else {
+            panic!("expected print");
+        };
+        assert!(
+            msg_out.contains("Finished cleanly with PR #219."),
+            "{msg_out}"
+        );
+
+        assert_eq!(
+            run_in(&st, None, &["resume", "koda-done"]).unwrap(),
+            Plan::Send {
+                command: AnyCommand::Agents(mh_protocol::agents::Command::Resume {
+                    agent: "koda-done".into(),
+                    text: None,
+                }),
+                done: "Recovered Koda back into the active list.".into(),
+            }
+        );
+        assert_eq!(
+            run_in(&st, None, &["resume", "koda-done", "Add tests"]).unwrap(),
+            Plan::Send {
+                command: AnyCommand::Agents(mh_protocol::agents::Command::Resume {
+                    agent: "koda-done".into(),
+                    text: Some("Add tests".into()),
+                }),
+                done: "Resumed Koda with your message.".into(),
+            }
+        );
+    }
+
+    #[test]
     fn activity_command_fetches_for_deployed_agents_and_skips_bots() {
         let mut state = WorkspaceState::default();
         let milo = mh_protocol::agents::Agent {

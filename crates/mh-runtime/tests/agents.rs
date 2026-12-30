@@ -1769,14 +1769,37 @@ async fn hanging_synthetic_subagent_fails_when_parent_is_stopped() {
 }
 
 #[tokio::test]
-async fn finished_agents_stay_active_in_panel_until_dismissed() {
+async fn finished_deployed_agents_auto_archive_and_stay_resumable_and_dismissible() {
     let world = World::new("resume").await;
     let agent = world.dispatch("!say All done.").await;
     let done = world.agent(&agent.id, Status::Done).await;
-    assert!(!done.archived);
-    assert!(done.is_active_in_panel());
+    assert!(done.archived);
+    assert!(!done.recovered);
+    assert!(!done.is_active_in_panel());
     assert!(done.finished_at.is_some());
+    assert_eq!(done.answer, "All done.");
 
+    // Recovering without text brings the finished agent back into the active panel.
+    world
+        .agents(Command::Resume {
+            agent: agent.id.clone(),
+            text: None,
+        })
+        .await
+        .unwrap();
+    let recovered = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.id == agent.id)
+        .cloned()
+        .unwrap();
+    assert!(!recovered.archived);
+    assert!(recovered.recovered);
+    assert!(recovered.is_active_in_panel());
+
+    // Explicit dismiss removes the agent from workspace state altogether.
     world
         .agents(Command::Dismiss {
             agent: agent.id.clone(),
@@ -4011,5 +4034,356 @@ async fn bot_group_reply_to_quotes_routes_to_replied_member_and_handles_missing_
             .iter()
             .any(|p| { p.contains("General status check.") && !p.contains("[Replying to ") }),
         "expected unquoted prompt for missing reply_to, got: {missing_prompts:?}"
+    );
+}
+
+#[tokio::test]
+async fn deployed_agent_done_wakes_parent_bot_auto_archives_and_preserves_dirty_worktree_for_resume()
+ {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    world
+        .agents_from(
+            Sender::Agent("bot-ops".into()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "Create draft patch\n!run echo draft > dirty.txt\n!say Draft ready.".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: None,
+                avatar: None,
+                name: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let deployed = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| !a.is_bot())
+        .cloned()
+        .expect("deployed agent created");
+
+    let done = world.agent(&deployed.id, Status::Done).await;
+    assert!(done.archived, "finished deployed agent must auto-archive");
+    assert!(!done.recovered);
+    assert!(!done.is_active_in_panel());
+    assert_eq!(done.answer, "Draft ready.");
+
+    // Parent bot completion wakeup still fires AND the persistent bot itself is never archived.
+    world
+        .until(
+            "parent bot receives completion notice and stays active",
+            |state| {
+                let bot = state.agents.bots().find(|b| b.id == "bot-ops")?;
+                let has_notice = bot.messages.iter().any(|m| {
+                    m.agent_completion
+                        .as_ref()
+                        .is_some_and(|n| n.agent_id == deployed.id)
+                });
+                let has_reply = bot
+                    .messages
+                    .iter()
+                    .any(|m| m.sender == mh_protocol::agents::AgentMessageSender::Agent);
+                (has_notice && has_reply && bot.status == Status::Done).then_some(())
+            },
+        )
+        .await;
+    let bot = world
+        .state()
+        .agents
+        .bots()
+        .find(|b| b.id == "bot-ops")
+        .cloned()
+        .unwrap();
+    assert!(!bot.archived, "persistent bot must never auto-archive");
+    assert!(bot.is_active_in_panel());
+
+    // Dirty worktree and uncommitted edits MUST stay intact on disk.
+    let worktree = world.data().join("worktrees/shield").join(&deployed.id);
+    assert!(
+        worktree.join("dirty.txt").is_file(),
+        "auto-archive must preserve dirty worktree at {}",
+        worktree.display()
+    );
+
+    // Resuming with follow-up text reuses the same worktree, finishes Done, and auto-archives again.
+    world
+        .agents(Command::Resume {
+            agent: deployed.id.clone(),
+            text: Some("!run test -f dirty.txt\n!say Follow-up complete.".into()),
+        })
+        .await
+        .unwrap();
+    let resumed_done = world
+        .until(
+            "resumed agent finishes follow-up and re-archives",
+            |state| {
+                let a = state.agents.agents.iter().find(|a| a.id == deployed.id)?;
+                (a.status == Status::Done && a.answer == "Follow-up complete.").then_some(a.clone())
+            },
+        )
+        .await;
+    assert!(resumed_done.archived);
+    assert!(!resumed_done.recovered);
+    assert!(!resumed_done.is_active_in_panel());
+    assert!(worktree.join("dirty.txt").is_file());
+}
+
+#[tokio::test]
+async fn deployed_agent_failed_and_stopped_auto_archive_while_open_gate_stays_active() {
+    let world = World::new("resume").await;
+
+    // 1. Failed deployed agent auto-archives.
+    let failing = world.dispatch("!refuse provider error").await;
+    let failed = world.agent(&failing.id, Status::Failed).await;
+    assert!(failed.archived);
+    assert!(!failed.is_active_in_panel());
+
+    // 2. Stopped deployed agent auto-archives.
+    let running = world.dispatch("!wait").await;
+    world
+        .until("running agent started turn", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == running.id)?;
+            a.activity.is_some().then_some(())
+        })
+        .await;
+    world
+        .agents(Command::Stop {
+            agent: running.id.clone(),
+        })
+        .await
+        .unwrap();
+    let stopped = world.agent(&running.id, Status::Failed).await;
+    assert!(stopped.archived);
+    assert!(!stopped.is_active_in_panel());
+
+    // 3. Agent with open Gate stays active in panel even after its turn settles, until approved and finished.
+    let gated = world
+        .dispatch(
+            "!run echo hi > gate.txt\n!say Opened gate.\n!until gate_opened\n!say Waiting at gate.",
+        )
+        .await;
+    world
+        .until("gated agent wrote file and reached latch", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == gated.id)?;
+            a.messages
+                .iter()
+                .any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("Opened gate.")
+                })
+                .then_some(())
+        })
+        .await;
+    world
+        .agents(Command::OpenGate(Box::new(GateRequest {
+            agent: gated.id.clone(),
+            title: "Review migration".into(),
+            summary: "Needs owner approval".into(),
+            facts: Vec::new(),
+            paths: Vec::new(),
+        })))
+        .await
+        .unwrap();
+    world.reach("gate_opened");
+    let at_gate = world
+        .until("turn settled at open gate", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == gated.id)?;
+            (a.status == Status::Gate && a.activity.is_none()).then_some(a.clone())
+        })
+        .await;
+    assert!(!at_gate.archived, "open gate must stay active in panel");
+    assert!(at_gate.is_active_in_panel());
+
+    // Approve gate -> agent finishes Done -> auto-archives.
+    world.script("!say Gate approved and done.");
+    world
+        .agents(Command::ApproveGate {
+            agent: gated.id.clone(),
+            gate: at_gate.gate_id(),
+        })
+        .await
+        .unwrap();
+    let after_gate = world.agent(&gated.id, Status::Done).await;
+    assert!(after_gate.archived);
+    assert!(!after_gate.is_active_in_panel());
+}
+
+#[tokio::test]
+async fn parent_deployed_agent_waits_for_active_child_before_auto_archiving() {
+    let world = World::new("resume").await;
+    let parent = world
+        .dispatch("!say Parent waiting.\n!until release_parent\n!say Parent done early.")
+        .await;
+    world
+        .until("parent started waiting on latch", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == parent.id)?;
+            a.messages
+                .iter()
+                .any(|m| {
+                    m.sender == mh_protocol::agents::AgentMessageSender::Agent
+                        && m.text.contains("Parent waiting.")
+                })
+                .then_some(())
+        })
+        .await;
+
+    // Spawn a child deployed agent under `parent` that stays active.
+    world
+        .agents_from(
+            Sender::Agent(parent.id.clone()),
+            Command::Dispatch {
+                project: "shield".into(),
+                task: "!wait".into(),
+                provider: None,
+                model: None,
+                effort: None,
+                agent_profile: None,
+                parent: Some(parent.id.clone()),
+                avatar: None,
+                name: None,
+            },
+        )
+        .await
+        .unwrap();
+    let child = world
+        .state()
+        .agents
+        .agents
+        .iter()
+        .find(|a| a.parent.as_deref() == Some(parent.id.as_str()))
+        .cloned()
+        .expect("child agent created");
+    world
+        .until("child started turn", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == child.id)?;
+            a.activity.is_some().then_some(())
+        })
+        .await;
+
+    // Parent finishes Done while child is still active -> parent MUST stay open.
+    world.reach("release_parent");
+    let parent_done = world.agent(&parent.id, Status::Done).await;
+    assert!(
+        !parent_done.archived && parent_done.is_active_in_panel(),
+        "parent must remain unarchived while child is still running"
+    );
+
+    // Once child finishes (stopped), both child and parent auto-archive cleanly.
+    world
+        .agents(Command::Stop {
+            agent: child.id.clone(),
+        })
+        .await
+        .unwrap();
+    let child_failed = world.agent(&child.id, Status::Failed).await;
+    assert!(child_failed.archived);
+
+    let parent_archived = world
+        .until("parent auto-archives after last child finishes", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == parent.id)?;
+            (a.archived && !a.is_active_in_panel()).then_some(a.clone())
+        })
+        .await;
+    assert!(parent_archived.archived);
+    assert!(!parent_archived.is_active_in_panel());
+}
+
+#[tokio::test]
+async fn boot_reconcile_sweep_archives_piled_up_finished_agents_and_preserves_bots_gates_recovered_and_worktrees()
+ {
+    let world = World::new("resume").await;
+    world.agents(make_bot_cmd("bot-ops", "Ops")).await.unwrap();
+
+    // Create finished deployed agents (one with dirty worktree, one failed, one explicitly recovered)
+    // and one agent with an open gate.
+    let done_dirty = world
+        .dispatch("!run echo keep-me > keep.txt\n!say Done dirty.")
+        .await;
+    let done_dirty = world.agent(&done_dirty.id, Status::Done).await;
+
+    let failed_old = world.dispatch("!refuse old failure").await;
+    let failed_old = world.agent(&failed_old.id, Status::Failed).await;
+
+    let recovered_old = world.dispatch("!say Recovered work.").await;
+    world.agent(&recovered_old.id, Status::Done).await;
+    world
+        .agents(Command::Resume {
+            agent: recovered_old.id.clone(),
+            text: None,
+        })
+        .await
+        .unwrap();
+
+    let gated = world.dispatch("!run echo g > g.txt\n!wait").await;
+    world
+        .until("gated agent started turn", |state| {
+            let a = state.agents.agents.iter().find(|a| a.id == gated.id)?;
+            a.activity.is_some().then_some(())
+        })
+        .await;
+    world
+        .agents(Command::OpenGate(Box::new(GateRequest {
+            agent: gated.id.clone(),
+            title: "Keep open across boot".into(),
+            summary: "Pending review".into(),
+            facts: Vec::new(),
+            paths: Vec::new(),
+        })))
+        .await
+        .unwrap();
+    world.agent(&gated.id, Status::Gate).await;
+
+    // Simulate pre-upgrade piled-up state where finished deployed agents had archived = false.
+    for mut legacy in [done_dirty.clone(), failed_old.clone()] {
+        legacy.archived = false;
+        legacy.recovered = false;
+        world.hub.emit(mh_protocol::Event::Agents(
+            mh_protocol::agents::Event::AgentUpserted(Box::new(legacy)),
+        ));
+    }
+    assert!(
+        !world
+            .state()
+            .agents
+            .agents
+            .iter()
+            .find(|a| a.id == done_dirty.id)
+            .unwrap()
+            .archived
+    );
+
+    // Restart daemon -> boot sweep reconciles piled-up finished agents.
+    let world = world.restart(|_| {}).await;
+    let agents = &world.state().agents.agents;
+    let find = |id: &str| agents.iter().find(|a| a.id == id).cloned().unwrap();
+
+    let swept_done = find(&done_dirty.id);
+    assert!(swept_done.archived && !swept_done.is_active_in_panel());
+    let swept_failed = find(&failed_old.id);
+    assert!(swept_failed.archived && !swept_failed.is_active_in_panel());
+
+    // Dirty worktree is preserved untouched after boot sweep.
+    let worktree = world.data().join("worktrees/shield").join(&done_dirty.id);
+    assert!(worktree.join("keep.txt").is_file());
+
+    // Persistent bot, open gate, and explicitly recovered agent stay active.
+    let bot = find("bot-ops");
+    assert!(bot.is_bot() && !bot.archived && bot.is_active_in_panel());
+    let gate_after = find(&gated.id);
+    assert_eq!(gate_after.status, Status::Gate);
+    assert!(!gate_after.archived && gate_after.is_active_in_panel());
+    let recovered_after = find(&recovered_old.id);
+    assert!(
+        !recovered_after.archived
+            && recovered_after.recovered
+            && recovered_after.is_active_in_panel()
     );
 }

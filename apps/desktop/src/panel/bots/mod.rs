@@ -564,6 +564,9 @@ impl BotsState {
         self.joined_source_group = None;
         self.group_tab = BotGroupViewTab::Chat;
         self.header_more_open = false;
+        self.floating_agents_open = false;
+        self.floating_agents_hovered = None;
+        self.floating_agents_focused = None;
         self.add_menu_open = false;
         self.learning_popover = None;
         self.group_tasks_modal = false;

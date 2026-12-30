@@ -200,17 +200,22 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
                 if let Some(joined) = &s.panel.bots.joined {
                     match joined {
                         crate::panel::bots::JoinedSelection::Bot(id) => {
-                            if state.agents.subagents(id).any(is_agent_working) {
+                            if state
+                                .agents
+                                .subagents(id)
+                                .any(|a| a.is_active_in_panel() && is_agent_working(a))
+                            {
                                 return true;
                             }
                         }
                         crate::panel::bots::JoinedSelection::BotGroup(gid) => {
                             if let Some(group) = state.agents.bot_groups().find(|g| &g.id == gid)
-                                && state
-                                    .agents
-                                    .group_member_bots(group)
-                                    .into_iter()
-                                    .any(|b| state.agents.subagents(&b.id).any(is_agent_working))
+                                && state.agents.group_member_bots(group).into_iter().any(|b| {
+                                    state
+                                        .agents
+                                        .subagents(&b.id)
+                                        .any(|a| a.is_active_in_panel() && is_agent_working(a))
+                                })
                             {
                                 return true;
                             }
@@ -226,7 +231,10 @@ pub fn has_visible_working_agent(s: &AppState) -> bool {
             .agents
             .iter()
             .any(|a| &a.id == id && is_agent_working(a))
-            || state.agents.subagents(id).any(is_agent_working))
+            || state
+                .agents
+                .subagents(id)
+                .any(|a| a.is_active_in_panel() && is_agent_working(a)))
     {
         return true;
     }
