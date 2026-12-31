@@ -305,4 +305,129 @@ struct ParityTests {
         #expect(switched.selfLearning.provider == "opencode")
         #expect(switched.selfLearning.model == "fireworks-ai/deepseek-v4-flash")
     }
+
+    @Test func perModelEffortsMatchIssue219OpenCodeModelsAndReconcile() throws {
+        #expect(
+            Providers.normalizeEfforts([
+                "xhigh", "minimal", "none", "max", "medium", "low", "high", "persistent",
+                "ultra", "default", "HIGH", "",
+            ])
+                == [
+                    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+                    "persistent",
+                ])
+        #expect(
+            Providers.normalizeEfforts(["custom-b", "high", "custom-a", "default", "none"])
+                == ["none", "high", "custom-b", "custom-a"])
+
+        let opencodeJSON = ##"""
+            {
+              "id": "opencode",
+              "label": "OpenCode",
+              "available": true,
+              "models": [
+                "opencode/hy4-flash-free",
+                "opencode/deepseek-v4.1-flash-free",
+                "opencode/crux-alpha-free",
+                "opencode/muse-ember-1.1-free",
+                "opencode/nemotron-3.5-super-vl-free",
+                "opencode/big-pickle"
+              ],
+              "efforts": ["high", "none"],
+              "model_efforts": {
+                "opencode/hy4-flash-free": ["high", "none", "default"],
+                "opencode/deepseek-v4.1-flash-free": ["max", "low", "high"],
+                "opencode/crux-alpha-free": ["max", "none", "low", "medium", "high", "xhigh"],
+                "opencode/muse-ember-1.1-free": ["minimal", "low", "medium", "high", "xhigh", "max"],
+                "opencode/nemotron-3.5-super-vl-free": ["none", "minimal", "low", "medium", "high", "xhigh"],
+                "opencode/big-pickle": []
+              }
+            }
+            """##
+        let decoded = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(opencodeJSON.utf8))
+        var state = Providers.State()
+        state.apply(.providerUpserted(decoded))
+        let opencode = try #require(state.providers.first)
+
+        #expect(opencode.efforts == ["none", "high"])
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/hy4-flash-free") == ["none", "high"])
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/deepseek-v4.1-flash-free")
+                == ["low", "high", "max"])
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/crux-alpha-free")
+                == ["none", "low", "medium", "high", "xhigh", "max"])
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/muse-ember-1.1-free")
+                == ["minimal", "low", "medium", "high", "xhigh", "max"])
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/nemotron-3.5-super-vl-free")
+                == ["none", "minimal", "low", "medium", "high", "xhigh"])
+        #expect(opencode.effortsForModel("opencode/big-pickle") == .known([]))
+        #expect(opencode.resolvedEfforts(for: "opencode/big-pickle").isEmpty)
+        #expect(!opencode.supportsEffort("high", for: "opencode/big-pickle"))
+        #expect(opencode.reconcileEffort("high", for: "opencode/big-pickle") == nil)
+
+        // Switching hy4-flash-free ("none") -> deepseek clears unsupported "none", keeps "high"
+        #expect(opencode.reconcileEffort("none", for: "opencode/deepseek-v4.1-flash-free") == nil)
+        #expect(
+            opencode.reconcileEffort("HIGH", for: "opencode/deepseek-v4.1-flash-free") == "high")
+
+        // Suffix-stripped and unique basename matching
+        #expect(
+            opencode.resolvedEfforts(for: "opencode/deepseek-v4.1-flash-free[high]")
+                == ["low", "high", "max"])
+        #expect(opencode.resolvedEfforts(for: "hy4-flash-free") == ["none", "high"])
+        #expect(opencode.resolvedEfforts(for: "hy4-flash-free-high") == ["none", "high"])
+
+        // Ambiguous basename and trailing slash fall back to provider-wide efforts
+        let ambiguousJSON = ##"""
+            {
+              "id": "opencode",
+              "label": "OpenCode",
+              "available": true,
+              "efforts": ["low", "medium"],
+              "model_efforts": {
+                "a/shared": ["high"],
+                "b/shared": ["max"],
+                "a/trailing/": ["none"]
+              }
+            }
+            """##
+        let ambiguous = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(ambiguousJSON.utf8))
+        #expect(ambiguous.effortsForModel("shared") == .fallback(["low", "medium"]))
+        #expect(ambiguous.effortsForModel("trailing") == .fallback(["low", "medium"]))
+
+        // Unprobed provider (efforts: [], modelEfforts: [:]) uses defaultEfforts and keeps saved effort
+        let unprobed = try Wire.decoder().decode(
+            Providers.Provider.self,
+            from: Data(#"{"id":"custom","label":"Custom","available":true,"models":["m1"]}"#.utf8))
+        #expect(unprobed.resolvedEfforts(for: "m1") == ["low", "medium", "high", "xhigh"])
+        #expect(unprobed.reconcileEffort("max", for: "m1") == "max")
+        #expect(Providers.resolvedEfforts(for: "m1", provider: nil) == Providers.defaultEfforts)
+        #expect(Providers.reconcileEffort("max", for: "m1", provider: nil) == "max")
+        #expect(Providers.reconcileEffort("  ", for: "m1", provider: nil) == nil)
+
+        // Probed provider whose default model has no effort options hides effort for ""
+        let defaultEmptyJSON = ##"""
+            {
+              "id": "opencode",
+              "label": "OpenCode",
+              "available": true,
+              "models": ["opencode/big-pickle"],
+              "efforts": [],
+              "model_efforts": {
+                "opencode/big-pickle": []
+              }
+            }
+            """##
+        let defaultEmpty = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(defaultEmptyJSON.utf8))
+        #expect(defaultEmpty.effortsForModel("") == .known([]))
+        #expect(defaultEmpty.resolvedEfforts(for: "").isEmpty)
+        #expect(defaultEmpty.reconcileEffort("high", for: "") == nil)
+    }
 }

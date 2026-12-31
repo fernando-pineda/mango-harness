@@ -1749,7 +1749,7 @@ private struct BotOptionsSheet: View {
                 section = .rules
             }
             Hairline()
-            let botProviderInfo = client.workspace.providers.providers.first {
+            let botProviderInfo = client.workspace.providers.deduplicated.first {
                 Providers.canonicalId($0.id) == Providers.canonicalId(bot.provider)
             }
             let identityMeta: String = {
@@ -2876,7 +2876,7 @@ struct BotEditorSheet: View {
         _folder = State(initialValue: bot?.folder ?? "")
         _provider = State(initialValue: Providers.canonicalId(bot?.provider ?? "anthropic"))
         _model = State(initialValue: bot?.model ?? "")
-        _effort = State(initialValue: bot?.effort ?? "medium")
+        _effort = State(initialValue: bot?.effort ?? "")
         _avatar = State(
             initialValue: bot?.botAvatar
                 ?? Settings.Avatar(expression: "neutral", shape: "cloud", color: "#f97316"))
@@ -2886,15 +2886,46 @@ struct BotEditorSheet: View {
         _showMoreOptions = State(initialValue: bot != nil)
     }
 
+    private func providerInfo(for rawId: String) -> Providers.Provider? {
+        let canonical = Providers.canonicalId(rawId)
+        return client.workspace.providers.deduplicated.first {
+            Providers.canonicalId($0.id) == canonical
+        }
+    }
+
+    private var defaultModelsMap: [String: String] {
+        ProviderPickerSheet.defaultModels(from: client.workspace.settings.providers)
+    }
+
+    private func effectiveModel(for rawProvider: String, explicit: String) -> String {
+        let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return client.workspace.settings.providerConfig(for: Providers.canonicalId(rawProvider))?
+            .defaultModel ?? ""
+    }
+
+    private func reconciledEffort(for rawProvider: String, model: String, candidate: String)
+        -> String
+    {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let resolvedModel = effectiveModel(for: rawProvider, explicit: model)
+        return Providers.reconcileEffort(
+            trimmed, for: resolvedModel, provider: providerInfo(for: rawProvider)
+        ) ?? ""
+    }
+
     var body: some View {
         let projects = client.workspace.settings.projects.map(\.id)
-        let providerInfo = client.workspace.providers.providers.first {
-            Providers.canonicalId($0.id) == Providers.canonicalId(provider)
-        }
+        let canonicalProvider = Providers.canonicalId(provider)
+        let currentProviderInfo = providerInfo(for: canonicalProvider)
         let modelDisplay =
             model.isEmpty
             ? nil
-            : Providers.modelDisplay(for: model, provider: providerInfo)
+            : Providers.modelDisplay(for: model, provider: currentProviderInfo)
+        let currentEffectiveModel = effectiveModel(for: canonicalProvider, explicit: model)
+        let displayedEffort = reconciledEffort(
+            for: canonicalProvider, model: currentEffectiveModel, candidate: effort)
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -2969,7 +3000,7 @@ struct BotEditorSheet: View {
                                         modelName: modelDisplay?.name ?? "",
                                         subProvider: modelDisplay?.subProvider,
                                         fullModelName: modelDisplay?.full,
-                                        effort: effort,
+                                        effort: displayedEffort,
                                         style: .field,
                                         isOpen: isProviderOpen
                                     ) {
@@ -3038,25 +3069,37 @@ struct BotEditorSheet: View {
             let chief = client.workspace.settings.chief
             let defaultProvider = Providers.canonicalId(
                 chief.provider.isEmpty ? "anthropic" : chief.provider)
+            let defaultModel =
+                client.workspace.settings.providerConfig(for: defaultProvider)?.defaultModel ?? ""
+            let candidate = chief.effort.isEmpty ? "medium" : chief.effort
             provider = defaultProvider
-            model = client.workspace.settings.providerConfig(for: defaultProvider)?.defaultModel ?? ""
-            effort = chief.effort.isEmpty ? "medium" : chief.effort
+            model = defaultModel
+            effort = reconciledEffort(
+                for: defaultProvider, model: defaultModel, candidate: candidate)
         }
         .sheet(isPresented: $isProviderOpen) {
             ProviderPickerSheet(
                 providers: client.workspace.providers.deduplicated,
                 selectedProvider: provider,
                 selectedModel: model,
-                selectedEffort: effort,
+                selectedEffort: displayedEffort,
+                defaultModels: defaultModelsMap,
                 onSelectProvider: { next in
-                    provider = next
-                    model =
-                        client.workspace.settings.providers
-                        .first { Providers.canonicalId($0.id) == next }?.defaultModel ?? ""
+                    let canonical = Providers.canonicalId(next)
+                    let nextModel =
+                        client.workspace.settings.providerConfig(for: canonical)?.defaultModel
+                        ?? ""
+                    provider = canonical
+                    model = nextModel
+                    effort = reconciledEffort(
+                        for: canonical, model: nextModel, candidate: effort)
                 },
                 onSelectModel: { nextProv, nextModel in
-                    provider = nextProv
+                    let canonical = Providers.canonicalId(nextProv)
+                    provider = canonical
                     model = nextModel
+                    effort = reconciledEffort(
+                        for: canonical, model: nextModel, candidate: effort)
                 },
                 onSelectEffort: { nextEffort in
                     effort = nextEffort
@@ -3077,6 +3120,7 @@ struct BotEditorSheet: View {
             return
         }
         let targetFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalEffort = reconciledEffort(for: provider, model: model, candidate: effort)
         let input = Agents.BotInput(
             id: bot?.id,
             name: trimmedName,
@@ -3084,7 +3128,7 @@ struct BotEditorSheet: View {
             folder: targetFolder.isEmpty ? defaultFolder : targetFolder,
             provider: provider,
             model: model.isEmpty ? nil : model,
-            effort: effort.isEmpty ? nil : effort,
+            effort: finalEffort.isEmpty ? nil : finalEffort,
             shape: avatar.shape,
             color: avatar.color,
             expression: avatar.expression,

@@ -1926,6 +1926,38 @@
                 "resets_at": null,
                 "windows": []
               }
+            },
+            {
+              "id": "opencode",
+              "label": "OpenCode",
+              "available": true,
+              "models": [
+                "opencode/hy4-flash-free",
+                "opencode/deepseek-v4.1-flash-free",
+                "opencode/big-pickle"
+              ],
+              "model_names": {
+                "opencode/big-pickle": "Big Pickle",
+                "opencode/deepseek-v4.1-flash-free": "DeepSeek V4.1 Flash Free",
+                "opencode/hy4-flash-free": "HY4 Flash Free"
+              },
+              "efforts": [
+                "none",
+                "high"
+              ],
+              "model_efforts": {
+                "opencode/big-pickle": [],
+                "opencode/deepseek-v4.1-flash-free": [
+                  "low",
+                  "high",
+                  "max"
+                ],
+                "opencode/hy4-flash-free": [
+                  "none",
+                  "high"
+                ]
+              },
+              "usage": null
             }
           ],
           "registry": [

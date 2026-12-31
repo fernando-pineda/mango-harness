@@ -550,21 +550,24 @@ fn provider_events() -> Vec<Event> {
     let provider = |id: &str,
                     usage: Option<providers::Usage>,
                     unavailable_reason: Option<providers::UnavailableReason>| {
-        Event::Providers(providers::Event::ProviderUpserted(providers::Provider {
-            id: s(id),
-            label: s(id),
-            available: usage.is_some(),
-            models: vec![s("claude-haiku-4.5")],
-            model_names: BTreeMap::from([(s("claude-haiku-4.5"), s("Claude Haiku 4.5"))]),
-            efforts: vec![],
-            commands: vec![providers::ProviderCommand {
-                name: s("compact"),
-                description: s("Compact the conversation"),
-                input_hint: Some(s("[instructions]")),
-            }],
-            usage,
-            unavailable_reason: unavailable_reason.map(Box::new),
-        }))
+        Event::Providers(providers::Event::ProviderUpserted(Box::new(
+            providers::Provider {
+                id: s(id),
+                label: s(id),
+                available: usage.is_some(),
+                models: vec![s("claude-haiku-4.5")],
+                model_names: BTreeMap::from([(s("claude-haiku-4.5"), s("Claude Haiku 4.5"))]),
+                efforts: vec![],
+                model_efforts: BTreeMap::new(),
+                commands: vec![providers::ProviderCommand {
+                    name: s("compact"),
+                    description: s("Compact the conversation"),
+                    input_hint: Some(s("[instructions]")),
+                }],
+                usage,
+                unavailable_reason: unavailable_reason.map(Box::new),
+            },
+        )))
     };
     let usage = |used_pct, resets_at| {
         Some(providers::Usage {
@@ -596,6 +599,41 @@ fn provider_events() -> Vec<Event> {
             )),
         ),
         provider("anthropic", usage(69, None), None),
+        Event::Providers(providers::Event::ProviderUpserted(Box::new(
+            providers::Provider {
+                id: s("opencode"),
+                label: s("OpenCode"),
+                available: true,
+                models: vec![
+                    s("opencode/hy4-flash-free"),
+                    s("opencode/deepseek-v4.1-flash-free"),
+                    s("opencode/big-pickle"),
+                ],
+                model_names: BTreeMap::from([
+                    (s("opencode/hy4-flash-free"), s("HY4 Flash Free")),
+                    (
+                        s("opencode/deepseek-v4.1-flash-free"),
+                        s("DeepSeek V4.1 Flash Free"),
+                    ),
+                    (s("opencode/big-pickle"), s("Big Pickle")),
+                ]),
+                efforts: vec![s("high"), s("default"), s("none")],
+                model_efforts: BTreeMap::from([
+                    (
+                        s("opencode/hy4-flash-free"),
+                        vec![s("high"), s("default"), s("none")],
+                    ),
+                    (
+                        s("opencode/deepseek-v4.1-flash-free"),
+                        vec![s("max"), s("low"), s("high")],
+                    ),
+                    (s("opencode/big-pickle"), vec![]),
+                ]),
+                commands: vec![],
+                usage: None,
+                unavailable_reason: None,
+            },
+        ))),
         Event::Providers(providers::Event::RegistrySynced {
             entries: vec![providers::RegistryEntry {
                 id: s("claude-code"),

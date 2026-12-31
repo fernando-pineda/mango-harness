@@ -460,6 +460,7 @@ fn populate_320_opencode_models(state: &mut mh_protocol::WorkspaceState) {
                 models,
                 model_names,
                 efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                model_efforts: std::collections::BTreeMap::new(),
                 commands: Vec::new(),
                 usage: None,
                 unavailable_reason: None,
@@ -717,4 +718,160 @@ fn bot_model_picker_virtualizes_large_catalog_caches_index_and_keeps_search_focu
         updated_model,
         Some("amazon-bedrock/us.claude-fable-5-opus-2026009-v0:0")
     );
+}
+
+#[test]
+fn opencode_issue_219_per_model_efforts_render_adapt_and_hide_slider() {
+    use mh_i18n::Lang;
+
+    for (lang, none_label, high_label) in [
+        (Lang::En, "Effort: None", "Effort: High"),
+        (Lang::Es, "Esfuerzo: Ninguno", "Esfuerzo: Alto"),
+    ] {
+        let mut state = AppState::demo_in(lang);
+        state.nav.bots_v2 = false;
+        scenes::composer_provider_opencode_hy4(&mut state);
+        let mut rt = Runtime::new(
+            state,
+            crate::app::view,
+            (1440.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        settle(&mut rt);
+
+        // hy4-flash-free exposes only ["none", "high"] in canonical order.
+        assert!(shown(&rt, "composer-effort-track"));
+        let none_el = element(&rt, "composer-effort-none");
+        let high_el = element(&rt, "composer-effort-high");
+        assert!(
+            none_el.rect[0] < high_el.rect[0],
+            "{lang:?}: none must precede high"
+        );
+        assert_eq!(none_el.label.as_deref(), Some(none_label));
+        assert_eq!(high_el.label.as_deref(), Some(high_label));
+        for absent in [
+            "composer-effort-minimal",
+            "composer-effort-low",
+            "composer-effort-medium",
+            "composer-effort-xhigh",
+            "composer-effort-max",
+        ] {
+            assert!(!shown(&rt, absent), "{lang:?}: unexpected {absent} on hy4");
+        }
+
+        // Select "none", then switch to deepseek-v4.1-flash-free (["low", "high", "max"]).
+        rt.click("composer-effort-none");
+        settle(&mut rt);
+        assert_eq!(rt.state.client.state().settings.chief.effort, "none");
+
+        rt.click("composer-model-opencode-deepseek-v4.1-flash-free");
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.client.state().settings.chief.effort,
+            "",
+            "{lang:?}: incompatible 'none' effort must clear on deepseek"
+        );
+        let opencode_cfg = rt
+            .state
+            .client
+            .state()
+            .settings
+            .providers
+            .iter()
+            .find(|p| p.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode_cfg.default_effort, "");
+        assert!(shown(&rt, "composer-effort-low"));
+        assert!(shown(&rt, "composer-effort-high"));
+        assert!(shown(&rt, "composer-effort-max"));
+        for absent in [
+            "composer-effort-none",
+            "composer-effort-minimal",
+            "composer-effort-medium",
+            "composer-effort-xhigh",
+        ] {
+            assert!(
+                !shown(&rt, absent),
+                "{lang:?}: unexpected {absent} on deepseek"
+            );
+        }
+        let trigger_label = element(&rt, "composer-provider").label.unwrap_or_default();
+        assert!(
+            !trigger_label.contains('·'),
+            "{lang:?}: trigger must not show stale effort badge: {trigger_label}"
+        );
+
+        // Select "high", then switch to big-pickle (known empty efforts []).
+        rt.click("composer-effort-high");
+        settle(&mut rt);
+        assert_eq!(rt.state.client.state().settings.chief.effort, "high");
+        assert!(
+            element(&rt, "composer-provider")
+                .label
+                .unwrap_or_default()
+                .contains('·')
+        );
+
+        type_in(&mut rt, "composer-model-search", "big-pickle");
+        settle(&mut rt);
+        rt.click("composer-model-opencode-big-pickle");
+        settle(&mut rt);
+        assert!(
+            !shown(&rt, "composer-effort-track"),
+            "{lang:?}: slider must hide completely on no-effort model"
+        );
+        assert_eq!(rt.state.client.state().settings.chief.effort, "");
+        let opencode_cfg = rt
+            .state
+            .client
+            .state()
+            .settings
+            .providers
+            .iter()
+            .find(|p| p.id == "opencode")
+            .unwrap();
+        assert_eq!(opencode_cfg.default_effort, "");
+        let trigger_label = element(&rt, "composer-provider").label.unwrap_or_default();
+        assert!(
+            !trigger_label.contains('·'),
+            "{lang:?}: trigger must omit effort on no-effort model: {trigger_label}"
+        );
+    }
+}
+
+#[test]
+fn legacy_provider_without_model_efforts_uses_provider_wide_efforts() {
+    let mut rt = demo(|s| {
+        scenes::composer_provider(s);
+        s.edit_offline(|state| {
+            state.settings.chief.provider = "anthropic".into();
+            state.settings.chief.effort = "high".into();
+            for p in &mut state.providers.providers {
+                p.model_efforts.clear();
+            }
+        });
+    });
+    settle(&mut rt);
+
+    // Anthropic keeps provider-wide ["low", "medium", "high", "max"] even with empty model_efforts.
+    rt.click("composer-model-claude-sonnet-4.6");
+    settle(&mut rt);
+    assert!(shown(&rt, "composer-effort-max"));
+    rt.click("composer-effort-max");
+    settle(&mut rt);
+    assert_eq!(rt.state.client.state().settings.chief.effort, "max");
+
+    // Switching to Google clears unsupported "max" (Google has ["low", "medium", "high"]).
+    rt.click("composer-provider-google");
+    settle(&mut rt);
+    assert_eq!(rt.state.client.state().settings.chief.effort, "");
+    assert!(!shown(&rt, "composer-effort-max"));
+
+    // Selecting "high" on Google and switching back to Anthropic keeps "high".
+    rt.click("composer-effort-high");
+    settle(&mut rt);
+    rt.click("composer-provider-anthropic");
+    settle(&mut rt);
+    assert_eq!(rt.state.client.state().settings.chief.effort, "high");
 }

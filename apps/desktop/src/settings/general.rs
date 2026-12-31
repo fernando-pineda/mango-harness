@@ -213,11 +213,54 @@ fn default_provider_picker(s: &AppState, t: &Tokens, chief: &Chief) -> El {
         query_mut: Rc::new(|s: &mut AppState| &mut s.settings.model_query),
         on_clear_query: Rc::new(|s: &mut AppState| s.settings.model_query = TextEdit::default()),
         on_provider: Rc::new(|s: &mut AppState, id: String| {
+            let canonical = canonical_provider_id(&id).to_owned();
+            let state = s.client.state();
+            let next_model = state
+                .settings
+                .providers
+                .iter()
+                .find(|p| canonical_provider_id(&p.id) == canonical)
+                .map(|p| p.default_model.as_str())
+                .unwrap_or("");
+            let provider_info = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| canonical_provider_id(&p.id) == canonical);
+            let cur_effort = state.settings.chief.effort.clone();
+            let next_effort = mh_protocol::providers::reconcile_effort_for(
+                provider_info,
+                next_model,
+                &cur_effort,
+            )
+            .unwrap_or_default();
             s.settings.model_query = TextEdit::default();
-            update_chief(s, |chief| chief.provider = id);
+            update_chief(s, |chief| {
+                chief.provider = canonical;
+                chief.effort = next_effort;
+            });
         }),
         on_model: Rc::new(move |s: &mut AppState, model: String| {
-            set_provider_config(s, &pid_model, |cfg| cfg.default_model = model);
+            let state = s.client.state();
+            let provider_info = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| canonical_provider_id(&p.id) == pid_model);
+            let cur_effort = state.settings.chief.effort.clone();
+            let reconciled =
+                mh_protocol::providers::reconcile_effort_for(provider_info, &model, &cur_effort)
+                    .unwrap_or_default();
+            let effort_changed = reconciled != cur_effort;
+            set_provider_config(s, &pid_model, |cfg| {
+                cfg.default_model = model;
+                if effort_changed {
+                    cfg.default_effort = reconciled.clone();
+                }
+            });
+            if effort_changed {
+                update_chief(s, |chief| chief.effort = reconciled);
+            }
         }),
         on_effort: Rc::new(move |s: &mut AppState, effort: String| {
             update_chief(s, |chief| chief.effort = effort.clone());

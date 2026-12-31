@@ -336,8 +336,28 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
         query_mut: Rc::new(|s: &mut AppState| &mut s.shell.model_query),
         on_clear_query: Rc::new(|s: &mut AppState| s.shell.model_query = TextEdit::default()),
         on_provider: Rc::new(|s: &mut AppState, chosen: String| {
-            let mut next: Chief = s.client.state().settings.chief.clone();
-            next.provider = chosen;
+            let canonical = ui::canonical_provider_id(&chosen).to_owned();
+            let state = s.client.state();
+            let next_model = state
+                .settings
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical)
+                .map(|p| p.default_model.as_str())
+                .unwrap_or("");
+            let provider_info = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+            let mut next: Chief = state.settings.chief.clone();
+            next.effort = mh_protocol::providers::reconcile_effort_for(
+                provider_info,
+                next_model,
+                &next.effort,
+            )
+            .unwrap_or_default();
+            next.provider = canonical;
             s.shell.model_query = TextEdit::default();
             s.client
                 .send(Workspace::Settings(settings::Command::SetChief(next)));
@@ -356,45 +376,68 @@ fn provider_trigger(s: &AppState, t: &Tokens) -> El {
 }
 
 fn set_provider_model(s: &mut AppState, provider: &str, model: &str) {
-    let existing = s
-        .client
-        .state()
+    let canonical = ui::canonical_provider_id(provider).to_owned();
+    let state = s.client.state();
+    let provider_info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+    let cur_effort = state.settings.chief.effort.clone();
+    let reconciled =
+        mh_protocol::providers::reconcile_effort_for(provider_info, model, &cur_effort)
+            .unwrap_or_default();
+    let effort_changed = reconciled != cur_effort;
+    let existing = state
         .settings
         .providers
         .iter()
-        .find(|p| p.id == provider)
+        .find(|p| ui::canonical_provider_id(&p.id) == canonical)
         .cloned()
         .unwrap_or_else(|| ProviderConfig {
-            id: provider.to_owned(),
+            id: canonical.clone(),
             enabled: true,
             ..ProviderConfig::default()
         });
+    let mut next_cfg = ProviderConfig {
+        id: canonical,
+        default_model: model.to_owned(),
+        ..existing
+    };
+    if effort_changed {
+        next_cfg.default_effort = reconciled.clone();
+    }
     s.client
         .send(Workspace::Settings(settings::Command::SetProvider(
-            ProviderConfig {
-                default_model: model.to_owned(),
-                ..existing
-            },
+            next_cfg,
         )));
+    if effort_changed {
+        let mut next_chief = s.client.state().settings.chief.clone();
+        next_chief.effort = reconciled;
+        s.client
+            .send(Workspace::Settings(settings::Command::SetChief(next_chief)));
+    }
 }
 
 fn set_provider_effort(s: &mut AppState, provider: &str, effort: &str) {
+    let canonical = ui::canonical_provider_id(provider).to_owned();
     let existing = s
         .client
         .state()
         .settings
         .providers
         .iter()
-        .find(|p| p.id == provider)
+        .find(|p| ui::canonical_provider_id(&p.id) == canonical)
         .cloned()
         .unwrap_or_else(|| ProviderConfig {
-            id: provider.to_owned(),
+            id: canonical.clone(),
             enabled: true,
             ..ProviderConfig::default()
         });
     s.client
         .send(Workspace::Settings(settings::Command::SetProvider(
             ProviderConfig {
+                id: canonical,
                 default_effort: effort.to_owned(),
                 ..existing
             },

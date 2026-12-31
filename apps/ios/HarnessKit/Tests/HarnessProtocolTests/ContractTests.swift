@@ -672,4 +672,110 @@ struct LeniencyTests {
         #expect(state.providers.count == 1)
         #expect(state.providers[0].unavailableReason == nil)
     }
+
+    @Test func providerModelEffortsDecodeRoundTripAndNormalize() throws {
+        // Legacy payload without model_efforts defaults to [:] and falls back to efforts / defaultEfforts
+        let legacyJSON = ##"""
+            {
+              "id": "anthropic",
+              "label": "Anthropic",
+              "available": true,
+              "models": ["claude-sonnet-4.6"],
+              "efforts": ["low", "medium", "high", "max"],
+              "usage": null
+            }
+            """##
+        let legacy = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.modelEfforts.isEmpty)
+        #expect(
+            legacy.effortsForModel("claude-sonnet-4.6")
+                == .fallback(["low", "medium", "high", "max"]))
+        #expect(
+            legacy.resolvedEfforts(for: "claude-sonnet-4.6")
+                == ["low", "medium", "high", "max"])
+
+        let unprobedJSON = ##"""
+            {
+              "id": "custom",
+              "label": "Custom",
+              "available": true,
+              "models": ["m1"]
+            }
+            """##
+        let unprobed = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(unprobedJSON.utf8))
+        #expect(unprobed.modelEfforts.isEmpty)
+        #expect(unprobed.resolvedEfforts(for: "m1") == Providers.defaultEfforts)
+
+        // Model IDs with "/", ".", "-", "_" plus empty array [] round-trip cleanly
+        let richJSON = ##"""
+            {
+              "id": "opencode",
+              "label": "OpenCode",
+              "available": true,
+              "models": [
+                "opencode/hy4-flash-free",
+                "opencode/model_v1",
+                "opencode/deepseek-v4.1-flash-free",
+                "opencode/big-pickle"
+              ],
+              "efforts": ["high", "default", "none"],
+              "model_efforts": {
+                "opencode/hy4-flash-free": ["high", "default", "none"],
+                "opencode/model_v1": ["medium", "low"],
+                "opencode/deepseek-v4.1-flash-free": ["max", "low", "high"],
+                "opencode/big-pickle": []
+              }
+            }
+            """##
+        let rich = try Wire.decoder().decode(Providers.Provider.self, from: Data(richJSON.utf8))
+        #expect(rich.modelEfforts["opencode/model_v1"] == ["medium", "low"])
+        #expect(rich.modelEfforts["opencode/big-pickle"] == [])
+
+        let encoded = try Wire.encoder().encode(rich)
+        let rawObject = try #require(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let rawModelEfforts = try #require(rawObject["model_efforts"] as? [String: [String]])
+        #expect(rawModelEfforts["opencode/model_v1"] == ["medium", "low"])
+        #expect(rawModelEfforts["opencode/big-pickle"] == [])
+        let roundtrip = try Wire.decoder().decode(Providers.Provider.self, from: encoded)
+        #expect(roundtrip == rich)
+
+        // Event.providerUpserted and State.deduplicated both normalize efforts & modelEfforts
+        let eventJSON = ##"""
+            {
+              "type": "provider_upserted",
+              "data": {
+                "id": "fireworks",
+                "label": "Fireworks",
+                "available": true,
+                "models": ["opencode/hy4-flash-free", "opencode/big-pickle"],
+                "efforts": ["high", "default", "none", "HIGH", ""],
+                "model_efforts": {
+                  "opencode/hy4-flash-free": ["high", "default", "none", "HIGH", " "],
+                  "opencode/big-pickle": []
+                }
+              }
+            }
+            """##
+        let event = try Wire.decoder().decode(Providers.Event.self, from: Data(eventJSON.utf8))
+        var state = Providers.State()
+        state.apply(event)
+        #expect(state.providers.count == 1)
+        let applied = state.providers[0]
+        #expect(applied.id == "opencode")
+        #expect(applied.label == "OpenCode")
+        #expect(applied.efforts == ["none", "high"])
+        #expect(applied.modelEfforts["opencode/hy4-flash-free"] == ["none", "high"])
+        #expect(applied.modelEfforts["opencode/big-pickle"] == [])
+
+        var rawState = Providers.State()
+        rawState.providers = [rich]
+        let deduped = try #require(rawState.deduplicated.first)
+        #expect(deduped.efforts == ["none", "high"])
+        #expect(deduped.modelEfforts["opencode/hy4-flash-free"] == ["none", "high"])
+        #expect(deduped.modelEfforts["opencode/deepseek-v4.1-flash-free"] == ["low", "high", "max"])
+        #expect(deduped.modelEfforts["opencode/big-pickle"] == [])
+    }
 }

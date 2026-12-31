@@ -172,15 +172,21 @@ struct LoadOlderMessagesButton: View {
     }
 }
 
-func effortLabel(_ raw: String) -> LocalizedStringKey {
-    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "minimal": "Minimal"
-    case "low": "Low"
-    case "medium": "Medium"
-    case "high": "High"
-    case "xhigh": "Extra high"
-    case "max": "Max"
-    default: "High"
+func effortText(_ raw: String) -> Text {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch trimmed.lowercased() {
+    case "": return Text("Default")
+    case "none": return Text("None")
+    case "minimal": return Text("Minimal")
+    case "low": return Text("Low")
+    case "medium": return Text("Medium")
+    case "high": return Text("High")
+    case "xhigh": return Text("Extra high")
+    case "max": return Text("Max")
+    case "ultra": return Text("Ultra")
+    case "persistent": return Text("Persistent")
+    default:
+        return Text(verbatim: trimmed.prefix(1).uppercased() + String(trimmed.dropFirst()))
     }
 }
 

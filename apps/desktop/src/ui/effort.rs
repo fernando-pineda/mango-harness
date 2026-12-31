@@ -4,23 +4,23 @@ use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, col, el, row, text};
 use crate::theme::Tokens;
 use crate::ui::{body_2_medium, body_medium, shadowed};
 
-pub const DEFAULT_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 const THUMB_W: f32 = 21.0;
 const TRACK_H: f32 = 27.0;
 const TICK_INSET: f32 = 9.0;
 
-pub fn effort_levels(reported: &[String]) -> Vec<String> {
-    if reported.is_empty() {
-        DEFAULT_EFFORTS.iter().map(|s| (*s).to_owned()).collect()
-    } else {
-        reported.to_vec()
-    }
+pub fn model_effort_levels(
+    provider: Option<&mh_protocol::providers::Provider>,
+    model: &str,
+) -> Vec<String> {
+    mh_protocol::providers::resolved_efforts_for(provider, model)
 }
 
 pub fn effort_label(lang: Lang, id: &str) -> String {
     match (lang, id.to_ascii_lowercase().as_str()) {
         (Lang::En, "") => "Default".into(),
         (Lang::Es, "") => "Por defecto".into(),
+        (Lang::En, "none") => "None".into(),
+        (Lang::Es, "none") => "Ninguno".into(),
         (Lang::En, "minimal") => "Minimal".into(),
         (Lang::Es, "minimal") => "Mínimo".into(),
         (Lang::En, "low") => "Low".into(),
@@ -33,6 +33,10 @@ pub fn effort_label(lang: Lang, id: &str) -> String {
         (Lang::Es, "xhigh") => "Muy alto".into(),
         (Lang::En, "max") => "Max".into(),
         (Lang::Es, "max") => "Máximo".into(),
+        (Lang::En, "ultra") => "Ultra".into(),
+        (Lang::Es, "ultra") => "Ultra".into(),
+        (Lang::En, "persistent") => "Persistent".into(),
+        (Lang::Es, "persistent") => "Persistente".into(),
         (_, other) => {
             let mut chars = other.chars();
             match chars.next() {

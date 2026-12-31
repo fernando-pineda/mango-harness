@@ -25,7 +25,11 @@ struct GeneralPage: View {
             currentModel.isEmpty
             ? Providers.displayLabel(for: providerId)
             : (providerInfo?.displayName(for: currentModel) ?? currentModel)
-        let currentEffort = chief.effort.isEmpty ? "high" : chief.effort
+        let currentEffort =
+            chief.effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ""
+            : (Providers.reconcileEffort(chief.effort, for: currentModel, provider: providerInfo)
+                ?? "")
 
         let learning = chief.selfLearning
         let learningProviderId = Providers.canonicalId(learning.provider)
@@ -202,25 +206,59 @@ struct GeneralPage: View {
                 selectedProvider: providerId,
                 selectedModel: currentModel,
                 selectedEffort: currentEffort,
+                defaultModels: ProviderPickerSheet.defaultModels(from: settings.providers),
                 onSelectProvider: { id in
-                    var next = client.workspace.settings.chief
-                    next.provider = id
+                    let canonical = Providers.canonicalId(id)
+                    let currentSettings = client.workspace.settings
+                    let nextModel = currentSettings.providerConfig(for: canonical)?.defaultModel ?? ""
+                    let nextInfo = client.workspace.providers.deduplicated.first {
+                        Providers.canonicalId($0.id) == canonical
+                    }
+                    var next = currentSettings.chief
+                    next.provider = canonical
+                    next.effort =
+                        next.effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? ""
+                        : (Providers.reconcileEffort(
+                            next.effort, for: nextModel, provider: nextInfo
+                        ) ?? "")
                     app.perform(.settings(.setChief(next)))
                 },
                 onSelectModel: { chosenProvider, model in
                     let canonical = Providers.canonicalId(chosenProvider)
-                    let existing = client.workspace.settings.providerConfig(for: canonical)
+                    let currentSettings = client.workspace.settings
+                    let nextInfo = client.workspace.providers.deduplicated.first {
+                        Providers.canonicalId($0.id) == canonical
+                    }
+                    let existing = currentSettings.providerConfig(for: canonical)
+                    let rawCfgEffort = existing?.defaultEffort ?? currentEffort
+                    let reconciledCfgEffort =
+                        rawCfgEffort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? ""
+                        : (Providers.reconcileEffort(
+                            rawCfgEffort, for: model, provider: nextInfo
+                        ) ?? "")
                     var cfg =
                         existing
                         ?? Settings.ProviderConfig(
                             id: canonical, enabled: true, command: "",
-                            defaultModel: model, defaultEffort: currentEffort)
+                            defaultModel: model, defaultEffort: reconciledCfgEffort)
                     cfg.defaultModel = model
+                    cfg.defaultEffort = reconciledCfgEffort
                     app.perform(.settings(.setProvider(cfg)))
-                    if Providers.canonicalId(client.workspace.settings.chief.provider) != canonical
+                    let currentChief = currentSettings.chief
+                    let reconciledChiefEffort =
+                        currentChief.effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? ""
+                        : (Providers.reconcileEffort(
+                            currentChief.effort, for: model, provider: nextInfo
+                        ) ?? "")
+                    if Providers.canonicalId(currentChief.provider) != canonical
+                        || reconciledChiefEffort != currentChief.effort
                     {
-                        var next = client.workspace.settings.chief
+                        var next = currentChief
                         next.provider = canonical
+                        next.effort = reconciledChiefEffort
                         app.perform(.settings(.setChief(next)))
                     }
                 },

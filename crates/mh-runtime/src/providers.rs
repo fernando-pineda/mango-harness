@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use mh_i18n::Lang;
 use mh_protocol::providers::{
-    Event, Provider, ProviderCommand, UnavailableCode, UnavailableReason, Usage,
+    Event, Provider, ProviderCommand, UnavailableCode, UnavailableReason, Usage, normalize_efforts,
 };
 use mh_protocol::settings::Event as SettingsEvent;
 use mh_protocol::{Event as AnyEvent, UnixMs};
@@ -40,11 +40,14 @@ impl Providers {
 }
 
 const COMMANDS_WAIT: Duration = Duration::from_millis(750);
+const PER_MODEL_EFFORT_TIMEOUT: Duration = Duration::from_secs(2);
+const TOTAL_EFFORT_PROBE_BUDGET: Duration = Duration::from_secs(8);
 
 struct Reading {
     models: Vec<String>,
     model_names: BTreeMap<String, String>,
     efforts: Vec<String>,
+    model_efforts: BTreeMap<String, Vec<String>>,
     commands: Vec<ProviderCommand>,
     usage: Option<Usage>,
 }
@@ -59,7 +62,7 @@ impl Runtime {
         let reset = provider.usage.as_ref().and_then(|usage| usage.resets_at);
         lock(&self.providers.resets).insert(provider.id.clone(), reset);
         if self.shown_provider(&provider.id).as_ref() != Some(&provider) {
-            let event = Event::ProviderUpserted(provider);
+            let event = Event::ProviderUpserted(Box::new(provider));
             self.host.ctx.hub.emit(AnyEvent::Providers(event));
         }
     }
@@ -71,6 +74,66 @@ impl Runtime {
                 ..shown
             });
         }
+    }
+
+    pub(crate) fn observe_model_efforts(&self, provider_id: &str, model: &str, efforts: &[String]) {
+        let provider_id = canonical_provider(provider_id);
+        let model = model.trim();
+        if model.is_empty() {
+            return;
+        }
+        let Some(mut shown) = self.shown_provider(provider_id) else {
+            return;
+        };
+        let normalized = normalize_efforts(efforts);
+        if shown.model_efforts.get(model) == Some(&normalized) {
+            return;
+        }
+        shown.model_efforts.insert(model.to_owned(), normalized);
+        self.show_provider(shown);
+    }
+
+    fn priority_models_for(
+        &self,
+        id: &str,
+        reported_models: &[String],
+        cached: &BTreeMap<String, Vec<String>>,
+    ) -> Vec<String> {
+        let id = canonical_provider(id);
+        let snapshot = self.host.ctx.hub.snapshot();
+        let mut out = Vec::new();
+        let mut push = |model: &str| {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        };
+        let default_model = snapshot
+            .settings
+            .providers
+            .iter()
+            .find(|p| canonical_provider(&p.id) == id)
+            .map(|p| p.default_model.as_str())
+            .unwrap_or("");
+        push(default_model);
+        for agent in &snapshot.agents.agents {
+            if canonical_provider(&agent.provider) == id
+                && let Some(model) = agent.model.as_deref()
+            {
+                push(model);
+            }
+        }
+        for watcher in &snapshot.connectors.watchers {
+            if canonical_provider(&watcher.provider) == id {
+                push(&watcher.model);
+            }
+        }
+        for model in reported_models {
+            if !cached.contains_key(model) {
+                push(model);
+            }
+        }
+        out
     }
 
     fn provider_ids(&self) -> Vec<String> {
@@ -111,20 +174,35 @@ impl Runtime {
         lock(&self.providers.hears).remove(id);
     }
 
-    async fn read_provider(&self, id: &str, command: &[String]) -> Result<Reading, ProviderError> {
+    async fn read_provider(
+        &self,
+        id: &str,
+        command: &[String],
+        cached_efforts: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Reading, ProviderError> {
         let mut probe = OneShots::on(self.host.clone())
             .open(id, Wish::Model(""))
             .await?;
         probe.session_mut().wait_commands(COMMANDS_WAIT).await;
-        let session = probe.session();
-        self.hears(id, session);
+        let (models, model_names, efforts, commands, has_quota) = {
+            let session = probe.session();
+            self.hears(id, session);
+            (
+                session.models.clone(),
+                session.model_names.clone(),
+                session.efforts.clone(),
+                session.commands.clone(),
+                session.quota,
+            )
+        };
         let env = self.host.env().await;
         let program = command.first().map_or("", String::as_str);
         let read = if program.rsplit('/').next() == Some("agy") {
             usage::antigravity(program, env).await
         } else if id == "anthropic" {
-            let from_acp = if session.quota {
-                session
+            let from_acp = if has_quota {
+                probe
+                    .session()
                     .quota()
                     .await
                     .map(|status| usage::from_quota(&status))
@@ -149,13 +227,15 @@ impl Runtime {
                 }
             }
         } else if id == "zcode" {
-            session
+            probe
+                .session()
                 .account_usage_stats()
                 .await
                 .map(|stats| usage::from_zcode(&stats))
                 .map_err(|error| error.to_string())
-        } else if session.quota {
-            session
+        } else if has_quota {
+            probe
+                .session()
                 .quota()
                 .await
                 .map(|status| usage::from_quota(&status))
@@ -167,15 +247,21 @@ impl Runtime {
             tracing::warn!(%error, provider = id, "cannot read the usage of a provider");
             None
         });
-        let models = session.models.clone();
-        let model_names = session.model_names.clone();
-        let efforts = session.efforts.clone();
-        let commands = session.commands.clone();
+        let priority_models = self.priority_models_for(id, &models, cached_efforts);
+        let model_efforts = probe
+            .session_mut()
+            .probe_model_efforts(
+                &priority_models,
+                PER_MODEL_EFFORT_TIMEOUT,
+                TOTAL_EFFORT_PROBE_BUDGET,
+            )
+            .await;
         probe.close().await;
         Ok(Reading {
             models,
             model_names,
             efforts,
+            model_efforts,
             commands,
             usage,
         })
@@ -184,6 +270,10 @@ impl Runtime {
     async fn check_provider(&self, id: &str) {
         let id = canonical_provider(id);
         let shown = self.shown_provider(id);
+        let cached_efforts = shown
+            .as_ref()
+            .map(|p| p.model_efforts.clone())
+            .unwrap_or_default();
         let command = self.host.command(id).await;
         let mut provider = Provider {
             id: id.to_owned(),
@@ -199,6 +289,7 @@ impl Runtime {
                 .as_ref()
                 .map(|p| p.efforts.clone())
                 .unwrap_or_default(),
+            model_efforts: cached_efforts.clone(),
             commands: shown
                 .as_ref()
                 .map(|p| p.commands.clone())
@@ -232,13 +323,22 @@ impl Runtime {
             }
         };
         self.show_provider(provider.clone());
-        match self.read_provider(id, &command).await {
+        match self.read_provider(id, &command, &cached_efforts).await {
             Ok(reading) => {
                 provider.available = true;
                 provider.unavailable_reason = None;
+                let mut merged_efforts: BTreeMap<String, Vec<String>> = provider
+                    .model_efforts
+                    .into_iter()
+                    .filter(|(model, _)| reading.models.iter().any(|m| m == model))
+                    .collect();
+                for (model, levels) in reading.model_efforts {
+                    merged_efforts.insert(model, levels);
+                }
                 provider.models = reading.models;
                 provider.model_names = reading.model_names;
                 provider.efforts = reading.efforts;
+                provider.model_efforts = merged_efforts;
                 provider.commands = reading.commands;
                 provider.usage = reading.usage;
             }

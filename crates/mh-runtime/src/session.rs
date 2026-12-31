@@ -7,7 +7,10 @@ use std::time::Duration;
 use mh_protocol::agents::{PlanStep, PlanStepStatus};
 use mh_protocol::chat::{ActivityKind, ChiefActivity};
 use mh_protocol::history::{MAX_TOOL_OUTPUT_CHARS, ToolCallStatus};
-use mh_protocol::providers::ProviderCommand;
+use mh_protocol::providers::{
+    CANONICAL_EFFORT_ORDER, ProviderCommand, canonical_effort_rank, normalize_efforts,
+    split_effort_suffix,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
@@ -126,10 +129,14 @@ struct SessionMeta {
     is_opencode: bool,
     system_delivered: bool,
     model: Option<String>,
+    #[serde(default)]
+    model_key: Option<String>,
     models: Vec<String>,
     model_names: BTreeMap<String, String>,
     effort: Option<String>,
     efforts: Vec<String>,
+    #[serde(default)]
+    effort_known: bool,
     commands: Vec<ProviderCommand>,
     audio: bool,
     image: bool,
@@ -140,6 +147,12 @@ struct SessionMeta {
     activity: ActivitySnapshot,
     subagents: Subagents,
     need: Value,
+}
+
+struct ModelProbe {
+    config: String,
+    use_option: bool,
+    targets: Vec<(String, String)>,
 }
 
 pub(crate) struct Session {
@@ -157,10 +170,14 @@ pub(crate) struct Session {
     pub resumed: bool,
     pub system_delivered: bool,
     pub model: Option<String>,
+    pub model_key: Option<String>,
     pub models: Vec<String>,
     pub model_names: BTreeMap<String, String>,
     pub effort: Option<String>,
     pub efforts: Vec<String>,
+    pub effort_known: bool,
+    pub model_efforts: BTreeMap<String, Vec<String>>,
+    probe_models: Option<ModelProbe>,
     pub commands: Vec<ProviderCommand>,
     pub audio: bool,
     pub image: bool,
@@ -921,7 +938,20 @@ impl Session {
         if choice.only_foreign() {
             return Err(ProviderError::NoModels(setup.launch.label));
         }
+        let session_has_config_options = session["configOptions"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty());
         let mut efforts = Efforts::of(&session, &choice);
+        let initial_model_key = choice
+            .current
+            .as_deref()
+            .map(|m| choice.unified_id_for(m))
+            .filter(|key| !key.is_empty());
+        let mut model_efforts = choice.synthesized_model_efforts();
+        if session_has_config_options && let Some(ref key) = initial_model_key {
+            model_efforts.insert(key.clone(), efforts.offered.clone());
+        }
+        let probe_models = choice.probe_models();
         let implied_effort = match setup.model {
             Wish::Model(wanted) if setup.effort.trim().is_empty() => choice.implied_effort(wanted),
             _ => None,
@@ -946,10 +976,14 @@ impl Session {
             resumed: is_resumed,
             system_delivered: system_prompt != SystemPrompt::FirstPrompt,
             model: choice.current.clone(),
+            model_key: initial_model_key,
             models: choice.names(),
             model_names: choice.display_names(),
             effort: efforts.current.clone(),
             efforts: efforts.offered.clone(),
+            effort_known: session_has_config_options,
+            model_efforts,
+            probe_models,
             commands: Vec::new(),
             audio: capabilities["promptCapabilities"]["audio"] == true,
             image: capabilities["promptCapabilities"]["image"] == true,
@@ -961,13 +995,30 @@ impl Session {
         if let Some(updated) = opened
             .choose_model(&choice, setup.model, wanted_effort, efforts.has_config)
             .await?
-            && updated["configOptions"].is_array()
         {
-            let refreshed = Efforts::of(&updated, &choice);
-            if refreshed.has_config {
+            if let Some(current_model) = opened.model.as_deref() {
+                let key = choice.unified_id_for(current_model);
+                opened.model_key = (!key.is_empty()).then_some(key);
+            }
+            if updated["configOptions"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                let refreshed = Efforts::from_config_options(&updated);
                 efforts = refreshed;
                 opened.effort = efforts.current.clone();
                 opened.efforts = efforts.offered.clone();
+                opened.effort_known = true;
+                if let Some(key) = opened.model_key.clone() {
+                    opened.model_efforts.insert(key, efforts.offered.clone());
+                }
+            } else if !opened.effort_known
+                && !efforts.has_config
+                && let Some(key) = opened.model_key.as_deref()
+                && let Some(per_model) = opened.model_efforts.get(key)
+            {
+                efforts.offered = per_model.clone();
+                opened.efforts = per_model.clone();
             }
         }
         opened.choose_effort(&efforts, wanted_effort).await?;
@@ -1011,10 +1062,14 @@ impl Session {
             resumed: true,
             system_delivered: meta.system_delivered,
             model: meta.model,
+            model_key: meta.model_key,
             models: meta.models,
             model_names: meta.model_names,
             effort: meta.effort,
             efforts: meta.efforts,
+            effort_known: meta.effort_known,
+            model_efforts: BTreeMap::new(),
+            probe_models: None,
             commands: meta.commands,
             audio: meta.audio,
             image: meta.image,
@@ -1036,10 +1091,12 @@ impl Session {
             is_opencode: self.is_opencode,
             system_delivered: self.system_delivered,
             model: self.model.clone(),
+            model_key: self.model_key.clone(),
             models: self.models.clone(),
             model_names: self.model_names.clone(),
             effort: self.effort.clone(),
             efforts: self.efforts.clone(),
+            effort_known: self.effort_known,
             commands: self.commands.clone(),
             audio: self.audio,
             image: self.image,
@@ -1083,10 +1140,31 @@ impl Session {
         efforts: &Efforts,
         wanted: &str,
     ) -> Result<(), ProviderError> {
+        let wanted = wanted.trim();
+        if wanted.is_empty() {
+            return Ok(());
+        }
         if !efforts.has_config {
+            tracing::warn!(
+                model = ?self.model,
+                wanted,
+                "selected model does not support effort; ignoring requested effort"
+            );
             return Ok(());
         }
         let Some(value) = efforts.pick(wanted) else {
+            if !efforts
+                .current
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(wanted))
+            {
+                tracing::warn!(
+                    model = ?self.model,
+                    wanted,
+                    offered = ?efforts.offered,
+                    "requested effort is not supported by selected model; using model default"
+                );
+            }
             return Ok(());
         };
         self.connection
@@ -1097,6 +1175,109 @@ impl Session {
             .await?;
         self.effort = Some(value.to_owned());
         Ok(())
+    }
+
+    pub(crate) async fn probe_model_efforts(
+        &mut self,
+        priority_models: &[String],
+        per_model_timeout: Duration,
+        total_budget: Duration,
+    ) -> BTreeMap<String, Vec<String>> {
+        let mut result = self.model_efforts.clone();
+        if !self.effort_known || total_budget.is_zero() || per_model_timeout.is_zero() {
+            return result;
+        }
+        let Some(probe) = self.probe_models.take() else {
+            return result;
+        };
+        let deadline = Instant::now() + total_budget;
+        let mut ordered: Vec<(String, String)> = Vec::with_capacity(probe.targets.len());
+        let mut queued: HashSet<&str> = HashSet::with_capacity(probe.targets.len());
+        for wanted in priority_models {
+            let wanted = wanted.trim();
+            if wanted.is_empty() {
+                continue;
+            }
+            let found = probe
+                .targets
+                .iter()
+                .find(|(u, r)| u == wanted || r == wanted)
+                .or_else(|| {
+                    probe
+                        .targets
+                        .iter()
+                        .find(|(u, _)| u.rsplit(['/', '\\']).next() == Some(wanted))
+                });
+            if let Some((unified, raw)) = found
+                && !result.contains_key(unified)
+                && queued.insert(unified.as_str())
+            {
+                ordered.push((unified.clone(), raw.clone()));
+            }
+        }
+        for (unified, raw) in &probe.targets {
+            if !result.contains_key(unified) && queued.insert(unified.as_str()) {
+                ordered.push((unified.clone(), raw.clone()));
+            }
+        }
+        let mut no_config_streak = 0u8;
+        let mut timeout_streak = 0u8;
+        for (unified_id, raw_id) in ordered {
+            if self.is_stopped() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (method, params) = if probe.use_option {
+                (
+                    "session/set_config_option",
+                    json!({ "sessionId": self.id, "configId": probe.config, "value": raw_id }),
+                )
+            } else {
+                (
+                    "session/set_model",
+                    json!({ "sessionId": self.id, "modelId": raw_id }),
+                )
+            };
+            let request = self.connection.request(method, params);
+            match tokio::time::timeout(per_model_timeout.min(remaining), request).await {
+                Ok(Ok(reply)) => {
+                    timeout_streak = 0;
+                    if reply["configOptions"]
+                        .as_array()
+                        .is_some_and(|arr| !arr.is_empty())
+                    {
+                        no_config_streak = 0;
+                        let refreshed = Efforts::from_config_options(&reply);
+                        result.insert(unified_id, refreshed.offered);
+                    } else {
+                        no_config_streak += 1;
+                        if no_config_streak >= 2 {
+                            break;
+                        }
+                    }
+                }
+                Ok(Err(ProviderError::Refused { code: -32601, .. })) => {
+                    break;
+                }
+                Ok(Err(error)) => {
+                    timeout_streak = 0;
+                    tracing::debug!(%error, model = %unified_id, "skipping model during effort probe");
+                }
+                Err(_elapsed) => {
+                    tracing::debug!(model = %unified_id, "timed out probing model effort");
+                    timeout_streak += 1;
+                    if timeout_streak >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        self.probe_models = Some(probe);
+        self.model_efforts = result.clone();
+        result
     }
 
     async fn choose_model(
@@ -2668,39 +2849,6 @@ impl Pick {
     }
 }
 
-const EFFORT_LEVELS: &[&str] = &[
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "persistent",
-];
-
-fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
-    if let Some(without_end) = id.strip_suffix(']')
-        && let Some((base, suffix)) = without_end.rsplit_once('[')
-        && !base.is_empty()
-        && let Some(level) = EFFORT_LEVELS
-            .iter()
-            .copied()
-            .find(|level| level.eq_ignore_ascii_case(suffix.trim()))
-    {
-        return Some((base, level));
-    }
-    let (base, suffix) = id.rsplit_once('-')?;
-    if base.is_empty() {
-        return None;
-    }
-    let level = EFFORT_LEVELS
-        .iter()
-        .copied()
-        .find(|level| level.eq_ignore_ascii_case(suffix))?;
-    Some((base, level))
-}
-
 fn clean_model_label(name: &str) -> String {
     let trimmed = name.trim();
     for (open, close) in [('(', ')'), ('[', ']')] {
@@ -2708,22 +2856,14 @@ fn clean_model_label(name: &str) -> String {
             && let Some(inner) = tail.strip_suffix(close)
         {
             let inner = inner.trim();
-            if EFFORT_LEVELS
-                .iter()
-                .any(|level| level.eq_ignore_ascii_case(inner))
+            if !inner.eq_ignore_ascii_case("none")
+                && canonical_effort_rank(inner) < CANONICAL_EFFORT_ORDER.len()
             {
                 return head.trim().to_owned();
             }
         }
     }
     trimmed.to_owned()
-}
-
-fn effort_rank(level: &str) -> usize {
-    EFFORT_LEVELS
-        .iter()
-        .position(|known| known.eq_ignore_ascii_case(level))
-        .unwrap_or(EFFORT_LEVELS.len())
 }
 
 #[derive(Clone, Debug)]
@@ -2914,6 +3054,54 @@ impl Models {
             .collect()
     }
 
+    fn unified_id_for(&self, raw: &str) -> String {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return String::new();
+        }
+        let source = if !self.offered.is_empty() {
+            &self.offered
+        } else {
+            &self.listed
+        };
+        let mut variant_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in source {
+            if let Some((base, _)) = split_effort_suffix(&entry.id) {
+                *variant_counts.entry(base).or_insert(0) += 1;
+            }
+        }
+        if let Some((base, _)) = split_effort_suffix(raw)
+            && (variant_counts.get(base).copied().unwrap_or(0) >= 2
+                || source.iter().any(|other| other.id == base))
+        {
+            return self.short_id(base);
+        }
+        self.short_id(raw)
+    }
+
+    fn probe_models(&self) -> Option<ModelProbe> {
+        let (use_option, config, source) = if !self.offered.is_empty() {
+            (true, self.config.clone(), &self.offered)
+        } else if !self.listed.is_empty() {
+            (false, String::new(), &self.listed)
+        } else {
+            return None;
+        };
+        let mut seen: HashSet<String> = HashSet::with_capacity(source.len());
+        let mut targets: Vec<(String, String)> = Vec::with_capacity(source.len());
+        for entry in source {
+            let unified = self.unified_id_for(&entry.id);
+            if !unified.is_empty() && seen.insert(unified.clone()) {
+                targets.push((unified, entry.id.clone()));
+            }
+        }
+        (!targets.is_empty()).then_some(ModelProbe {
+            config,
+            use_option,
+            targets,
+        })
+    }
+
     fn synthesized_efforts(&self) -> Vec<String> {
         if !self.offered.is_empty() {
             return Vec::new();
@@ -2928,13 +3116,45 @@ impl Models {
         for entry in &self.listed {
             if let Some((base, level)) = split_effort_suffix(&entry.id)
                 && counts.get(base).copied().unwrap_or(0) >= 2
-                && !levels.iter().any(|existing| existing == level)
             {
                 levels.push(level.to_owned());
             }
         }
-        levels.sort_by_key(|level| effort_rank(level));
-        levels
+        normalize_efforts(levels)
+    }
+
+    fn synthesized_model_efforts(&self) -> BTreeMap<String, Vec<String>> {
+        if !self.offered.is_empty() || self.listed.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &self.listed {
+            if let Some((base, _)) = split_effort_suffix(&entry.id) {
+                *counts.entry(base).or_insert(0) += 1;
+            }
+        }
+        if !counts.values().any(|&count| count >= 2) {
+            return BTreeMap::new();
+        }
+        let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in &self.listed {
+            if let Some((base, level)) = split_effort_suffix(&entry.id)
+                && counts.get(base).copied().unwrap_or(0) >= 2
+            {
+                grouped
+                    .entry(self.short_id(base))
+                    .or_default()
+                    .push(level.to_owned());
+            }
+        }
+        let mut out: BTreeMap<String, Vec<String>> = grouped
+            .into_iter()
+            .map(|(id, levels)| (id, normalize_efforts(levels)))
+            .collect();
+        for unified in self.names() {
+            out.entry(unified).or_default();
+        }
+        out
     }
 
     fn implied_effort(&self, wanted: &str) -> Option<&'static str> {
@@ -3037,7 +3257,7 @@ struct Efforts {
 }
 
 impl Efforts {
-    fn of(session: &Value, models: &Models) -> Self {
+    fn from_config_options(session: &Value) -> Self {
         let options = session["configOptions"].as_array();
         let matches = |value: Option<&str>| value.is_some_and(|v| EFFORT_KEYS.contains(&v));
         let option = options.and_then(|list| {
@@ -3049,25 +3269,13 @@ impl Efforts {
         if let Some(option) = option {
             collect_values(&option["options"], &mut offered);
         }
-        offered.retain(|v| !v.eq_ignore_ascii_case("default"));
-        let mut deduped: Vec<String> = Vec::new();
-        for level in offered {
-            if !deduped
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&level))
-            {
-                deduped.push(level);
-            }
-        }
-        deduped.sort_by_key(|level| effort_rank(level));
+        let offered = normalize_efforts(offered);
         let has_config = option.is_some();
         let current = option
             .and_then(|opt| opt["currentValue"].as_str())
-            .filter(|v| !v.eq_ignore_ascii_case("default"))
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
             .map(str::to_owned);
-        if deduped.is_empty() && !has_config {
-            deduped = models.synthesized_efforts();
-        }
         Self {
             config: option
                 .and_then(|opt| opt["id"].as_str())
@@ -3075,13 +3283,29 @@ impl Efforts {
                 .to_owned(),
             has_config,
             current,
-            offered: deduped,
+            offered,
         }
+    }
+
+    fn of(session: &Value, models: &Models) -> Self {
+        let has_config_options = session["configOptions"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty());
+        let mut efforts = Self::from_config_options(session);
+        if !has_config_options && !efforts.has_config && efforts.offered.is_empty() {
+            efforts.offered = models.synthesized_efforts();
+        }
+        efforts
     }
 
     fn pick(&self, wanted: &str) -> Option<&str> {
         let wanted = wanted.trim();
-        if wanted.is_empty() || self.current.as_deref() == Some(wanted) {
+        if wanted.is_empty()
+            || self
+                .current
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(wanted))
+        {
             return None;
         }
         self.offered
@@ -4769,6 +4993,172 @@ mod tests {
             Some(Step::Thinking {
                 text: "Checking diff size",
             })
+        );
+    }
+
+    #[test]
+    fn efforts_order_none_before_minimal_strip_default_and_match_case_insensitively() {
+        let session = json!({
+            "configOptions": [
+                {
+                    "id": "variant",
+                    "category": "thought_level",
+                    "currentValue": "High",
+                    "options": [
+                        { "value": "high" },
+                        { "value": "default" },
+                        { "value": "none" },
+                        { "value": "minimal" },
+                        { "value": "HIGH" },
+                    ],
+                },
+            ],
+        });
+        let models = Models::of(&session, "opencode");
+        let efforts = Efforts::of(&session, &models);
+        assert!(efforts.has_config);
+        assert_eq!(efforts.config, "variant");
+        assert_eq!(efforts.offered, ["none", "minimal", "high"]);
+        assert_eq!(efforts.current.as_deref(), Some("High"));
+        assert_eq!(efforts.pick("high"), None);
+        assert_eq!(efforts.pick("HIGH"), None);
+        assert_eq!(efforts.pick("NONE"), Some("none"));
+        assert_eq!(efforts.pick("minimal"), Some("minimal"));
+        assert_eq!(efforts.pick("max"), None);
+    }
+
+    #[test]
+    fn efforts_do_not_synthesize_when_config_options_are_present() {
+        let session = json!({
+            "models": {
+                "currentModelId": "gpt-6.3-astra[low]",
+                "availableModels": [
+                    { "modelId": "gpt-6.3-astra[low]", "name": "6.3 Astra (low)" },
+                    { "modelId": "gpt-6.3-astra[high]", "name": "6.3 Astra (high)" },
+                ],
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "opencode/big-pickle",
+                    "options": [{ "value": "opencode/big-pickle", "name": "Big Pickle" }],
+                },
+            ],
+        });
+        let models = Models::of(&session, "opencode");
+        let efforts = Efforts::of(&session, &models);
+        assert!(!efforts.has_config);
+        assert!(efforts.offered.is_empty());
+        assert_eq!(efforts.current, None);
+    }
+
+    #[test]
+    fn synthesized_model_efforts_preserve_per_model_codex_and_gemini_variants() {
+        let codex = json!({
+            "models": {
+                "currentModelId": "gpt-6.3-astra[low]",
+                "availableModels": [
+                    { "modelId": "gpt-6.3-astra[ultra]", "name": "6.3 Astra (ultra)" },
+                    { "modelId": "gpt-6.3-astra[high]", "name": "6.3 Astra (high)" },
+                    { "modelId": "gpt-6.3-astra[low]", "name": "6.3 Astra (low)" },
+                    { "modelId": "gpt-6-luna[high]", "name": "6 Luna (high)" },
+                    { "modelId": "gpt-6-luna[medium]", "name": "6 Luna (medium)" },
+                    { "modelId": "gpt-6-plain", "name": "6 Plain" },
+                ],
+            },
+        });
+        let codex_models = Models::of(&codex, "openai");
+        assert_eq!(
+            codex_models.synthesized_model_efforts(),
+            BTreeMap::from([
+                (
+                    "gpt-6.3-astra".to_owned(),
+                    vec!["low".to_owned(), "high".to_owned(), "ultra".to_owned()],
+                ),
+                (
+                    "gpt-6-luna".to_owned(),
+                    vec!["medium".to_owned(), "high".to_owned()],
+                ),
+                ("gpt-6-plain".to_owned(), Vec::new()),
+            ])
+        );
+        assert_eq!(
+            codex_models.unified_id_for("gpt-6.3-astra[ultra]"),
+            "gpt-6.3-astra"
+        );
+        assert_eq!(codex_models.unified_id_for("gpt-6-plain"), "gpt-6-plain");
+
+        let gemini = json!({
+            "models": {
+                "currentModelId": "gemini-4-neon-medium",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)" },
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)" },
+                    { "modelId": "gemini-4-neon-medium", "name": "Gemini Neon (Medium)" },
+                    { "modelId": "gemini-4-carbon", "name": "Gemini Carbon" },
+                ],
+            },
+        });
+        let gemini_models = Models::of(&gemini, "google");
+        assert_eq!(
+            gemini_models.synthesized_model_efforts(),
+            BTreeMap::from([
+                (
+                    "gemini-4-neon".to_owned(),
+                    vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+                ),
+                ("gemini-4-carbon".to_owned(), Vec::new()),
+            ])
+        );
+        assert_eq!(
+            gemini_models.unified_id_for("gemini-4-neon-medium"),
+            "gemini-4-neon"
+        );
+
+        let no_variants = json!({
+            "models": {
+                "currentModelId": "fake-large",
+                "availableModels": [
+                    { "modelId": "fake-large", "name": "Large" },
+                    { "modelId": "fake-small", "name": "Small" },
+                ],
+            },
+        });
+        assert!(
+            Models::of(&no_variants, "anthropic")
+                .synthesized_model_efforts()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unified_id_for_handles_offered_base_when_current_model_id_is_suffixed() {
+        let session = json!({
+            "models": {
+                "currentModelId": "gpt-6-luna[medium]",
+                "availableModels": [
+                    { "modelId": "gpt-6-luna[medium]", "name": "6 Luna (medium)" },
+                ],
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "gpt-6-luna",
+                    "options": [
+                        { "value": "gpt-6-luna", "name": "gpt-6-luna" },
+                        { "value": "gpt-6-single-low", "name": "gpt-6-single-low" },
+                    ],
+                },
+            ],
+        });
+        let models = Models::of(&session, "openai");
+        assert_eq!(models.unified_id_for("gpt-6-luna[medium]"), "gpt-6-luna");
+        assert_eq!(models.unified_id_for("gpt-6-luna"), "gpt-6-luna");
+        assert_eq!(
+            models.unified_id_for("gpt-6-single-low"),
+            "gpt-6-single-low"
         );
     }
 }

@@ -29,7 +29,7 @@ struct BoardEffortSlider: View {
                 Text("Effort")
                     .boardFont(.bodyMedium)
                     .foregroundStyle(Board.textSecondary)
-                Text(effortLabel(currentLevel))
+                effortText(currentLevel)
                     .boardFont(.bodyMedium)
                     .foregroundStyle(Board.textPrimary)
             }
@@ -62,6 +62,7 @@ struct BoardEffortSlider: View {
                         .frame(width: fillWidth, height: trackHeight)
 
                     HStack(spacing: 0) {
+                        if count == 1 { Spacer(minLength: 0) }
                         ForEach(0..<count, id: \.self) { index in
                             if index > 0 { Spacer(minLength: 0) }
                             RoundedRectangle(cornerRadius: 2)
@@ -106,7 +107,7 @@ struct BoardEffortSlider: View {
             .frame(height: trackHeight)
             .accessibilityElement()
             .accessibilityLabel("Effort")
-            .accessibilityValue(Text(effortLabel(currentLevel)))
+            .accessibilityValue(effortText(currentLevel))
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:

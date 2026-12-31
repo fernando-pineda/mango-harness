@@ -110,6 +110,16 @@ public enum Providers {
         }
     }
 
+    public static let canonicalEffortOrder: [String] = [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+    ]
+    public static let defaultEfforts: [String] = ["low", "medium", "high", "xhigh"]
+
+    public enum ModelEfforts: Equatable, Sendable {
+        case known([String])
+        case fallback([String])
+    }
+
     public struct Provider: Model, Identifiable {
         public var id: String
         @Default public var label: String
@@ -117,6 +127,7 @@ public enum Providers {
         @Default public var models: [String]
         @Default public var modelNames: [String: String]
         @Default public var efforts: [String]
+        @Default public var modelEfforts: [String: [String]]
         @Default public var commands: [ProviderCommand]
         public var usage: Usage?
         public var unavailableReason: UnavailableReason?
@@ -128,57 +139,204 @@ public enum Providers {
         public func displayName(for model: String) -> String {
             modelDisplay(for: model).name
         }
+
+        public func effortsForModel(_ model: String) -> Providers.ModelEfforts {
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !modelEfforts.isEmpty {
+                if let levels = modelEfforts[trimmed] {
+                    return .known(levels)
+                }
+                let stripped = Providers.splitEffortSuffix(trimmed)?.base
+                if let stripped, let levels = modelEfforts[stripped] {
+                    return .known(levels)
+                }
+                if !trimmed.contains("/"), !trimmed.contains("\\") {
+                    let needle = stripped ?? trimmed
+                    var matched: [String]?
+                    var ambiguous = false
+                    for (key, levels) in modelEfforts {
+                        let short = String(Providers.basename(key))
+                        let shortBase = Providers.splitEffortSuffix(short)?.base ?? short
+                        if short == trimmed || short == needle || shortBase == needle {
+                            if matched != nil {
+                                ambiguous = true
+                                break
+                            }
+                            matched = levels
+                        }
+                    }
+                    if !ambiguous, let matched {
+                        return .known(matched)
+                    }
+                }
+            }
+            if trimmed.isEmpty, !modelEfforts.isEmpty {
+                return .known(efforts)
+            }
+            return .fallback(efforts)
+        }
+
+        public func resolvedEfforts(for model: String) -> [String] {
+            switch effortsForModel(model) {
+            case .known(let levels):
+                Providers.normalizeEfforts(levels)
+            case .fallback(let levels) where !levels.isEmpty:
+                Providers.normalizeEfforts(levels)
+            case .fallback:
+                Providers.defaultEfforts
+            }
+        }
+
+        public func supportsEffort(_ effort: String, for model: String) -> Bool {
+            let wanted = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wanted.isEmpty else { return false }
+            return resolvedEfforts(for: model).contains {
+                Providers.asciiEqualsIgnoreCase($0, wanted)
+            }
+        }
+
+        public func reconcileEffort(_ effort: String, for model: String) -> String? {
+            let wanted = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wanted.isEmpty else { return nil }
+            switch effortsForModel(model) {
+            case .known(let levels):
+                return Providers.normalizeEfforts(levels).first {
+                    Providers.asciiEqualsIgnoreCase($0, wanted)
+                }
+            case .fallback(let levels) where !levels.isEmpty:
+                return Providers.normalizeEfforts(levels).first {
+                    Providers.asciiEqualsIgnoreCase($0, wanted)
+                }
+            case .fallback:
+                return wanted
+            }
+        }
     }
 
-    private static let effortSuffixes = ["minimal", "low", "medium", "high", "xhigh", "max"]
-    private static let effortSuffixBytes: [[UInt8]] = [
-        Array("-minimal".utf8),
-        Array("-low".utf8),
-        Array("-medium".utf8),
-        Array("-high".utf8),
-        Array("-xhigh".utf8),
-        Array("-max".utf8),
+    public static func resolvedEfforts(for model: String, provider: Provider?) -> [String] {
+        provider?.resolvedEfforts(for: model) ?? defaultEfforts
+    }
+
+    public static func reconcileEffort(_ effort: String, for model: String, provider: Provider?)
+        -> String?
+    {
+        let wanted = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return nil }
+        guard let provider else { return wanted }
+        return provider.reconcileEffort(wanted, for: model)
+    }
+
+    private static let effortSuffixes: [String] = [
+        "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
     ]
 
     private static func asciiLower(_ byte: UInt8) -> UInt8 {
         (byte >= 65 && byte <= 90) ? (byte &+ 32) : byte
     }
 
-    private static func stripEffortSuffix(_ model: String) -> String {
-        let utf8 = model.utf8
-        let total = utf8.count
-        for suffix in effortSuffixBytes {
-            let suffixLen = suffix.count
-            guard total > suffixLen else { continue }
-            let start = utf8.index(utf8.endIndex, offsetBy: -suffixLen)
-            var matched = true
-            var i = start
-            var j = 0
-            while j < suffixLen {
-                if asciiLower(utf8[i]) != suffix[j] {
-                    matched = false
-                    break
-                }
-                i = utf8.index(after: i)
-                j += 1
+    private static func asciiEqualsIgnoreCase(_ a: some StringProtocol, _ b: some StringProtocol)
+        -> Bool
+    {
+        let lhs = a.utf8
+        let rhs = b.utf8
+        guard lhs.count == rhs.count else { return false }
+        var i = lhs.startIndex
+        var j = rhs.startIndex
+        while i != lhs.endIndex {
+            if asciiLower(lhs[i]) != asciiLower(rhs[j]) {
+                return false
             }
-            if matched {
-                return String(model[..<start])
+            i = lhs.index(after: i)
+            j = rhs.index(after: j)
+        }
+        return true
+    }
+
+    private static func basename(_ key: String) -> Substring {
+        if let sep = key.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+            return key[key.index(after: sep)...]
+        }
+        return key[...]
+    }
+
+    public static func canonicalEffortRank(_ level: String) -> Int {
+        for (index, known) in canonicalEffortOrder.enumerated() {
+            if asciiEqualsIgnoreCase(known, level) {
+                return index
             }
         }
-        return model
+        return canonicalEffortOrder.count
+    }
+
+    public static func normalizeEfforts(_ raw: [String]) -> [String] {
+        var deduped: [String] = []
+        deduped.reserveCapacity(raw.count)
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || asciiEqualsIgnoreCase(trimmed, "default") {
+                continue
+            }
+            if !deduped.contains(where: { asciiEqualsIgnoreCase($0, trimmed) }) {
+                deduped.append(trimmed)
+            }
+        }
+        return deduped
+            .enumerated()
+            .sorted { lhs, rhs in
+                let lr = canonicalEffortRank(lhs.element)
+                let rr = canonicalEffortRank(rhs.element)
+                return lr == rr ? lhs.offset < rhs.offset : lr < rr
+            }
+            .map(\.element)
+    }
+
+    public static func splitEffortSuffix(_ id: String) -> (base: String, level: String)? {
+        if id.hasSuffix("]") {
+            let withoutEnd = id.dropLast()
+            if let openBracket = withoutEnd.lastIndex(of: "[") {
+                let base = withoutEnd[..<openBracket]
+                let suffix = withoutEnd[withoutEnd.index(after: openBracket)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !base.isEmpty,
+                    let level = effortSuffixes.first(where: { asciiEqualsIgnoreCase($0, suffix) })
+                {
+                    return (base: String(base), level: level)
+                }
+            }
+        }
+        guard let dash = id.lastIndex(of: "-") else { return nil }
+        let base = id[..<dash]
+        guard !base.isEmpty else { return nil }
+        let suffix = id[id.index(after: dash)...]
+        guard let level = effortSuffixes.first(where: { asciiEqualsIgnoreCase($0, suffix) }) else {
+            return nil
+        }
+        return (base: String(base), level: level)
+    }
+
+    private static func stripEffortSuffix(_ model: String) -> String {
+        splitEffortSuffix(model)?.base ?? model
     }
 
     private static func cleanDisplayName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasSuffix(")"), let openParen = trimmed.lastIndex(of: "(") else {
-            return trimmed
-        }
-        let inner = trimmed[trimmed.index(after: openParen)..<trimmed.index(before: trimmed.endIndex)]
+        if trimmed.hasSuffix(")"), let openParen = trimmed.lastIndex(of: "(") {
+            let inner = trimmed[
+                trimmed.index(after: openParen)..<trimmed.index(before: trimmed.endIndex)
+            ]
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if effortSuffixes.contains(inner) {
-            return trimmed[..<openParen].trimmingCharacters(in: .whitespacesAndNewlines)
+            if effortSuffixes.contains(where: { asciiEqualsIgnoreCase($0, inner) }) {
+                return trimmed[..<openParen].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if trimmed.hasSuffix("]"), let openBracket = trimmed.lastIndex(of: "[") {
+            let inner = trimmed[
+                trimmed.index(after: openBracket)..<trimmed.index(before: trimmed.endIndex)
+            ]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            if effortSuffixes.contains(where: { asciiEqualsIgnoreCase($0, inner) }) {
+                return trimmed[..<openBracket].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         return trimmed
     }
@@ -479,11 +637,32 @@ public enum Providers {
         public var updateAvailable: String?
     }
 
+    fileprivate static func normalized(_ provider: Provider) -> Provider {
+        var copy = provider
+        let canonical = canonicalId(provider.id)
+        if canonical != provider.id {
+            copy.id = canonical
+            if copy.label.isEmpty || asciiEqualsIgnoreCase(copy.label, "fireworks") {
+                copy.label = "OpenCode"
+            }
+        }
+        copy.efforts = normalizeEfforts(copy.efforts)
+        if !copy.modelEfforts.isEmpty {
+            copy.modelEfforts = copy.modelEfforts.mapValues { normalizeEfforts($0) }
+        }
+        if copy.available {
+            copy.unavailableReason = nil
+        }
+        return copy
+    }
+
     public struct State: Model, DefaultValue {
         @Default public var providers: [Provider]
         @Default public var registry: [RegistryEntry]
         public var registryVersion: String?
         public var registrySyncedAt: Int?
+
+        public init() {}
 
         public static let defaultValue = State()
 
@@ -492,9 +671,10 @@ public enum Providers {
             out.reserveCapacity(providers.count)
             var indexByCanonical: [String: Int] = [:]
             indexByCanonical.reserveCapacity(providers.count)
-            for provider in providers {
-                let canonical = Providers.canonicalId(provider.id)
-                let isCanonical = provider.id == canonical
+            for raw in providers {
+                let canonical = Providers.canonicalId(raw.id)
+                let isCanonical = raw.id == canonical
+                let provider = Providers.normalized(raw)
                 if let index = indexByCanonical[canonical] {
                     if isCanonical && !out[index].1 {
                         out[index] = (provider, true)
@@ -553,13 +733,10 @@ extension Providers.State {
     public mutating func apply(_ event: Providers.Event) {
         switch event {
         case .providerUpserted(let provider):
-            var normalized = provider
-            normalized.id = Providers.canonicalId(provider.id)
-            if normalized.available {
-                normalized.unavailableReason = nil
-            }
+            let normalized = Providers.normalized(provider)
             var replaced = false
             var next: [Providers.Provider] = []
+            next.reserveCapacity(providers.count + 1)
             for existing in providers {
                 if Providers.canonicalId(existing.id) == normalized.id {
                     if !replaced {

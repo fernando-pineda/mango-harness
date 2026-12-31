@@ -208,6 +208,7 @@ fn bots_v2_model_picker(s: &mut AppState) {
         {
             p.models = models;
             p.model_names = model_names;
+            p.model_efforts = mh_fixtures::opencode_composite_model_efforts();
         }
         if let Some(cfg) = state
             .settings
@@ -357,6 +358,9 @@ pub const SCENES: &[Scene] = scenes! {
     "composer-command-token" => shell::scenes::composer_command_token,
     "composer-provider" => shell::scenes::composer_provider,
     "composer-provider-opencode" => shell::scenes::composer_provider_opencode,
+    "composer-provider-opencode-hy4" => shell::scenes::composer_provider_opencode_hy4,
+    "composer-provider-opencode-deepseek" => shell::scenes::composer_provider_opencode_deepseek,
+    "composer-provider-opencode-no-effort" => shell::scenes::composer_provider_opencode_no_effort,
     "empty-idle" => shell::scenes::empty_idle,
     "first-start" => shell::scenes::first_start,
     "chief-working" => shell::scenes::chief_working,

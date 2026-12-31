@@ -10,7 +10,10 @@ mod settings;
 use mh_i18n::Lang;
 use mh_protocol::WorkspaceState;
 
-pub use providers::opencode_composite_models;
+pub use providers::{
+    opencode_composite_model_efforts, opencode_composite_models, opencode_per_model_effort_map,
+    opencode_per_model_effort_models,
+};
 
 pub const NOW_MS: i64 = 1_798_368_360_000;
 
