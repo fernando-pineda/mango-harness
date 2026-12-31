@@ -84,7 +84,7 @@ final class AppModel {
         } catch PairingError.refused {
             return "The code expired. Create another one on your desktop."
         } catch PairingError.unreachable {
-            return "Your desktop was not found. Check that the phone is on the same network."
+            return "Your desktop was not found. Check that Tailscale is connected on both devices."
         } catch {
             return "Could not save the session on this phone."
         }

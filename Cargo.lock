@@ -1634,6 +1634,7 @@ dependencies = [
  "mh-fixtures",
  "mh-i18n",
  "mh-journeys",
+ "mh-net",
  "mh-protocol",
  "mh-push",
  "mh-runtime",
@@ -1709,6 +1710,13 @@ dependencies = [
  "tokio",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "mh-net"
+version = "0.1.4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

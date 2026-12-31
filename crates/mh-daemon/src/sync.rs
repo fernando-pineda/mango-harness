@@ -21,6 +21,7 @@ use tokio::time::{MissedTickBehavior, timeout};
 use crate::auth::Caller;
 use crate::hub::Seat;
 use crate::sockets::Connection;
+use crate::tailscale::TailscaleError;
 use crate::{App, pairing, partial, permissions, texts};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -208,23 +209,42 @@ impl Session {
 
     async fn send_pairing_link(&mut self, id: u64) -> anyhow::Result<()> {
         let app = &self.app;
-        let base_url =
-            pairing::reachable_url(app.public_url.as_deref(), self.host.as_deref(), &app.addrs);
-        let message = match (&self.caller, base_url) {
-            (Caller::Device(_), _) => ServerMsg::Reply {
-                id,
-                error: Some(texts::PHONE_CANNOT_PAIR.get(app.hub.lang()).into()),
-            },
-            (Caller::Owner | Caller::Agent { .. }, None) => ServerMsg::Reply {
-                id,
-                error: Some(texts::NO_ADDRESS.get(app.hub.lang()).into()),
-            },
-            (Caller::Owner | Caller::Agent { .. }, Some(base_url)) => {
+        let lang = app.hub.lang();
+        if matches!(self.caller, Caller::Device(_)) {
+            return self
+                .peer
+                .send(&ServerMsg::Reply {
+                    id,
+                    error: Some(texts::PHONE_CANNOT_PAIR.get(lang).into()),
+                })
+                .await;
+        }
+        let base_url = match pairing::reachable_url(
+            app.public_url.as_deref(),
+            self.host.as_deref(),
+            app.listeners.static_addrs(),
+        ) {
+            Some(url) => Ok(url),
+            None => app.ensure_tailscale_reachable().await,
+        };
+        let message = match base_url {
+            Ok(base_url) => {
                 let link = app.codes.issue(&base_url)?;
                 ServerMsg::PairingLink {
                     id,
                     link: link.url,
                     expires_at: link.expires_at,
+                }
+            }
+            Err(error) => {
+                let reason = match error {
+                    TailscaleError::NotDetected => texts::NO_ADDRESS,
+                    TailscaleError::NotConnected => texts::TAILSCALE_NOT_CONNECTED,
+                    TailscaleError::BindFailed => texts::TAILSCALE_BIND_FAILED,
+                };
+                ServerMsg::Reply {
+                    id,
+                    error: Some(reason.get(lang).into()),
                 }
             }
         };

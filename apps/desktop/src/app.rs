@@ -276,9 +276,13 @@ impl AppState {
     }
 
     pub fn edit_offline(&mut self, edit: impl FnOnce(&mut mh_protocol::WorkspaceState)) {
+        let pairing = self.client.pairing().clone();
         let mut state = self.client.state().clone();
         edit(&mut state);
         self.client = Client::offline(state);
+        if pairing != mh_client::Pairing::None {
+            self.client.set_offline_pairing(pairing);
+        }
         self.panel.bots.invalidate_order_cache();
         self.client_epoch = self.client_epoch.wrapping_add(1);
     }

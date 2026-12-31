@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use mh_client::{Client, Endpoint};
-use mh_daemon::{Config, Daemon};
+use mh_daemon::{Config, Daemon, TailscaleMode};
 use mh_protocol::connectors::GatewayStatus;
 use mh_protocol::envelope::ClientKind;
 use mh_protocol::{
@@ -32,6 +32,7 @@ pub fn config(dir: &Path) -> Config {
     Config {
         bind: vec![(Ipv4Addr::LOCALHOST, 0).into()],
         public_url: Some("http://100.64.0.7:4870".into()),
+        tailscale: TailscaleMode::Disabled,
         data_dir: dir.join("data"),
         token: token(dir),
         build: BUILD.into(),

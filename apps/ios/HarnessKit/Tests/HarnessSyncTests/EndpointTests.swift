@@ -11,6 +11,27 @@ struct EndpointTests {
         #expect(link?.code == "K7QF-2M9X")
     }
 
+    @Test func readsTailscaleIPv4PairingLink() {
+        let link = PairingLink(
+            "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870&code=K7QF-2M9X")
+        #expect(link?.daemon == URL(string: "http://100.64.0.7:4870"))
+        #expect(link?.code == "K7QF-2M9X")
+    }
+
+    @Test func readsTailscaleServeHTTPSPairingLink() {
+        let link = PairingLink(
+            "mangoharness://connect?url=https%3A%2F%2Fmy-mac.tail1234.ts.net&code=K7QF-2M9X")
+        #expect(link?.daemon == URL(string: "https://my-mac.tail1234.ts.net"))
+        #expect(link?.code == "K7QF-2M9X")
+    }
+
+    @Test func readsMixedCasePairingLink() {
+        let link = PairingLink(
+            "MANGOHARNESS://CONNECT?url=HTTPS%3A%2F%2Fmy-mac.tail1234.ts.net&code=abc")
+        #expect(link?.daemon == URL(string: "HTTPS://my-mac.tail1234.ts.net"))
+        #expect(link?.code == "abc")
+    }
+
     @Test(arguments: [
         "", "hola", "https://example.com",
         "mangoharness://connect?url=http%3A%2F%2F100.64.0.7%3A4870",

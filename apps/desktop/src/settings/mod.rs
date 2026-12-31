@@ -217,6 +217,24 @@ pub mod scenes {
         open(s, SettingsSection::General);
     }
 
+    pub fn settings_phone_code(s: &mut AppState) {
+        open(s, SettingsSection::General);
+        s.settings.open_popover = Some("mobile-code".into());
+        s.settings.code_asked_at = s.frozen_now.unwrap_or(mh_fixtures::NOW_MS);
+        s.client.request_pairing();
+    }
+
+    pub fn settings_phone_error(s: &mut AppState) {
+        open(s, SettingsSection::General);
+        s.settings.open_popover = Some("mobile-code".into());
+        s.settings.code_asked_at = s.frozen_now.unwrap_or(mh_fixtures::NOW_MS);
+        let reason = super::texts::NO_TAILSCALE_DEMO.get(s.lang()).into();
+        s.client
+            .set_offline_pairing(mh_client::Pairing::Failed(mh_client::Problem::Refused(
+                reason,
+            )));
+    }
+
     pub fn settings_projects(s: &mut AppState) {
         open(s, SettingsSection::Projects);
     }

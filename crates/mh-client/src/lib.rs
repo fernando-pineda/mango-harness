@@ -960,6 +960,13 @@ impl Client {
         &self.pairing
     }
 
+    pub fn set_offline_pairing(&mut self, pairing: Pairing) {
+        if matches!(self.backend, Backend::Offline { .. }) {
+            self.pairing = pairing;
+            self.revision += 1;
+        }
+    }
+
     pub fn set_active(&mut self, active: bool) {
         if let Backend::Online { outgoing, .. } = &self.backend {
             transmit(outgoing, ClientMsg::SetActive { active });

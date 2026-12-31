@@ -11,10 +11,12 @@ mod permissions;
 mod sessions;
 mod sockets;
 mod sync;
+mod tailscale;
 mod texts;
 mod update;
 mod watchers;
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,16 +42,259 @@ pub use config::Config;
 use domains::Domains;
 use hub::DaemonHub;
 use sockets::{Connection, CuttableListener};
+use tailscale::TailscaleError;
+pub use tailscale::{TailscaleDiscovery, TailscaleMode, TailscaleProbe};
 pub use update::{UpdateConfig, Updater};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct DynamicListener {
+    cancel: CancellationToken,
+}
+
+struct ListenerState {
+    router: Option<Router>,
+    dynamic: HashMap<SocketAddr, DynamicListener>,
+    serve_url: Option<String>,
+    closed: bool,
+}
+
+struct ListenerRegistry {
+    static_addrs: Vec<SocketAddr>,
+    stop: CancellationToken,
+    servers: TaskTracker,
+    state: std::sync::Mutex<ListenerState>,
+    bind_lock: Mutex<()>,
+}
+
+impl ListenerRegistry {
+    fn new(static_addrs: Vec<SocketAddr>, stop: CancellationToken) -> Self {
+        Self {
+            static_addrs,
+            stop,
+            servers: TaskTracker::new(),
+            state: std::sync::Mutex::new(ListenerState {
+                router: None,
+                dynamic: HashMap::new(),
+                serve_url: None,
+                closed: false,
+            }),
+            bind_lock: Mutex::new(()),
+        }
+    }
+
+    fn start_static(&self, listeners: Vec<TcpListener>, router: Router) {
+        {
+            let mut state = self.state.lock().expect("listener state lock");
+            if state.closed {
+                return;
+            }
+            state.router = Some(router.clone());
+        }
+        for listener in listeners {
+            let router = router.clone();
+            let server = axum::serve(
+                CuttableListener(listener),
+                router.into_make_service_with_connect_info::<Connection>(),
+            )
+            .with_graceful_shutdown(self.stop.clone().cancelled_owned());
+            self.servers.spawn(async move {
+                let _ = server.await;
+            });
+        }
+    }
+
+    fn static_addrs(&self) -> &[SocketAddr] {
+        &self.static_addrs
+    }
+
+    fn local_port(&self) -> u16 {
+        self.static_addrs
+            .first()
+            .map_or(config::DEFAULT_PORT, SocketAddr::port)
+    }
+
+    fn bound_addrs(&self) -> Vec<SocketAddr> {
+        let state = self.state.lock().expect("listener state lock");
+        let mut addrs = self.static_addrs.clone();
+        let mut dynamic: Vec<SocketAddr> = state.dynamic.keys().copied().collect();
+        dynamic.sort_by_key(|addr| match addr {
+            SocketAddr::V4(v4) => (0u8, v4.ip().octets().to_vec(), v4.port()),
+            SocketAddr::V6(v6) => (1u8, v6.ip().octets().to_vec(), v6.port()),
+        });
+        for addr in dynamic {
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
+        }
+        addrs
+    }
+
+    fn serve_url(&self) -> Option<String> {
+        self.state
+            .lock()
+            .expect("listener state lock")
+            .serve_url
+            .clone()
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().expect("listener state lock");
+        state.closed = true;
+        state.router = None;
+        for (_, entry) in state.dynamic.drain() {
+            entry.cancel.cancel();
+        }
+        self.servers.close();
+    }
+
+    async fn wait(&self) {
+        self.servers.wait().await;
+    }
+
+    fn stop_stale_dynamic(&self, keep: &[SocketAddr]) {
+        let mut state = self.state.lock().expect("listener state lock");
+        let stale: Vec<SocketAddr> = state
+            .dynamic
+            .keys()
+            .copied()
+            .filter(|addr| !keep.contains(addr))
+            .collect();
+        for addr in stale {
+            if let Some(entry) = state.dynamic.remove(&addr) {
+                entry.cancel.cancel();
+                tracing::info!(%addr, "stopped stale Tailscale listener");
+            }
+        }
+    }
+
+    async fn ensure_tailscale(&self, probe: &dyn TailscaleProbe) -> Result<String, TailscaleError> {
+        let _guard = self.bind_lock.lock().await;
+        if self.stop.is_cancelled() {
+            return Err(TailscaleError::NotDetected);
+        }
+        let local_port = self.local_port();
+        match probe.discover(local_port).await {
+            TailscaleDiscovery::ServeHttps { url } => {
+                {
+                    let mut state = self.state.lock().expect("listener state lock");
+                    if state.closed || self.stop.is_cancelled() {
+                        return Err(TailscaleError::NotDetected);
+                    }
+                    state.serve_url = Some(url.clone());
+                }
+                self.stop_stale_dynamic(&[]);
+                tracing::info!(%url, "using Tailscale Serve HTTPS endpoint for phone pairing");
+                Ok(url)
+            }
+            TailscaleDiscovery::NotConnected { backend_state } => {
+                {
+                    let mut state = self.state.lock().expect("listener state lock");
+                    if state.closed || self.stop.is_cancelled() {
+                        return Err(TailscaleError::NotDetected);
+                    }
+                    state.serve_url = None;
+                }
+                self.stop_stale_dynamic(&[]);
+                tracing::info!(%backend_state, "Tailscale is installed but not connected");
+                Err(TailscaleError::NotConnected)
+            }
+            TailscaleDiscovery::NotDetected => {
+                {
+                    let mut state = self.state.lock().expect("listener state lock");
+                    if state.closed || self.stop.is_cancelled() {
+                        return Err(TailscaleError::NotDetected);
+                    }
+                    state.serve_url = None;
+                }
+                self.stop_stale_dynamic(&[]);
+                Err(TailscaleError::NotDetected)
+            }
+            TailscaleDiscovery::DirectIps(ips) => {
+                {
+                    let mut state = self.state.lock().expect("listener state lock");
+                    if state.closed || self.stop.is_cancelled() {
+                        return Err(TailscaleError::NotDetected);
+                    }
+                    state.serve_url = None;
+                }
+                let targets: Vec<SocketAddr> = ips
+                    .into_iter()
+                    .filter(|ip| tailscale::is_tailscale_ip(*ip))
+                    .map(|ip| SocketAddr::new(ip, local_port))
+                    .collect();
+                if targets.is_empty() {
+                    self.stop_stale_dynamic(&[]);
+                    return Err(TailscaleError::NotDetected);
+                }
+                self.stop_stale_dynamic(&targets);
+
+                let mut bound = Vec::new();
+                for target in targets {
+                    let already_bound = {
+                        let state = self.state.lock().expect("listener state lock");
+                        if state.closed || self.stop.is_cancelled() {
+                            return Err(TailscaleError::BindFailed);
+                        }
+                        self.static_addrs.contains(&target) || state.dynamic.contains_key(&target)
+                    };
+                    if already_bound {
+                        bound.push(target);
+                        continue;
+                    }
+                    match probe.bind(target).await {
+                        Ok(listener) => {
+                            // Spawn inside the state lock so close() cannot race between
+                            // registering `target` and tracking the server task.
+                            let spawned = {
+                                let mut state = self.state.lock().expect("listener state lock");
+                                if state.closed || self.stop.is_cancelled() {
+                                    false
+                                } else if let Some(router) = state.router.clone() {
+                                    let cancel = self.stop.child_token();
+                                    let server = axum::serve(
+                                        CuttableListener(listener),
+                                        router.into_make_service_with_connect_info::<Connection>(),
+                                    )
+                                    .with_graceful_shutdown(cancel.clone().cancelled_owned());
+                                    state.dynamic.insert(target, DynamicListener { cancel });
+                                    self.servers.spawn(async move {
+                                        if let Err(error) = server.await {
+                                            tracing::warn!(addr = %target, %error, "Tailscale listener exited");
+                                        }
+                                    });
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if !spawned {
+                                return Err(TailscaleError::BindFailed);
+                            }
+                            tracing::info!(addr = %target, "listening on Tailscale for phone pairing");
+                            bound.push(target);
+                        }
+                        Err(error) => {
+                            tracing::warn!(addr = %target, %error, "cannot bind Tailscale listener");
+                        }
+                    }
+                }
+                match bound.first() {
+                    Some(primary) => Ok(format!("http://{primary}")),
+                    None => Err(TailscaleError::BindFailed),
+                }
+            }
+        }
+    }
+}
 
 pub(crate) struct App {
     store: Arc<Store>,
     hub: Arc<DaemonHub>,
     codes: pairing::Codes,
     public_url: Option<String>,
-    addrs: Vec<SocketAddr>,
+    listeners: ListenerRegistry,
+    tailscale_probe: Option<Arc<dyn TailscaleProbe>>,
     data_dir: PathBuf,
     started_at: mh_protocol::UnixMs,
     domains: Domains,
@@ -76,25 +321,64 @@ impl App {
         };
         let mut runtime = config.runtime;
         runtime.daemon = runtime.daemon.or_else(|| local_url(&addrs));
+        let stop = CancellationToken::new();
+        let listeners = ListenerRegistry::new(addrs, stop.clone());
+        let tailscale_probe = config.tailscale.probe();
         Self {
             store,
             hub,
             codes: pairing::Codes::default(),
             public_url: config.public_url,
-            addrs,
+            listeners,
+            tailscale_probe,
             data_dir,
             started_at: mh_core::now_ms(),
             domains: Domains::new(&ctx, config.connectors, runtime, config.push),
             token: config.token,
             build: config.build,
             started: CancellationToken::new(),
-            stop: CancellationToken::new(),
+            stop,
             detach: CancellationToken::new(),
             restart: CancellationToken::new(),
             restart_exe: Mutex::new(None),
             tasks: TaskTracker::new(),
             settled: Notify::new(),
             settings_turn: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn bound_addrs(&self) -> Vec<SocketAddr> {
+        self.listeners.bound_addrs()
+    }
+
+    pub(crate) fn effective_public_url(&self) -> Option<String> {
+        self.public_url
+            .clone()
+            .or_else(|| self.listeners.serve_url())
+    }
+
+    pub(crate) async fn ensure_tailscale_reachable(&self) -> Result<String, TailscaleError> {
+        let Some(probe) = &self.tailscale_probe else {
+            return Err(TailscaleError::NotDetected);
+        };
+        self.listeners.ensure_tailscale(probe.as_ref()).await
+    }
+
+    async fn boot_tailscale(&self) {
+        let has_explicit_remote = self.public_url.is_some()
+            || self
+                .listeners
+                .static_addrs()
+                .iter()
+                .any(|addr| !addr.ip().is_loopback());
+        if !has_explicit_remote
+            && self.tailscale_probe.is_some()
+            && let Err(error) = self.ensure_tailscale_reachable().await
+        {
+            tracing::debug!(
+                ?error,
+                "Tailscale not ready at daemon boot; will retry on pairing"
+            );
         }
     }
 
@@ -131,6 +415,7 @@ impl App {
         let config = Config {
             bind: Vec::new(),
             public_url: None,
+            tailscale: TailscaleMode::Disabled,
             data_dir: dir.into(),
             token: "owner".into(),
             build: "test".into(),
@@ -193,9 +478,10 @@ impl Daemon {
             app.detach.clone(),
         );
         let router = router(&app, &feed);
+        app.listeners.start_static(listeners, router);
         let done = tokio::spawn({
             let app = app.clone();
-            async move { run(&app, listeners, router, updater).await }
+            async move { run(&app, updater).await }
         });
         Ok(Self {
             addrs,
@@ -214,6 +500,10 @@ impl Daemon {
 
     pub fn addrs(&self) -> &[SocketAddr] {
         &self.addrs
+    }
+
+    pub fn live_addrs(&self) -> Vec<SocketAddr> {
+        self.app.bound_addrs()
     }
 
     pub fn hub(&self) -> Arc<dyn Hub> {
@@ -253,6 +543,7 @@ impl Drop for Daemon {
             && !done.is_finished()
         {
             self.stop.cancel();
+            self.app.listeners.close();
             done.abort();
             self.app.domains.force_stop_sync();
         }
@@ -295,24 +586,7 @@ fn router(app: &Arc<App>, feed: &Path) -> Router {
         .layer(Extension(app.tasks.token()))
 }
 
-async fn run(
-    app: &Arc<App>,
-    listeners: Vec<TcpListener>,
-    router: Router,
-    updater: Option<Updater>,
-) -> anyhow::Result<Exit> {
-    let servers = TaskTracker::new();
-    for listener in listeners {
-        let router = router.clone();
-        let server = axum::serve(
-            CuttableListener(listener),
-            router.into_make_service_with_connect_info::<Connection>(),
-        )
-        .with_graceful_shutdown(app.stop.clone().cancelled_owned());
-        servers.spawn(async move { server.await });
-    }
-    drop(router);
-    servers.close();
+async fn run(app: &Arc<App>, updater: Option<Updater>) -> anyhow::Result<Exit> {
     let starting = tokio::spawn({
         let app = app.clone();
         async move {
@@ -325,7 +599,7 @@ async fn run(
                 .map(|a| a.id)
                 .collect();
             app.hub.prune_orphaned_grants(&keep);
-            app.domains.start().await;
+            tokio::join!(app.domains.start(), app.boot_tailscale());
             app.started.cancel();
         }
     });
@@ -369,11 +643,12 @@ async fn run(
         app.domains.begin_detach();
     }
     app.stop.cancel();
+    app.listeners.close();
     starting.abort();
     let _ = starting.await;
     app.tasks.close();
     within("closing connections", async {
-        servers.wait().await;
+        app.listeners.wait().await;
         app.tasks.wait().await;
     })
     .await;

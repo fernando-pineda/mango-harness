@@ -2691,7 +2691,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cópialo desde Settings, General, Conectar móvil en tu escritorio."
+            "value": "Cópialo desde Configuración, General, Conectar móvil en tu escritorio."
           }
         }
       }
@@ -7237,7 +7237,7 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Settings, General, Conectar móvil"
+            "value": "Configuración, General, Conectar móvil"
           }
         }
       }
@@ -8642,12 +8642,12 @@
         }
       }
     },
-    "Your desktop was not found. Check that the phone is on the same network.": {
+    "Your desktop was not found. Check that Tailscale is connected on both devices.": {
       "localizations": {
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "No se encontró tu escritorio. Revisa que el teléfono esté en la misma red."
+            "value": "No se encontró tu escritorio. Revisa que Tailscale esté conectado en ambos dispositivos."
           }
         }
       }
