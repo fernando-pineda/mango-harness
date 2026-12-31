@@ -9,6 +9,19 @@ private struct RecordedRequest: Sendable {
     let url: URL?
     let authorization: String?
     let range: String?
+    let ifRange: String?
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
 }
 
 private struct StubResponse: Sendable {
@@ -53,7 +66,8 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             RecordedRequest(
                 url: request.url,
                 authorization: request.value(forHTTPHeaderField: "Authorization"),
-                range: request.value(forHTTPHeaderField: "Range")
+                range: request.value(forHTTPHeaderField: "Range"),
+                ifRange: request.value(forHTTPHeaderField: "If-Range")
             ))
         return (host, handler)
     }
@@ -312,6 +326,8 @@ struct MediaStreamLoaderTests {
         #expect(MediaStreamError.httpStatus(404).isTerminalServerOrFormatError)
         #expect(MediaStreamError.httpStatus(413).isTerminalServerOrFormatError)
         #expect(MediaStreamError.httpStatus(415).isTerminalServerOrFormatError)
+        #expect(MediaStreamError.httpStatus(416).isTerminalServerOrFormatError)
+        #expect(MediaStreamError.contentChanged.isTerminalServerOrFormatError)
         #expect(!MediaStreamError.httpStatus(500).isTerminalServerOrFormatError)
         #expect(!MediaStreamError.httpStatus(503).isTerminalServerOrFormatError)
 
@@ -457,6 +473,9 @@ struct MediaStreamLoaderTests {
             415, #"{"code":"unsupported_media","error":"unsupported"}"#,
             MediaStreamError.fsError(.unsupportedMedia)
         ),
+        (416, "", MediaStreamError.httpStatus(416)),
+        (500, "", MediaStreamError.httpStatus(500)),
+        (503, "", MediaStreamError.httpStatus(503)),
     ])
     func decodesHTTPErrorResponsesIntoMediaStreamError(
         status: Int, body: String, expected: MediaStreamError
@@ -486,5 +505,210 @@ struct MediaStreamLoaderTests {
 
         _ = try? await built.asset.load(.isPlayable)
         #expect(built.loader.currentFailure() == expected)
+    }
+
+    @Test(arguments: [
+        (#""abc123""#, #""abc123""#),
+        (#"  "abc123"  "#, #""abc123""#),
+        (#"W/"abc123""#, nil),
+        (#"w/"abc123""#, nil),
+        ("", nil),
+        ("   ", nil),
+        (nil, nil),
+    ] as [(String?, String?)])
+    func parsesStrongETagAndIgnoresWeakTags(raw: String?, expected: String?) {
+        #expect(AuthenticatedMediaResourceLoader.strongETag(raw) == expected)
+    }
+
+    @Test func sendsStrongETagInIfRangeOnSubsequentRequests() async throws {
+        let host = "ifrange-\(UUID().uuidString.lowercased()).stub.example"
+        let payload = Self.makeMinimalMP4()
+        let etag = #""v1-strong""#
+        let lastModified = "Wed, 21 Oct 2015 07:28:00 GMT"
+        StubURLProtocol.register(host: host) { request in
+            let (status, baseHeaders, body) = Self.slice(
+                payload: payload, rangeHeader: request.value(forHTTPHeaderField: "Range"))
+            var headers = baseHeaders
+            headers["ETag"] = etag
+            headers["Last-Modified"] = lastModified
+            return StubResponse(status: status, headers: headers, body: body)
+        }
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let endpoint = Endpoint(
+            url: try #require(URL(string: "http://\(host)")),
+            token: "ifrange-token"
+        )
+        let built = try #require(
+            AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: endpoint,
+                path: "/v1/fs/media/sample.mp4?path=%2Ftmp%2Fsample.mp4",
+                mimeHint: "video/mp4",
+                sessionConfiguration: Self.makeStubSessionConfig()
+            ))
+        defer { built.loader.invalidate() }
+
+        _ = try? await built.asset.load(.duration)
+
+        let requests = StubURLProtocol.requests(for: host)
+        #expect(requests.count >= 2)
+        #expect(requests[0].ifRange == nil)
+        #expect(requests.dropFirst().allSatisfy { $0.ifRange == etag })
+        #expect(built.loader.currentFailure() == nil)
+    }
+
+    @Test func fallsBackToLastModifiedForIfRangeWhenETagIsWeak() async throws {
+        let host = "weaketag-\(UUID().uuidString.lowercased()).stub.example"
+        let payload = Self.makeMinimalMP4()
+        let lastModified = "Wed, 21 Oct 2015 07:28:00 GMT"
+        StubURLProtocol.register(host: host) { request in
+            let (status, baseHeaders, body) = Self.slice(
+                payload: payload, rangeHeader: request.value(forHTTPHeaderField: "Range"))
+            var headers = baseHeaders
+            headers["ETag"] = #"W/"weak-v1""#
+            headers["Last-Modified"] = lastModified
+            return StubResponse(status: status, headers: headers, body: body)
+        }
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let endpoint = Endpoint(
+            url: try #require(URL(string: "http://\(host)")),
+            token: "weak-etag-token"
+        )
+        let built = try #require(
+            AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: endpoint,
+                path: "/v1/fs/media/sample.mp4?path=%2Ftmp%2Fsample.mp4",
+                mimeHint: "video/mp4",
+                sessionConfiguration: Self.makeStubSessionConfig()
+            ))
+        defer { built.loader.invalidate() }
+
+        _ = try? await built.asset.load(.duration)
+
+        let requests = StubURLProtocol.requests(for: host)
+        #expect(requests.count >= 2)
+        #expect(requests[0].ifRange == nil)
+        #expect(requests.dropFirst().allSatisfy { $0.ifRange == lastModified })
+        #expect(built.loader.currentFailure() == nil)
+    }
+
+    @Test func failsWithContentChangedOnETagMismatch() async throws {
+        let host = "etag-mismatch-\(UUID().uuidString.lowercased()).stub.example"
+        let payload = Self.makeMinimalMP4()
+        let counter = RequestCounter()
+        StubURLProtocol.register(host: host) { request in
+            let n = counter.next()
+            let (status, baseHeaders, body) = Self.slice(
+                payload: payload, rangeHeader: request.value(forHTTPHeaderField: "Range"))
+            var headers = baseHeaders
+            headers["ETag"] = n == 1 ? #""v1""# : #""v2""#
+            return StubResponse(status: status, headers: headers, body: body)
+        }
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let endpoint = Endpoint(
+            url: try #require(URL(string: "http://\(host)")),
+            token: "mismatch-token"
+        )
+        let built = try #require(
+            AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: endpoint,
+                path: "/v1/fs/media/sample.mp4?path=%2Ftmp%2Fsample.mp4",
+                mimeHint: "video/mp4",
+                sessionConfiguration: Self.makeStubSessionConfig()
+            ))
+        defer { built.loader.invalidate() }
+
+        _ = try? await built.asset.load(.duration)
+
+        let requests = StubURLProtocol.requests(for: host)
+        #expect(requests.count >= 2)
+        #expect(requests[1].ifRange == #""v1""#)
+        #expect(built.loader.currentFailure() == .contentChanged)
+    }
+
+    @Test func failsWithContentChangedOnIfRange200Fallback() async throws {
+        let host = "ifrange-200-\(UUID().uuidString.lowercased()).stub.example"
+        let payload = Self.makeMinimalMP4()
+        let counter = RequestCounter()
+        StubURLProtocol.register(host: host) { request in
+            let n = counter.next()
+            if n == 1 {
+                let (status, baseHeaders, body) = Self.slice(
+                    payload: payload, rangeHeader: request.value(forHTTPHeaderField: "Range"))
+                var headers = baseHeaders
+                headers["ETag"] = #""v1""#
+                return StubResponse(status: status, headers: headers, body: body)
+            }
+            return StubResponse(
+                status: 200,
+                headers: [
+                    "Content-Type": "video/mp4",
+                    "Content-Length": "\(payload.count)",
+                    "ETag": #""v2""#,
+                ],
+                body: payload
+            )
+        }
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let endpoint = Endpoint(
+            url: try #require(URL(string: "http://\(host)")),
+            token: "fallback200-token"
+        )
+        let built = try #require(
+            AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: endpoint,
+                path: "/v1/fs/media/sample.mp4?path=%2Ftmp%2Fsample.mp4",
+                mimeHint: "video/mp4",
+                sessionConfiguration: Self.makeStubSessionConfig()
+            ))
+        defer { built.loader.invalidate() }
+
+        _ = try? await built.asset.load(.duration)
+
+        let requests = StubURLProtocol.requests(for: host)
+        #expect(requests.count >= 2)
+        #expect(requests[1].ifRange == #""v1""#)
+        #expect(built.loader.currentFailure() == .contentChanged)
+    }
+
+    @Test func failsWithContentChangedOnContentRangeTotalMismatch() async throws {
+        let host = "total-mismatch-\(UUID().uuidString.lowercased()).stub.example"
+        let payload = Self.makeMinimalMP4()
+        let counter = RequestCounter()
+        StubURLProtocol.register(host: host) { request in
+            let n = counter.next()
+            let (status, baseHeaders, body) = Self.slice(
+                payload: payload, rangeHeader: request.value(forHTTPHeaderField: "Range"))
+            var headers = baseHeaders
+            headers["ETag"] = #""v1""#
+            if n > 1, let cr = headers["Content-Range"], let slash = cr.lastIndex(of: "/") {
+                headers["Content-Range"] = String(cr[...slash]) + "\(payload.count + 64)"
+            }
+            return StubResponse(status: status, headers: headers, body: body)
+        }
+        defer { StubURLProtocol.unregister(host: host) }
+
+        let endpoint = Endpoint(
+            url: try #require(URL(string: "http://\(host)")),
+            token: "total-token"
+        )
+        let built = try #require(
+            AuthenticatedMediaResourceLoader.makeAuthenticatedAsset(
+                endpoint: endpoint,
+                path: "/v1/fs/media/sample.mp4?path=%2Ftmp%2Fsample.mp4",
+                mimeHint: "video/mp4",
+                sessionConfiguration: Self.makeStubSessionConfig()
+            ))
+        defer { built.loader.invalidate() }
+
+        _ = try? await built.asset.load(.duration)
+
+        let requests = StubURLProtocol.requests(for: host)
+        #expect(requests.count >= 2)
+        #expect(requests[1].ifRange == #""v1""#)
+        #expect(built.loader.currentFailure() == .contentChanged)
     }
 }

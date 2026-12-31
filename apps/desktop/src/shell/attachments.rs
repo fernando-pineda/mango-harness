@@ -1,24 +1,24 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
-use std::time::Duration;
 
 use mh_client::{
-    AUTHORIZATION_HEADER, Endpoint, FsMediaInfo, fs_media_path, fs_media_stream_path,
-    fs_preview_path,
+    Endpoint, FsMediaInfo, FsReadError, HttpMediaStream, MediaStreamError, StreamCancel,
+    fs_media_path, fs_media_stream_path, fs_preview_path,
 };
 use mh_protocol::chat::{Attachment, AttachmentKind};
 use rune::{
-    ClipboardContent, Color, Cursor, Cx, Drag, El, FileDialogFilesResult, FileDialogOptions, Icon,
-    Image, ImageError, ImageId, Key, KeyEvent, Live, LiveRev, MagnifyEvent,
-    MediaSource as RuneMediaSource, MediaStream, Phase, PhysicalKeyCode, Player, PlayerState,
-    PointerButton, SurfaceFit, Tx, WheelEvent, col, el, icon, row, text,
+    ByteStream, ClipboardContent, Color, Cursor, Cx, Drag, El, FileDialogFilesResult,
+    FileDialogOptions, Icon, Image, ImageError, ImageId, Key, KeyEvent, Live, LiveRev,
+    MagnifyEvent, MediaSource as RuneMediaSource, MediaStream, Phase, PhysicalKeyCode, Player,
+    PlayerState, PointerButton, SurfaceFit, Tx, WheelEvent, col, el, icon, row, text,
 };
 use rune_kit_core::image_zoom::math::{self as zoom_math, FIT_VIEW, STEP, ZoomBounds, ZoomView};
 
@@ -46,7 +46,7 @@ const MAX_CHAT_IMAGE_H: f32 = 300.0;
 const AUDIO_CARD_W: f32 = 320.0;
 const PDF_CARD_W: f32 = 248.0;
 const PDF_PREVIEW_H: f32 = 176.0;
-const PLAYER_POLL_DURATION: Duration = Duration::from_millis(250);
+const PLAYER_POLL_SECS: f64 = 0.25;
 const MAX_LIGHTBOX_ZOOM: f32 = 6.0;
 const ZOOM_EPS: f32 = 0.01;
 static TMP_NONCE: AtomicU64 = AtomicU64::new(1);
@@ -439,11 +439,76 @@ fn snapshot_player(player: &Player) -> PlayerSnapshot {
     snapshot_player_from(player, &state)
 }
 
+// Adapts `mh_client::HttpMediaStream` to Rune's random-access `ByteStream` trait so macOS
+// AVFoundation (via `AVAssetResourceLoaderDelegate`), Linux GStreamer (`appsrc`), and Windows
+// Media Foundation stream authenticated daemon media without private `AVURLAssetHTTPHeaderFieldsKey`.
+struct DesktopMediaByteStream(Arc<HttpMediaStream>);
+
+impl ByteStream for DesktopMediaByteStream {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+
+    fn mime(&self) -> &str {
+        self.0.mime()
+    }
+
+    fn ext(&self) -> &str {
+        self.0.ext()
+    }
+
+    fn read_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read_at(offset, dst)?;
+        // Work around pinned Rune's Linux GStreamer `appsrc` (`element.rs:711`), which clamps
+        // `need-data` lengths `< 4096` up to `4096`. When `qtdemux` pulls a faststart `moov`
+        // atom smaller than 4096 bytes, GStreamer rejects a 4096-byte buffer (`received 4096,
+        // wanted <moov_size>`). Returning the exact atom size satisfies `qtdemux` while keeping
+        // sequential `appsrc` reads accurate (GStreamer advances `offset` by the returned count).
+        #[cfg(target_os = "linux")]
+        if dst.len() == 4096 && read == 4096 && matches!(&dst[4..8], b"moov" | b"moof") {
+            let box_size = u32::from_be_bytes([dst[0], dst[1], dst[2], dst[3]]) as usize;
+            if (16..4096).contains(&box_size)
+                && offset.saturating_add(box_size as u64) <= self.0.len()
+            {
+                return Ok(box_size);
+            }
+        }
+        Ok(read)
+    }
+}
+
+struct PendingPlayer {
+    request_id: u64,
+    key: String,
+    kind: MediaKind,
+    autoplay: bool,
+    pending_seek: Option<f64>,
+    cancel: StreamCancel,
+}
+
+impl PendingPlayer {
+    fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
 struct ActivePlayer {
     key: String,
     kind: MediaKind,
     player: Player,
     snapshot: PlayerSnapshot,
+    stream: Option<Arc<HttpMediaStream>>,
+    cancel: Option<StreamCancel>,
+    pending_seek: Option<f64>,
+}
+
+impl ActivePlayer {
+    fn stop_and_cancel(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
+        self.player.pause();
+    }
 }
 
 pub enum StageState {
@@ -486,10 +551,19 @@ enum WorkDone {
         path: String,
         info: FsMediaInfo,
     },
+    StreamOpened {
+        request_id: u64,
+        key: String,
+        kind: MediaKind,
+        autoplay: bool,
+        cancel: StreamCancel,
+        result: Result<Arc<HttpMediaStream>, MediaStreamError>,
+    },
 }
 
 pub struct AttachmentsState {
     next_id: u64,
+    next_player_req_id: u64,
     staged: HashMap<ComposerTarget, Vec<StagedAttachment>>,
     pub lightbox: Option<LightboxState>,
     focus_lightbox: bool,
@@ -497,6 +571,7 @@ pub struct AttachmentsState {
     images: RefCell<HashMap<(String, u32), Held>>,
     path_buckets: RefCell<HashMap<String, Vec<u32>>>,
     media_info: HashMap<String, FsMediaInfo>,
+    pending_player: Option<PendingPlayer>,
     active_player: Option<ActivePlayer>,
     failed_player: Option<(String, String)>,
     video_muted: bool,
@@ -512,6 +587,7 @@ impl Default for AttachmentsState {
         let (done_tx, done_rx) = channel();
         Self {
             next_id: 1,
+            next_player_req_id: 1,
             staged: HashMap::new(),
             lightbox: None,
             focus_lightbox: false,
@@ -519,6 +595,7 @@ impl Default for AttachmentsState {
             images: RefCell::new(HashMap::new()),
             path_buckets: RefCell::new(HashMap::new()),
             media_info: HashMap::new(),
+            pending_player: None,
             active_player: None,
             failed_player: None,
             video_muted: false,
@@ -641,6 +718,7 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
         return 0;
     }
     let mut h = DefaultHasher::new();
+    let pending = s.shell.attachments.pending_player.as_ref();
     let active = s.shell.attachments.active_player.as_ref();
     let failed = s.shell.attachments.failed_player.as_ref();
     let mut images = s.shell.attachments.images.borrow_mut();
@@ -676,9 +754,21 @@ pub fn media_row_hash(s: &AppState, attachments: &[Attachment], text: &str, writ
         }
         if let Some(ap) = active
             && ap.key == item.key
+            && Some(ap.kind) == item.kind
         {
             1u8.hash(h);
             snapshot_player(&ap.player).hash(h);
+            ap.stream
+                .as_ref()
+                .and_then(|st| st.last_error())
+                .is_some()
+                .hash(h);
+        } else if let Some(pp) = pending
+            && pp.key == item.key
+            && Some(pp.kind) == item.kind
+        {
+            3u8.hash(h);
+            pp.request_id.hash(h);
         } else if let Some((fkey, ferr)) = failed
             && *fkey == item.key
         {
@@ -748,13 +838,23 @@ pub fn open_lightbox(s: &mut AppState, item: MediaItem) {
 }
 
 pub fn close_lightbox(s: &mut AppState) {
-    if let Some(lb) = s.shell.attachments.lightbox.take()
-        && let Some(active) = &mut s.shell.attachments.active_player
-        && active.key == lb.item.key
-    {
-        active.player.pause();
-        active.snapshot = snapshot_player(&active.player);
-        s.shell.attachments.media_rev += 1;
+    if let Some(lb) = s.shell.attachments.lightbox.take() {
+        if let Some(pending) = &s.shell.attachments.pending_player
+            && pending.key == lb.item.key
+            && Some(pending.kind) == lb.item.kind
+            && let Some(prev) = s.shell.attachments.pending_player.take()
+        {
+            prev.cancel();
+            s.shell.attachments.media_rev += 1;
+        }
+        if let Some(active) = &mut s.shell.attachments.active_player
+            && active.key == lb.item.key
+            && Some(active.kind) == lb.item.kind
+        {
+            active.player.pause();
+            active.snapshot = snapshot_player(&active.player);
+            s.shell.attachments.media_rev += 1;
+        }
     }
 }
 
@@ -997,6 +1097,67 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
                 s.shell.attachments.media_info.insert(path, info);
                 s.shell.attachments.media_rev += 1;
             }
+            WorkDone::StreamOpened {
+                request_id,
+                key,
+                kind,
+                autoplay,
+                cancel,
+                result,
+            } => {
+                let matches_pending = s
+                    .shell
+                    .attachments
+                    .pending_player
+                    .as_ref()
+                    .is_some_and(|p| p.request_id == request_id);
+                if !matches_pending {
+                    cancel.cancel();
+                    continue;
+                }
+                let pending = s.shell.attachments.pending_player.take();
+                let desired_autoplay = pending.as_ref().map_or(autoplay, |p| p.autoplay);
+                let pending_seek = pending.and_then(|p| p.pending_seek);
+                match result {
+                    Ok(http_stream) => {
+                        let stream = MediaStream::new(Arc::new(DesktopMediaByteStream(
+                            Arc::clone(&http_stream),
+                        )));
+                        let player = if kind == MediaKind::Video {
+                            Player::stream(stream)
+                        } else {
+                            Player::audio_stream(stream)
+                        };
+                        if let Some(waker) = s.waker_clone() {
+                            player.set_waker(waker);
+                        }
+                        if kind == MediaKind::Video {
+                            player.set_muted(s.shell.attachments.video_muted);
+                        }
+                        if desired_autoplay {
+                            player.play();
+                        }
+                        let snapshot = snapshot_player(&player);
+                        s.shell.attachments.failed_player = None;
+                        s.shell.attachments.active_player = Some(ActivePlayer {
+                            key,
+                            kind,
+                            player,
+                            snapshot,
+                            stream: Some(http_stream),
+                            cancel: Some(cancel),
+                            pending_seek,
+                        });
+                        s.shell.attachments.media_rev += 1;
+                    }
+                    Err(MediaStreamError::Cancelled) => {}
+                    Err(err) => {
+                        let msg = stream_error_message(s.lang(), &err);
+                        s.shell.attachments.failed_player = Some((key, msg));
+                        s.shell.attachments.media_rev += 1;
+                    }
+                }
+            }
         }
     }
     let mut settled_any = false;
@@ -1013,26 +1174,70 @@ pub fn poll(s: &mut AppState, tx: &mut Tx) -> bool {
         s.shell.attachments.media_rev += 1;
         changed = true;
     }
+    let mut stream_failure: Option<(String, String)> = None;
+    let mut media_is_loading = s.shell.attachments.pending_player.is_some();
+    let mut media_is_playing = false;
+    let lang = s.lang();
     if let Some(active) = &mut s.shell.attachments.active_player {
+        if let Some(frac) = active.pending_seek
+            && let Some(duration) = active.player.duration()
+            && duration.is_finite()
+            && duration > 0.0
+        {
+            let target = (duration * frac.clamp(0.0, 1.0)).max(0.0);
+            active.player.seek(target);
+            active.pending_seek = None;
+        }
         let state = active.player.state();
-        let is_loading = matches!(state, PlayerState::Loading);
-        let is_playing = active.player.is_playing();
-        let next = snapshot_player_from(&active.player, &state);
-        if next != active.snapshot {
-            active.snapshot = next;
-            s.shell.attachments.media_rev += 1;
-            changed = true;
+        let stream_err = active
+            .stream
+            .as_ref()
+            .and_then(|st| st.last_error())
+            .filter(|err| !matches!(err, MediaStreamError::Cancelled));
+        if let Some(err) = stream_err {
+            // Surface actionable HTTP / ETag / network stream errors even if the platform backend
+            // converted a mid-stream `read_at` error into EOS (GStreamer) or an opaque NSError.
+            stream_failure = Some((active.key.clone(), stream_error_message(lang, &err)));
+        } else {
+            let is_loading = matches!(state, PlayerState::Loading);
+            let is_playing = active.player.is_playing();
+            media_is_loading |= is_loading;
+            media_is_playing = is_playing;
+            let next = snapshot_player_from(&active.player, &state);
+            if next != active.snapshot {
+                active.snapshot = next;
+                s.shell.attachments.media_rev += 1;
+                changed = true;
+            }
         }
-        if is_loading {
-            s.shell
-                .attachments
-                .spinner_step
-                .set(s.shell.attachments.spinner_step.get().wrapping_add(1));
-            s.shell.attachments.spinner_rev.bump();
-            tx.wake_after(PLAYER_POLL_DURATION);
-        } else if is_playing {
-            tx.wake_after(PLAYER_POLL_DURATION);
+    }
+    if let Some((key, message)) = stream_failure {
+        if let Some(prev) = s.shell.attachments.active_player.take() {
+            prev.stop_and_cancel();
         }
+        s.shell.attachments.failed_player = Some((key, message));
+        s.shell.attachments.media_rev += 1;
+        media_is_loading = s.shell.attachments.pending_player.is_some();
+        media_is_playing = false;
+        changed = true;
+    }
+    if media_is_loading {
+        s.shell
+            .attachments
+            .spinner_step
+            .set(s.shell.attachments.spinner_step.get().wrapping_add(1));
+        s.shell.attachments.spinner_rev.bump();
+        tx.wake_at_key(
+            crate::app::WAKE_MEDIA,
+            crate::app::next_aligned_tick(tx.clock(), crate::app::ANIM_TICK_SECS),
+        );
+    } else if media_is_playing {
+        tx.wake_at_key(
+            crate::app::WAKE_MEDIA,
+            crate::app::next_aligned_tick(tx.clock(), PLAYER_POLL_SECS),
+        );
+    } else {
+        tx.cancel_wake(crate::app::WAKE_MEDIA);
     }
     changed
 }
@@ -1317,6 +1522,7 @@ fn video_labels(lang: mh_i18n::Lang) -> VideoPlayerLabels<'static> {
         seek: texts::SEEK_MEDIA.get(lang),
         mute: texts::MUTE_MEDIA.get(lang),
         unmute: texts::UNMUTE_MEDIA.get(lang),
+        no_audio: texts::NO_AUDIO_TRACK.get(lang),
         expand: texts::EXPAND_MEDIA.get(lang),
         loading: texts::LOADING_VIDEO.get(lang),
         error_title: texts::VIDEO_LOAD_FAILED.get(lang),
@@ -1363,6 +1569,16 @@ fn video_state_for<'a>(s: &'a AppState, item: &MediaItem) -> VideoPlayerState<'a
         .as_ref()
         .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Video)
     {
+        if let Some(err) = active
+            .stream
+            .as_ref()
+            .and_then(|st| st.last_error())
+            .filter(|err| !matches!(err, MediaStreamError::Cancelled))
+        {
+            return VideoPlayerState::Failed {
+                message: stream_error_message(s.lang(), &err),
+            };
+        }
         let raw_state = active.player.state();
         match video_player::classify_player_phase(&raw_state, active.player.is_playing()) {
             Ok(phase) => VideoPlayerState::Active {
@@ -1376,6 +1592,17 @@ fn video_state_for<'a>(s: &'a AppState, item: &MediaItem) -> VideoPlayerState<'a
                 spinner_step: &s.shell.attachments.spinner_step,
             },
             Err(message) => VideoPlayerState::Failed { message },
+        }
+    } else if s
+        .shell
+        .attachments
+        .pending_player
+        .as_ref()
+        .is_some_and(|pp| pp.key == item.key && pp.kind == MediaKind::Video)
+    {
+        VideoPlayerState::Loading {
+            spinner_rev: &s.shell.attachments.spinner_rev,
+            spinner_step: &s.shell.attachments.spinner_step,
         }
     } else if let Some((key, message)) = &s.shell.attachments.failed_player
         && *key == item.key
@@ -1461,28 +1688,161 @@ fn audio_player_surface(
         .active_player
         .as_ref()
         .filter(|ap| ap.key == item.key && ap.kind == MediaKind::Audio);
-    let playing = active.is_some_and(|ap| ap.player.is_playing());
+    let pending = s
+        .shell
+        .attachments
+        .pending_player
+        .as_ref()
+        .is_some_and(|pp| pp.key == item.key && pp.kind == MediaKind::Audio);
+    let active_state = active.map(|ap| ap.player.state());
+    let stream_failure = active
+        .and_then(|ap| ap.stream.as_ref())
+        .and_then(|st| st.last_error())
+        .filter(|err| !matches!(err, MediaStreamError::Cancelled))
+        .map(|err| stream_error_message(t.lang, &err));
+    let failed_message = stream_failure
+        .or_else(|| match active_state.as_ref() {
+            Some(PlayerState::Failed(msg)) => Some(msg.clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            s.shell
+                .attachments
+                .failed_player
+                .as_ref()
+                .filter(|(fkey, _)| *fkey == item.key)
+                .map(|(_, msg)| msg.clone())
+        });
+    if let Some(detail) = failed_message {
+        let retry_item = item.clone();
+        let open_item = item.clone();
+        let mut surface = col()
+            .key(key)
+            .w(card_w)
+            .px(if framed { 12.0 } else { 4.0 })
+            .py(if framed { 10.0 } else { 6.0 })
+            .gap(8.0);
+        if framed {
+            surface = surface
+                .radius(12.0)
+                .fill(b.background_secondary_default)
+                .border(1.0, b.separator_border);
+        }
+        return surface
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        icon(&icons::ERROR, 16.0)
+                            .color(b.foreground_icon_error)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(texts::AUDIO_LOAD_FAILED.get(t.lang))
+                                    .font(ui::caption_1_medium())
+                                    .color(b.text_primary),
+                            )
+                            .children((!detail.trim().is_empty()).then(|| {
+                                text(detail)
+                                    .font(ui::caption_1_regular())
+                                    .color(b.text_secondary)
+                                    .wrap()
+                            }))
+                            .child(
+                                text(item.name.clone())
+                                    .font(mono(10.0, 400.0, 14.0, -0.01))
+                                    .color(b.text_tertiary)
+                                    .truncate(),
+                            ),
+                    ),
+            )
+            .child(
+                row()
+                    .key(format!("audio-error-actions-{}", item.key_slug()))
+                    .center_y()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        Button::new(
+                            format!("audio-retry-{}", item.key_slug()),
+                            texts::RETRY_MEDIA.get(t.lang),
+                        )
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Xs)
+                        .leading_icon(&icons::RELOAD)
+                        .build(t)
+                        .on_press(move |s: &mut AppState| retry_play(s, &retry_item)),
+                    )
+                    .child(
+                        Button::new(
+                            format!("audio-open-ext-{}", item.key_slug()),
+                            texts::OPEN_EXTERNALLY.get(t.lang),
+                        )
+                        .kind(ButtonKind::Secondary)
+                        .size(ButtonSize::Xs)
+                        .leading_icon(&icons::EXTERNAL)
+                        .build(t)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            open_media_externally(s, &open_item, tx);
+                        }),
+                    ),
+            );
+    }
+    let loading = pending || matches!(active_state, Some(PlayerState::Loading));
+    let playing = !loading && active.is_some_and(|ap| ap.player.is_playing());
     let (elapsed, duration) = active
         .map(|ap| (ap.player.time(), ap.player.duration()))
         .unwrap_or((0.0, None));
     let fraction = duration
         .filter(|&d| d > 0.0)
         .map_or(0.0, |d| (elapsed / d).clamp(0.0, 1.0) as f32);
-    let time_label = match duration {
-        Some(d) if d > 0.0 => format!("{} / {}", format_duration(elapsed), format_duration(d)),
-        _ => item
-            .size
-            .map(texts::format_size)
-            .unwrap_or_else(|| texts::AUDIO_BADGE.get(t.lang).to_owned()),
+    let time_label = if loading {
+        texts::LOADING_AUDIO.get(t.lang).to_owned()
+    } else {
+        match duration {
+            Some(d) if d > 0.0 => format!("{} / {}", format_duration(elapsed), format_duration(d)),
+            _ => item
+                .size
+                .map(texts::format_size)
+                .unwrap_or_else(|| texts::AUDIO_BADGE.get(t.lang).to_owned()),
+        }
     };
 
     let play_item = item.clone();
     let seek_item = item.clone();
     let open_item = item.clone();
+    let play_glyph = if loading {
+        video_player::board_spinner_live(
+            b.text_white,
+            15.0,
+            &s.shell.attachments.spinner_rev,
+            &s.shell.attachments.spinner_step,
+        )
+    } else {
+        icon(
+            if playing {
+                &icons::PAUSE_FILL
+            } else {
+                &icons::PLAY_FILL
+            },
+            15.0,
+        )
+        .color(b.text_white)
+        .a11y_hidden()
+    };
     let play_btn = el()
         .key(format!("audio-toggle-{}", item.key_slug()))
         .role("button")
-        .label(if playing {
+        .label(if loading {
+            texts::LOADING_AUDIO.get(t.lang)
+        } else if playing {
             texts::PAUSE_MEDIA.get(t.lang)
         } else {
             texts::PLAY_MEDIA.get(t.lang)
@@ -1495,18 +1855,7 @@ fn audio_player_surface(
         .cursor(Cursor::Pointer)
         .focusable(true)
         .focus_ring(2.0, 0.0, b.border_focus_ring)
-        .child(
-            icon(
-                if playing {
-                    &icons::PAUSE_FILL
-                } else {
-                    &icons::PLAY_FILL
-                },
-                15.0,
-            )
-            .color(b.text_white)
-            .a11y_hidden(),
-        )
+        .child(play_glyph)
         .on_press(move |s: &mut AppState| toggle_play(s, &play_item));
 
     let progress = el()
@@ -2494,6 +2843,73 @@ fn in_memory_media_bytes<'a>(s: &'a AppState, item: &MediaItem) -> Option<&'a Ve
     None
 }
 
+fn offline_error_text(lang: mh_i18n::Lang, kind: Option<MediaKind>) -> String {
+    match kind {
+        Some(MediaKind::Audio) => texts::AUDIO_OFFLINE_ERROR.get(lang).to_owned(),
+        _ => texts::VIDEO_OFFLINE_ERROR.get(lang).to_owned(),
+    }
+}
+
+fn unavailable_error_text(lang: mh_i18n::Lang, kind: Option<MediaKind>) -> String {
+    match kind {
+        Some(MediaKind::Audio) => texts::AUDIO_UNAVAILABLE_ERROR.get(lang).to_owned(),
+        _ => texts::VIDEO_UNAVAILABLE_ERROR.get(lang).to_owned(),
+    }
+}
+
+fn fs_read_error_text(lang: mh_i18n::Lang, err: &FsReadError) -> Option<String> {
+    match err {
+        FsReadError::NotFound => Some(texts::MEDIA_NOT_FOUND_ERROR.get(lang).to_owned()),
+        FsReadError::OutsideAllowed => {
+            Some(texts::MEDIA_OUTSIDE_ALLOWED_ERROR.get(lang).to_owned())
+        }
+        FsReadError::PermissionDenied => Some(texts::MEDIA_PERMISSION_ERROR.get(lang).to_owned()),
+        FsReadError::InvalidPath => Some(texts::MEDIA_INVALID_PATH_ERROR.get(lang).to_owned()),
+        FsReadError::UnsupportedMedia => Some(texts::MEDIA_UNSUPPORTED.get(lang).to_owned()),
+        FsReadError::TooLarge => Some(texts::MEDIA_TOO_LARGE.get(lang).to_owned()),
+        FsReadError::NoDaemon
+        | FsReadError::IsDirectory
+        | FsReadError::NotAFile
+        | FsReadError::Unreadable(_) => None,
+    }
+}
+
+fn stream_error_message(lang: mh_i18n::Lang, err: &MediaStreamError) -> String {
+    match err {
+        MediaStreamError::Unauthorized => texts::MEDIA_AUTH_ERROR.get(lang).to_owned(),
+        MediaStreamError::Forbidden(inner) => inner
+            .as_ref()
+            .and_then(|e| fs_read_error_text(lang, e))
+            .unwrap_or_else(|| texts::MEDIA_PERMISSION_ERROR.get(lang).to_owned()),
+        MediaStreamError::NotFound(inner) => inner
+            .as_ref()
+            .and_then(|e| fs_read_error_text(lang, e))
+            .unwrap_or_else(|| texts::MEDIA_NOT_FOUND_ERROR.get(lang).to_owned()),
+        MediaStreamError::PayloadTooLarge(inner) => inner
+            .as_ref()
+            .and_then(|e| fs_read_error_text(lang, e))
+            .unwrap_or_else(|| texts::MEDIA_TOO_LARGE.get(lang).to_owned()),
+        MediaStreamError::UnsupportedMedia(inner) => inner
+            .as_ref()
+            .and_then(|e| fs_read_error_text(lang, e))
+            .unwrap_or_else(|| texts::MEDIA_UNSUPPORTED.get(lang).to_owned()),
+        MediaStreamError::RangeNotSatisfiable => texts::MEDIA_RANGE_ERROR.get(lang).to_owned(),
+        MediaStreamError::BadRequest(inner) => inner
+            .as_ref()
+            .and_then(|e| fs_read_error_text(lang, e))
+            .unwrap_or_else(|| texts::MEDIA_INVALID_PATH_ERROR.get(lang).to_owned()),
+        MediaStreamError::ContentChanged => texts::MEDIA_CHANGED_ERROR.get(lang).to_owned(),
+        MediaStreamError::EmptyMedia => texts::MEDIA_EMPTY_ERROR.get(lang).to_owned(),
+        MediaStreamError::ServerError(_) | MediaStreamError::HttpStatus(_) => {
+            texts::MEDIA_SERVER_ERROR.get(lang).to_owned()
+        }
+        MediaStreamError::Network(_) | MediaStreamError::InvalidResponse(_) => {
+            texts::MEDIA_STREAM_NETWORK_ERROR.get(lang).to_owned()
+        }
+        MediaStreamError::Cancelled => String::new(),
+    }
+}
+
 pub(crate) fn resolve_playback_source(
     s: &AppState,
     item: &MediaItem,
@@ -2514,7 +2930,7 @@ pub(crate) fn resolve_playback_source(
             if in_memory_media_bytes(s, item).is_some() {
                 return Ok(PlaybackSource::InMemoryBytes);
             }
-            Err(texts::VIDEO_UNAVAILABLE_ERROR.get(lang).to_owned())
+            Err(unavailable_error_text(lang, item.kind))
         }
         MediaSource::Attachment { path, .. } => {
             if let Some((url, auth)) = s.client.media_request(path) {
@@ -2523,7 +2939,7 @@ pub(crate) fn resolve_playback_source(
             if in_memory_media_bytes(s, item).is_some() {
                 return Ok(PlaybackSource::InMemoryBytes);
             }
-            Err(texts::VIDEO_OFFLINE_ERROR.get(lang).to_owned())
+            Err(offline_error_text(lang, item.kind))
         }
         MediaSource::RemoteUrl { url } => {
             // Never attach daemon Bearer credentials to third-party URLs.
@@ -2533,15 +2949,19 @@ pub(crate) fn resolve_playback_source(
             } else if s.client.endpoint().is_some() {
                 Ok(PlaybackSource::RemoteHttp { url: url.clone() })
             } else {
-                Err(texts::VIDEO_OFFLINE_ERROR.get(lang).to_owned())
+                Err(offline_error_text(lang, item.kind))
             }
         }
     }
 }
 
-fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Player, String> {
+fn build_sync_player(
+    s: &AppState,
+    item: &MediaItem,
+    kind: MediaKind,
+    source: PlaybackSource,
+) -> Result<Player, String> {
     let is_video = kind == MediaKind::Video;
-    let source = resolve_playback_source(s, item)?;
     let player = match source {
         PlaybackSource::LocalFile(path) => {
             if is_video {
@@ -2550,10 +2970,7 @@ fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Playe
                 Player::audio(RuneMediaSource::File(path))
             }
         }
-        PlaybackSource::DaemonHttp { url, auth } => {
-            let req = Player::request(url).header(AUTHORIZATION_HEADER, auth);
-            if is_video { req.video() } else { req.audio() }
-        }
+        PlaybackSource::DaemonHttp { .. } => unreachable!(),
         PlaybackSource::RemoteHttp { url } => {
             if is_video {
                 Player::url(url)
@@ -2563,7 +2980,7 @@ fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Playe
         }
         PlaybackSource::InMemoryBytes => {
             let bytes = in_memory_media_bytes(s, item)
-                .ok_or_else(|| texts::VIDEO_UNAVAILABLE_ERROR.get(s.lang()).to_owned())?;
+                .ok_or_else(|| unavailable_error_text(s.lang(), Some(kind)))?;
             let ext = item.safe_extension().unwrap_or_default();
             let stream =
                 MediaStream::from_bytes(Arc::from(bytes.as_slice()), item.mime.clone(), ext);
@@ -2583,20 +3000,104 @@ fn build_player(s: &AppState, item: &MediaItem, kind: MediaKind) -> Result<Playe
     Ok(player)
 }
 
+fn cancel_all_players(s: &mut AppState) {
+    if let Some(prev) = s.shell.attachments.pending_player.take() {
+        prev.cancel();
+    }
+    if let Some(prev) = s.shell.attachments.active_player.take() {
+        prev.stop_and_cancel();
+    }
+}
+
+fn start_daemon_stream_probe(
+    s: &mut AppState,
+    item: &MediaItem,
+    kind: MediaKind,
+    url: String,
+    auth: String,
+    autoplay: bool,
+    pending_seek: Option<f64>,
+) {
+    let request_id = s.shell.attachments.next_player_req_id;
+    s.shell.attachments.next_player_req_id += 1;
+    let cancel = StreamCancel::new();
+    let key = item.key.clone();
+    let mime_hint = item.mime.clone();
+    let ext_hint = item.safe_extension().unwrap_or_default();
+    s.shell.attachments.pending_player = Some(PendingPlayer {
+        request_id,
+        key: key.clone(),
+        kind,
+        autoplay,
+        pending_seek,
+        cancel: cancel.clone(),
+    });
+    s.shell.attachments.failed_player = None;
+    s.shell.attachments.media_rev += 1;
+
+    let done_tx = s.shell.attachments.done_tx.clone();
+    let waker = s.waker_clone();
+    thread::spawn(move || {
+        let result = HttpMediaStream::open(url, auth, mime_hint, ext_hint, cancel.clone());
+        let _ = done_tx.send(WorkDone::StreamOpened {
+            request_id,
+            key,
+            kind,
+            autoplay,
+            cancel,
+            result,
+        });
+        if let Some(wake) = waker {
+            wake();
+        }
+    });
+}
+
 fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
+    ensure_player_active_with_seek(s, item, autoplay, None);
+}
+
+fn ensure_player_active_with_seek(
+    s: &mut AppState,
+    item: &MediaItem,
+    autoplay: bool,
+    pending_seek: Option<f64>,
+) {
     let Some(kind @ (MediaKind::Video | MediaKind::Audio)) = item.kind else {
         return;
     };
+    if let Some(pending) = &mut s.shell.attachments.pending_player
+        && pending.key == item.key
+        && pending.kind == kind
+    {
+        if autoplay {
+            pending.autoplay = true;
+        }
+        if pending_seek.is_some() {
+            pending.pending_seek = pending_seek;
+        }
+        s.shell.attachments.failed_player = None;
+        return;
+    }
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
+        && active.kind == kind
     {
-        if matches!(active.player.state(), PlayerState::Failed(_)) {
+        let stream_failed = active
+            .stream
+            .as_ref()
+            .and_then(|st| st.last_error())
+            .is_some_and(|err| !matches!(err, MediaStreamError::Cancelled));
+        if stream_failed || matches!(active.player.state(), PlayerState::Failed(_)) {
             if let Some(prev) = s.shell.attachments.active_player.take() {
-                prev.player.pause();
+                prev.stop_and_cancel();
             }
         } else {
             if autoplay {
                 active.player.play();
+            }
+            if pending_seek.is_some() {
+                active.pending_seek = pending_seek;
             }
             active.snapshot = snapshot_player(&active.player);
             s.shell.attachments.failed_player = None;
@@ -2604,11 +3105,21 @@ fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
             return;
         }
     }
-    if let Some(prev) = s.shell.attachments.active_player.take() {
-        prev.player.pause();
-    }
+    cancel_all_players(s);
     s.shell.attachments.failed_player = None;
-    match build_player(s, item, kind) {
+    let source = match resolve_playback_source(s, item) {
+        Ok(source) => source,
+        Err(message) => {
+            s.shell.attachments.failed_player = Some((item.key.clone(), message));
+            s.shell.attachments.media_rev += 1;
+            return;
+        }
+    };
+    if let PlaybackSource::DaemonHttp { url, auth } = source {
+        start_daemon_stream_probe(s, item, kind, url, auth, autoplay, pending_seek);
+        return;
+    }
+    match build_sync_player(s, item, kind, source) {
         Ok(player) => {
             if autoplay {
                 player.play();
@@ -2619,6 +3130,9 @@ fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
                 kind,
                 player,
                 snapshot,
+                stream: None,
+                cancel: None,
+                pending_seek,
             });
             s.shell.attachments.media_rev += 1;
         }
@@ -2630,18 +3144,35 @@ fn ensure_player_active(s: &mut AppState, item: &MediaItem, autoplay: bool) {
 }
 
 fn retry_play(s: &mut AppState, item: &MediaItem) {
-    if let Some(prev) = s.shell.attachments.active_player.take() {
-        prev.player.pause();
-    }
+    cancel_all_players(s);
     s.shell.attachments.failed_player = None;
     ensure_player_active(s, item, true);
 }
 
 fn toggle_play(s: &mut AppState, item: &MediaItem) {
+    let Some(kind @ (MediaKind::Video | MediaKind::Audio)) = item.kind else {
+        return;
+    };
+    if let Some(pending) = &s.shell.attachments.pending_player
+        && pending.key == item.key
+        && pending.kind == kind
+    {
+        if let Some(prev) = s.shell.attachments.pending_player.take() {
+            prev.cancel();
+        }
+        s.shell.attachments.media_rev += 1;
+        return;
+    }
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
+        && active.kind == kind
     {
-        if matches!(active.player.state(), PlayerState::Failed(_)) {
+        let stream_failed = active
+            .stream
+            .as_ref()
+            .and_then(|st| st.last_error())
+            .is_some_and(|err| !matches!(err, MediaStreamError::Cancelled));
+        if stream_failed || matches!(active.player.state(), PlayerState::Failed(_)) {
             retry_play(s, item);
             return;
         }
@@ -2660,6 +3191,7 @@ fn toggle_play(s: &mut AppState, item: &MediaItem) {
 fn toggle_mute(s: &mut AppState, item: &MediaItem) {
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
+        && Some(active.kind) == item.kind
     {
         let muted = !active.player.muted();
         active.player.set_muted(muted);
@@ -2680,19 +3212,22 @@ fn seek_media_fast(s: &mut AppState, item: &MediaItem, fraction: f64) {
 }
 
 fn seek_media_inner(s: &mut AppState, item: &MediaItem, fraction: f64, fast: bool) {
-    ensure_player_active(s, item, false);
+    let clamped = fraction.clamp(0.0, 1.0);
+    ensure_player_active_with_seek(s, item, false, Some(clamped));
     if let Some(active) = &mut s.shell.attachments.active_player
         && active.key == item.key
+        && Some(active.kind) == item.kind
         && let Some(duration) = active.player.duration()
         && duration.is_finite()
         && duration > 0.0
     {
-        let target = (duration * fraction.clamp(0.0, 1.0)).max(0.0);
+        let target = (duration * clamped).max(0.0);
         if fast {
             active.player.seek_fast(target);
         } else {
             active.player.seek(target);
         }
+        active.pending_seek = None;
         active.snapshot = snapshot_player(&active.player);
         s.shell.attachments.media_rev += 1;
     }
@@ -2770,14 +3305,17 @@ fn open_media_externally(s: &mut AppState, item: &MediaItem, tx: &mut Tx) {
         return;
     }
     let fetch_path = item.media_fetch_path();
+    let skip_still = matches!(item.kind, Some(MediaKind::Video | MediaKind::Audio));
     if let Some(bytes) = s
         .shell
         .attachments
         .local_bytes
         .get(&fetch_path)
+        .filter(|b| !skip_still || !looks_like_still_image(b))
         .or_else(|| {
             item.local_file_path()
                 .and_then(|p| s.shell.attachments.local_bytes.get(p))
+                .filter(|b| !skip_still || !looks_like_still_image(b))
         })
     {
         if let Err(error) = write_cached(&dest, bytes) {
@@ -3023,6 +3561,8 @@ fn guess_mime(name: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use mh_client::{Client, Config, Endpoint};
     use mh_protocol::envelope::ClientKind;
@@ -3765,8 +4305,9 @@ mod tests {
     fn assert_rooftop_playback(mut s: AppState, item: &MediaItem, label: &str) {
         toggle_play(&mut s, item);
         assert!(
-            s.shell.attachments.active_player.is_some(),
-            "{label}: expected native player to activate, failed_player={:?}",
+            s.shell.attachments.active_player.is_some()
+                || s.shell.attachments.pending_player.is_some(),
+            "{label}: expected native player or async stream probe to activate, failed_player={:?}",
             s.shell.attachments.failed_player
         );
 
@@ -3776,10 +4317,19 @@ mod tests {
             (1440.0, 900.0),
             rune::Env::new(true, 1.0),
         );
+        rt.update(|s, tx| {
+            poll(s, tx);
+        });
         rt.frame(0.0);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         while std::time::Instant::now() < deadline {
+            rt.update(|s, tx| {
+                poll(s, tx);
+            });
             rt.frame(0.05);
+            if let Some((key, err)) = &rt.state.shell.attachments.failed_player {
+                panic!("{label}: playback failed for {key}: {err}");
+            }
             let ready = rt
                 .state
                 .shell
@@ -3833,9 +4383,10 @@ mod tests {
             );
         }
 
-        rt.update(|s, _| {
+        rt.update(|s, tx| {
             seek_media_fast(s, item, 0.5);
             seek_media(s, item, 0.25);
+            poll(s, tx);
         });
         rt.frame(0.1);
         let active = rt
@@ -3966,5 +4517,354 @@ mod tests {
             server.matched_path.load(Ordering::SeqCst) > 0,
             "expected extension-bearing /v1/fs/media/preview-rooftop-iphone.mp4?path= request"
         );
+    }
+
+    #[test]
+    fn real_audio_less_mp4_moov_at_tail_streams_over_authenticated_byte_stream() {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip_path = dir.path().join("preview-bells-01-iphone.mp4");
+        // Matches real DEADLINE RUN iPhone clips (1280x588, 30fps, H.264 High@L3.1, no audio),
+        // intentionally WITHOUT `+faststart` so `moov` sits at EOF and forces tail Range seeks.
+        let generated = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=1280x588:rate=30:duration=2",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-level:v",
+                "3.1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "iec61966-2-1",
+                "-colorspace",
+                "bt709",
+                "-x264-params",
+                "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:threads=1",
+                "-flags",
+                "+bitexact",
+                "-fflags",
+                "+bitexact",
+            ])
+            .arg(&clip_path)
+            .status();
+        let Ok(status) = generated else {
+            return;
+        };
+        if !status.success() {
+            return;
+        }
+
+        let mp4_bytes = std::fs::read(&clip_path).unwrap();
+        let server = MockMediaServer::start(
+            mp4_bytes,
+            "Bearer test-token",
+            "/v1/fs/media/preview-bells-01-iphone.mp4?path=",
+        );
+        let mut http_app = online_app(&server.base_url);
+        let remote_path = "/remote/vapp/preview-bells-01-iphone.mp4";
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: remote_path.into(),
+            line_start: None,
+            line_end: None,
+        });
+        http_app.shell.attachments.lightbox = Some(LightboxState {
+            item: item.clone(),
+            pdf_page: 1,
+            pdf_total_pages: None,
+            zoom: ImageZoomState::default(),
+        });
+        assert_rooftop_playback(http_app, &item, "moov-at-tail-auth-stream");
+        assert!(server.authorized.load(Ordering::SeqCst) > 0);
+        assert_eq!(server.unauthorized.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn authenticated_stream_surfaces_http_errors_and_cancels_stale_probe_on_switch() {
+        // 1. 401 Unauthorized from daemon surfaces localized MEDIA_AUTH_ERROR.
+        let server_401 = MockMediaServer::start(
+            b"\x00\x00\x00\x18ftypmp42".to_vec(),
+            "Bearer different-token",
+            "/v1/fs/media/",
+        );
+        let mut s = online_app(&server_401.base_url);
+        let item_a = MediaItem::from_file_target(&FileTarget {
+            path: "/remote/vapp/clip-a.mp4".into(),
+            line_start: None,
+            line_end: None,
+        });
+        toggle_play(&mut s, &item_a);
+        assert!(s.shell.attachments.pending_player.is_some());
+        assert!(matches!(
+            video_state_for(&s, &item_a),
+            VideoPlayerState::Loading { .. }
+        ));
+
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::app::view,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            rt.update(|s, tx| {
+                poll(s, tx);
+            });
+            if rt.state.shell.attachments.failed_player.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            rt.state.shell.attachments.failed_player.as_ref(),
+            Some(&(
+                item_a.key.clone(),
+                texts::MEDIA_AUTH_ERROR.get(mh_i18n::Lang::En).to_owned(),
+            ))
+        );
+
+        // 2. Switching from Video A to Video B while Video A is probing cancels A cleanly.
+        let mut s2 = online_app(&server_401.base_url);
+        let item_b = MediaItem::from_file_target(&FileTarget {
+            path: "/remote/vapp/clip-b.mp4".into(),
+            line_start: None,
+            line_end: None,
+        });
+        toggle_play(&mut s2, &item_a);
+        let cancel_a = s2
+            .shell
+            .attachments
+            .pending_player
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        toggle_play(&mut s2, &item_b);
+        assert!(
+            cancel_a.is_cancelled(),
+            "switching video must cancel previous pending stream probe"
+        );
+        assert_eq!(
+            s2.shell
+                .attachments
+                .pending_player
+                .as_ref()
+                .map(|p| p.key.as_str()),
+            Some(item_b.key.as_str())
+        );
+
+        // 3. Localized EN/ES error mapping covers 401/403/404/416/5xx/ContentChanged.
+        assert_eq!(
+            stream_error_message(mh_i18n::Lang::Es, &MediaStreamError::Unauthorized),
+            texts::MEDIA_AUTH_ERROR.get(mh_i18n::Lang::Es)
+        );
+        assert_eq!(
+            stream_error_message(mh_i18n::Lang::En, &MediaStreamError::ContentChanged),
+            texts::MEDIA_CHANGED_ERROR.get(mh_i18n::Lang::En)
+        );
+        assert_eq!(
+            stream_error_message(mh_i18n::Lang::Es, &MediaStreamError::RangeNotSatisfiable),
+            texts::MEDIA_RANGE_ERROR.get(mh_i18n::Lang::Es)
+        );
+        assert_eq!(
+            stream_error_message(mh_i18n::Lang::En, &MediaStreamError::ServerError(503)),
+            texts::MEDIA_SERVER_ERROR.get(mh_i18n::Lang::En)
+        );
+    }
+
+    #[test]
+    fn audio_surface_renders_loading_and_failed_states() {
+        let mut s = AppState::demo();
+        let item = MediaItem::from_file_target(&FileTarget {
+            path: "/remote/audio/note.m4a".into(),
+            line_start: None,
+            line_end: None,
+        });
+        let slug = item.key_slug();
+        s.edit_offline(|state| {
+            let sol = state
+                .agents
+                .agents
+                .iter_mut()
+                .find(|a| a.id == "bot-sol")
+                .expect("bot-sol");
+            sol.messages.push(mh_protocol::agents::AgentMessage {
+                id: "m-audio-err".into(),
+                sender: mh_protocol::agents::AgentMessageSender::Agent,
+                text: "Voice: [note.m4a](file:///remote/audio/note.m4a)".into(),
+                at: 401,
+                attachments: Vec::new(),
+                error: None,
+                reply_to: None,
+                scheduled_run: None,
+                agent_completion: None,
+            });
+        });
+        s.nav.bots_v2 = true;
+        s.panel.bots.tab = crate::panel::bots::PanelTab::Bots;
+        s.panel.bots.open_bot("bot-sol".into());
+        s.shell
+            .attachments
+            .stage_demo_video_error(&item.key, texts::MEDIA_AUTH_ERROR.get(mh_i18n::Lang::En));
+
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::app::view,
+            (1280.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let retry_key = format!("audio-retry-{slug}");
+        let open_key = format!("audio-open-ext-{slug}");
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(keys.contains(&retry_key), "missing {retry_key}");
+        assert!(keys.contains(&open_key), "missing {open_key}");
+    }
+
+    #[test]
+    #[ignore = "streams real DEADLINE RUN MP4 clips read-only from MH_REAL_CLIPS_DIR"]
+    fn real_deadline_run_clips_stream_and_decode_over_auth_http() {
+        let dir = std::env::var("MH_REAL_CLIPS_DIR").unwrap_or_else(|_| {
+            "/home/fernando/Documents/game-studio/deadline-run-media/vapp".to_owned()
+        });
+        let clips = [
+            (
+                "preview-bells-01-iphone.mp4",
+                "/v1/fs/media/preview-bells-01-iphone.mp4?path=",
+                65.0..=75.0,
+            ),
+            (
+                "preview-atrium-01-iphone.mp4",
+                "/v1/fs/media/preview-atrium-01-iphone.mp4?path=",
+                64.0..=74.0,
+            ),
+        ];
+
+        for (file_name, expected_prefix, expected_dur) in clips {
+            let clip_path = Path::new(&dir).join(file_name);
+            let mp4_bytes = std::fs::read(&clip_path)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", clip_path.display()));
+            let server = MockMediaServer::start(mp4_bytes, "Bearer test-token", expected_prefix);
+            let mut http_app = online_app(&server.base_url);
+            let remote_path = format!("/remote/vapp/{file_name}");
+            let item = MediaItem::from_file_target(&FileTarget {
+                path: remote_path.clone(),
+                line_start: None,
+                line_end: None,
+            });
+            match resolve_playback_source(&http_app, &item).unwrap() {
+                PlaybackSource::DaemonHttp { url, auth } => {
+                    assert!(url.starts_with(&format!("{}{}", server.base_url, expected_prefix)));
+                    assert_eq!(auth, "Bearer test-token");
+                }
+                other => panic!("{file_name}: expected DaemonHttp, got {other:?}"),
+            }
+            http_app.shell.attachments.lightbox = Some(LightboxState {
+                item: item.clone(),
+                pdf_page: 1,
+                pdf_total_pages: None,
+                zoom: ImageZoomState::default(),
+            });
+
+            toggle_play(&mut http_app, &item);
+            assert!(
+                http_app.shell.attachments.pending_player.is_some(),
+                "{file_name}: expected non-blocking async stream probe"
+            );
+
+            let mut rt = rune::Runtime::new(
+                http_app,
+                crate::app::view,
+                (1440.0, 900.0),
+                rune::Env::new(true, 1.0),
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while std::time::Instant::now() < deadline {
+                rt.update(|s, tx| {
+                    poll(s, tx);
+                });
+                rt.frame(0.05);
+                if let Some((key, err)) = &rt.state.shell.attachments.failed_player {
+                    panic!("{file_name}: playback failed for {key}: {err}");
+                }
+                let ready = rt
+                    .state
+                    .shell
+                    .attachments
+                    .active_player
+                    .as_ref()
+                    .is_some_and(|active| {
+                        matches!(active.player.state(), rune::PlayerState::Failed(_))
+                            || (active.player.natural_size().is_some()
+                                && active.player.duration().is_some()
+                                && active.player.surface().latest().is_some())
+                    });
+                if ready {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+
+            {
+                let active = rt
+                    .state
+                    .shell
+                    .attachments
+                    .active_player
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{file_name}: active player never mounted"));
+                assert!(
+                    !matches!(active.player.state(), rune::PlayerState::Failed(_)),
+                    "{file_name}: playback failed: {:?}",
+                    active.player.state()
+                );
+                assert!(active.player.is_playing(), "{file_name}: expected playing");
+                assert_eq!(active.player.natural_size(), Some((1280, 588)));
+                let dur = active.player.duration().expect("duration");
+                assert!(
+                    expected_dur.contains(&dur),
+                    "{file_name}: unexpected duration {dur}"
+                );
+                assert_eq!(active.player.has_sound(), Some(false));
+                assert!(
+                    active.player.surface().latest().is_some(),
+                    "{file_name}: expected decoded video frame on surface"
+                );
+            }
+
+            rt.update(|s, tx| {
+                seek_media_fast(s, &item, 0.5);
+                seek_media(s, &item, 0.25);
+                poll(s, tx);
+            });
+            rt.frame(0.1);
+            let active = rt
+                .state
+                .shell
+                .attachments
+                .active_player
+                .as_ref()
+                .expect("active player stays mounted after seek");
+            assert!(!matches!(
+                active.player.state(),
+                rune::PlayerState::Failed(_)
+            ));
+            assert!(server.authorized.load(Ordering::SeqCst) > 0);
+            assert_eq!(server.unauthorized.load(Ordering::SeqCst), 0);
+            assert!(server.matched_path.load(Ordering::SeqCst) > 0);
+        }
     }
 }

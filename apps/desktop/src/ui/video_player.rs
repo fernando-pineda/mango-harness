@@ -124,6 +124,7 @@ pub struct VideoPlayerLabels<'a> {
     pub seek: &'a str,
     pub mute: &'a str,
     pub unmute: &'a str,
+    pub no_audio: &'a str,
     pub expand: &'a str,
     pub loading: &'a str,
     pub error_title: &'a str,
@@ -133,6 +134,10 @@ pub struct VideoPlayerLabels<'a> {
 
 pub enum VideoPlayerState<'a> {
     Idle,
+    Loading {
+        spinner_rev: &'a LiveRev,
+        spinner_step: &'a Rc<Cell<u64>>,
+    },
     Active {
         player: &'a Player,
         phase: VideoPhase,
@@ -226,6 +231,10 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
     pub fn build(self, t: &Tokens) -> El {
         match self.state {
             VideoPlayerState::Idle => self.build_idle(t),
+            VideoPlayerState::Loading {
+                spinner_rev,
+                spinner_step,
+            } => self.build_loading(t, spinner_rev, spinner_step),
             VideoPlayerState::Active {
                 player,
                 phase,
@@ -248,6 +257,76 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
             ),
             VideoPlayerState::Failed { ref message } => self.build_failed(t, message),
         }
+    }
+
+    fn build_loading(
+        &self,
+        t: &Tokens,
+        spinner_rev: &'a LiveRev,
+        spinner_step: &'a Rc<Cell<u64>>,
+    ) -> El {
+        let b = t.board;
+        let on_surface_toggle = Rc::clone(&self.actions.on_toggle_play);
+        let mut stage = el()
+            .key(format!("{}-stage", self.key))
+            .size(self.width, self.height)
+            .fill(Color::BLACK)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut S, tx: &mut Tx| on_surface_toggle(s, tx));
+        if let Some(img) = self.poster.filter(|img| img.is_ready()) {
+            stage = stage.child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .pixels_fit(img.pixels(), self.poster_fit)
+                    .a11y_hidden(),
+            );
+        }
+        stage = stage.child(
+            el().key(format!("{}-loading", self.key))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color::BLACK.alpha(0.42))
+                .center()
+                .child(
+                    row()
+                        .px(10.0)
+                        .py(6.0)
+                        .radius(999.0)
+                        .fill(Color::BLACK.alpha(0.72))
+                        .center_y()
+                        .gap(7.0)
+                        .child(board_spinner_live(
+                            Color::WHITE,
+                            16.0,
+                            spinner_rev,
+                            spinner_step,
+                        ))
+                        .child(
+                            text(self.labels.loading)
+                                .font(caption_1_medium())
+                                .color(Color::WHITE),
+                        ),
+                ),
+        );
+        let controls = self.build_controls(
+            t,
+            VideoPhase::Loading { playing: true },
+            self.labels.pause,
+            0.0,
+            None,
+            false,
+            None,
+        );
+        let mut container = col()
+            .key(self.key.clone())
+            .w(self.width)
+            .radius(PLAYER_RADIUS)
+            .clip_rounded(PLAYER_RADIUS)
+            .fill(Color::BLACK)
+            .child(stage)
+            .child(controls);
+        if self.show_border {
+            container = container.border(1.0, b.separator_border);
+        }
+        container
     }
 
     fn build_idle(&self, t: &Tokens) -> El {
@@ -532,20 +611,19 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
         };
 
         let sound_disabled = has_sound == Some(false);
+        let mute_label = if sound_disabled {
+            self.labels.no_audio
+        } else if muted {
+            self.labels.unmute
+        } else {
+            self.labels.mute
+        };
         let mute_btn = {
             let mut btn = el()
                 .key(format!("{}-mute", self.key))
-                .role("button")
-                .label(if muted {
-                    self.labels.unmute
-                } else {
-                    self.labels.mute
-                })
-                .help(if muted {
-                    self.labels.unmute
-                } else {
-                    self.labels.mute
-                })
+                .role(if sound_disabled { "img" } else { "button" })
+                .label(mute_label)
+                .help(mute_label)
                 .size(26.0, 26.0)
                 .radius(6.0)
                 .center()
@@ -760,7 +838,12 @@ impl<'a, S: 'static> VideoPlayer<'a, S> {
 
 /// BoardUI-styled 3-layer orbiting spinner (faint full track + soft trailing glow + crisp leading
 /// arc), updated via `LiveRev` so loading animation causes zero chat-row memo rebuilds.
-fn board_spinner_live(color: Color, size: f32, rev: &LiveRev, step: &Rc<Cell<u64>>) -> El {
+pub(crate) fn board_spinner_live(
+    color: Color,
+    size: f32,
+    rev: &LiveRev,
+    step: &Rc<Cell<u64>>,
+) -> El {
     let stroke = 2.0;
     let step = Rc::clone(step);
     canvas_with_live(rev, move |_, _, _| {

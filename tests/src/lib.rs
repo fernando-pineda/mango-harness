@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use literals::Literal;
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
 const NOT_SOURCES: [&str; 4] = ["target", ".build", "tests", "Tests"];
 
@@ -232,4 +233,134 @@ fn no_fixture_tool_is_blocked() {
             );
         }
     }
+}
+
+fn rust_sources_under(folder: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_rust_sources(Path::new(folder), &mut files);
+    files.sort();
+    files
+}
+
+fn collect_rust_sources(folder: &Path, files: &mut Vec<PathBuf>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for entry in std::fs::read_dir(root.join(folder)).unwrap() {
+        let entry = entry.unwrap();
+        let file = folder.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            if !NOT_SOURCES.iter().any(|name| file.ends_with(name)) {
+                collect_rust_sources(&file, files);
+            }
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            files.push(file);
+        }
+    }
+}
+
+fn player_request_lines(source: &str) -> Vec<usize> {
+    let mut lines = Vec::new();
+    scan_player_request(source.parse().expect("valid Rust"), &mut lines);
+    lines
+}
+
+fn scan_player_request(tokens: TokenStream, lines: &mut Vec<usize>) {
+    let mut tokens = tokens.into_iter().peekable();
+    let mut state = 0u8;
+    let mut player_line = 0usize;
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Punct(mark) if mark.as_char() == '#' => {
+                state = 0;
+                let Some(TokenTree::Group(attribute)) = tokens.peek() else {
+                    continue;
+                };
+                if attribute.delimiter() == Delimiter::Bracket
+                    && attribute.stream().to_string().replace(' ', "") == "cfg(test)"
+                {
+                    tokens.find(|t| match t {
+                        TokenTree::Punct(p) => p.as_char() == ';',
+                        TokenTree::Group(g) => g.delimiter() == Delimiter::Brace,
+                        _ => false,
+                    });
+                }
+            }
+            TokenTree::Group(group) => {
+                state = 0;
+                scan_player_request(group.stream(), lines);
+            }
+            TokenTree::Ident(ident) => {
+                if state == 3 && ident == "request" {
+                    lines.push(player_line);
+                    state = 0;
+                } else if ident == "Player" {
+                    player_line = ident.span().start().line;
+                    state = 1;
+                } else {
+                    state = 0;
+                }
+            }
+            TokenTree::Punct(mark)
+                if state == 1 && mark.as_char() == ':' && mark.spacing() == Spacing::Joint =>
+            {
+                state = 2;
+            }
+            TokenTree::Punct(mark) if state == 2 && mark.as_char() == ':' => {
+                state = 3;
+            }
+            _ => state = 0,
+        }
+    }
+}
+
+#[test]
+fn desktop_never_uses_player_request_headers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut hits = Vec::new();
+    for file in rust_sources_under(DESKTOP) {
+        let source = std::fs::read_to_string(root.join(&file)).unwrap();
+        for line in player_request_lines(&source) {
+            hits.push(format!("{}:{line}", file.display()));
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "Player::request uses private AVURLAssetHTTPHeaderFieldsKey on macOS; \
+         use HttpMediaStream + MediaStream::new(...) (Player::stream / Player::audio_stream) instead:\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn player_request_guard_catches_code_and_skips_tests_and_literals() {
+    let source = r#"
+        /// Player::request(url)
+        fn bad(url: &str, auth: &str) {
+            // Player::request(url)
+            let _doc = "Player::request(url).header(\"Authorization\", auth)";
+            let _a = Player::request(url).header("Authorization", auth);
+            let _b = rune::Player::request(url);
+            let _c = MyPlayer::request(url);
+            let _d = Player::request_other(url);
+            let _e = Player::stream(url);
+        }
+        #[cfg(test)]
+        mod tests {
+            fn allowed(url: &str) {
+                let _ = Player::request(url);
+            }
+        }
+        #[cfg(test)]
+        mod more;
+        #[cfg(test)]
+        fn helper(url: &str) {
+            let _ = Player::request(url).header("Authorization", "x");
+        }
+    "#;
+    assert_eq!(player_request_lines(source), vec![6, 7]);
 }

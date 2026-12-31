@@ -111,7 +111,7 @@ pub fn fs_media_info_path(path: &str) -> String {
     format!("/v1/fs/media/info?path={}", percent_encode_query(path))
 }
 
-fn decode_error(status: u16, bytes: &[u8]) -> FsReadError {
+pub(crate) fn decode_error(status: u16, bytes: &[u8]) -> FsReadError {
     if let Ok(body) = serde_json::from_slice::<ErrorBody>(bytes) {
         return match body.code.as_str() {
             "not_found" => FsReadError::NotFound,

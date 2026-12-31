@@ -969,6 +969,10 @@ struct InlineVideoCard: View {
             localizedFsError(err)
         case .unsupportedFormat:
             String(localized: "Unsupported media format.")
+        case .contentChanged:
+            String(localized: "The media file changed while playing. Retry to reload it.")
+        case .httpStatus(401):
+            String(localized: "Authentication required to play this media.")
         case .httpStatus(404):
             String(localized: "File not found.")
         case .httpStatus(403):
@@ -977,6 +981,10 @@ struct InlineVideoCard: View {
             String(localized: "This media file exceeds the preview size limit.")
         case .httpStatus(415):
             String(localized: "Unsupported media format.")
+        case .httpStatus(416):
+            String(localized: "Could not read the requested media range.")
+        case .httpStatus(500...599):
+            String(localized: "The daemon could not stream this media right now.")
         default:
             String(localized: "Could not play video")
         }

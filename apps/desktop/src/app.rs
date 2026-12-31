@@ -29,6 +29,7 @@ const WAKE_STARTUP: WakeKey = WakeKey::new(6);
 const WAKE_RECONNECT: WakeKey = WakeKey::new(7);
 const WAKE_CONFIG_RETRY: WakeKey = WakeKey::new(8);
 pub(crate) const WAKE_TOAST: WakeKey = WakeKey::new(9);
+pub(crate) const WAKE_MEDIA: WakeKey = WakeKey::new(10);
 
 #[inline]
 pub(crate) fn next_aligned_tick(clock: f64, period: f64) -> f64 {

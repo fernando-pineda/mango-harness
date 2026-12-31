@@ -83,19 +83,66 @@ pub const REPLAY_MEDIA: Text = Text::new("Replay", "Volver a reproducir");
 pub const SEEK_MEDIA: Text = Text::new("Seek", "Buscar posición");
 pub const MUTE_MEDIA: Text = Text::new("Mute", "Silenciar");
 pub const UNMUTE_MEDIA: Text = Text::new("Unmute", "Activar sonido");
+pub const NO_AUDIO_TRACK: Text = Text::new("No audio", "Sin audio");
 pub const EXPAND_MEDIA: Text = Text::new("Open viewer", "Abrir visor");
 pub const LOADING_VIDEO: Text = Text::new("Loading video...", "Cargando video...");
+pub const LOADING_AUDIO: Text = Text::new("Loading audio...", "Cargando audio...");
 pub const VIDEO_LOAD_FAILED: Text =
     Text::new("Could not play video", "No se pudo reproducir el video");
+pub const AUDIO_LOAD_FAILED: Text =
+    Text::new("Could not play audio", "No se pudo reproducir el audio");
 pub const RETRY_MEDIA: Text = Text::new("Retry", "Reintentar");
 pub const OPEN_EXTERNALLY: Text = Text::new("Open externally", "Abrir externamente");
 pub const VIDEO_OFFLINE_ERROR: Text = Text::new(
     "Connect to the daemon to play this video.",
     "Conéctate al daemon para reproducir este video.",
 );
+pub const AUDIO_OFFLINE_ERROR: Text = Text::new(
+    "Connect to the daemon to play this audio.",
+    "Conéctate al daemon para reproducir este audio.",
+);
 pub const VIDEO_UNAVAILABLE_ERROR: Text = Text::new(
     "This video file is not available locally.",
     "Este archivo de video no está disponible localmente.",
+);
+pub const AUDIO_UNAVAILABLE_ERROR: Text = Text::new(
+    "This audio file is not available locally.",
+    "Este archivo de audio no está disponible localmente.",
+);
+pub const MEDIA_AUTH_ERROR: Text = Text::new(
+    "Authentication required to play this media.",
+    "Se requiere autenticación para reproducir este archivo multimedia.",
+);
+pub const MEDIA_RANGE_ERROR: Text = Text::new(
+    "Could not read the requested media range.",
+    "No se pudo leer el rango solicitado del archivo multimedia.",
+);
+pub const MEDIA_CHANGED_ERROR: Text = Text::new(
+    "The media file changed while playing. Retry to reload it.",
+    "El archivo multimedia cambió durante la reproducción. Reintenta para recargarlo.",
+);
+pub const MEDIA_SERVER_ERROR: Text = Text::new(
+    "The daemon could not stream this media right now.",
+    "El daemon no pudo transmitir este archivo multimedia en este momento.",
+);
+pub const MEDIA_EMPTY_ERROR: Text = Text::new(
+    "This media file is empty.",
+    "Este archivo multimedia está vacío.",
+);
+pub const MEDIA_NOT_FOUND_ERROR: Text = Text::new("File not found.", "Archivo no encontrado.");
+pub const MEDIA_PERMISSION_ERROR: Text = Text::new(
+    "Permission denied for this file.",
+    "Permiso denegado para este archivo.",
+);
+pub const MEDIA_OUTSIDE_ALLOWED_ERROR: Text = Text::new(
+    "This path is outside allowed project folders.",
+    "Esta ruta está fuera de las carpetas de proyecto permitidas.",
+);
+pub const MEDIA_INVALID_PATH_ERROR: Text =
+    Text::new("Invalid file path.", "Ruta de archivo no válida.");
+pub const MEDIA_STREAM_NETWORK_ERROR: Text = Text::new(
+    "Could not reach the daemon to stream this media.",
+    "No se pudo conectar con el daemon para transmitir este archivo multimedia.",
 );
 pub const PDF_BADGE: Text = Text::new("PDF", "PDF");
 pub const AUDIO_BADGE: Text = Text::new("Audio", "Audio");
