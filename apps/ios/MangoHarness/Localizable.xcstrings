@@ -1680,6 +1680,22 @@
         }
       }
     },
+    "Authentication required to play this media.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentication required to play this media."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se requiere autenticación para reproducir este archivo multimedia."
+          }
+        }
+      }
+    },
     "Authorize": {
       "localizations": {
         "es": {
@@ -2802,6 +2818,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "No se pudo leer la grabación."
+          }
+        }
+      }
+    },
+    "Could not read the requested media range.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the requested media range."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo leer el rango solicitado del archivo multimedia."
           }
         }
       }
@@ -7832,6 +7864,22 @@
         }
       }
     },
+    "The daemon could not stream this media right now.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The daemon could not stream this media right now."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El daemon no pudo transmitir este archivo multimedia en este momento."
+          }
+        }
+      }
+    },
     "The folder is not deleted from the disk.": {
       "localizations": {
         "es": {
@@ -7848,6 +7896,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "El gate cambió. Cancela y revísalo antes de responder."
+          }
+        }
+      }
+    },
+    "The media file changed while playing. Retry to reload it.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The media file changed while playing. Retry to reload it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo multimedia cambió durante la reproducción. Reintenta para recargarlo."
           }
         }
       }

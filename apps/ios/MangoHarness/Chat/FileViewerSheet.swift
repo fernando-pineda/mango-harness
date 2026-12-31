@@ -22,6 +22,7 @@ struct FileViewerSheet: View {
         case mediaVideo(AVPlayer)
         case mediaPdf(URL)
         case failed(FsReadError)
+        case failedStream(MediaStreamError)
     }
 
     var body: some View {
@@ -98,6 +99,28 @@ struct FileViewerSheet: View {
                         .foregroundStyle(Theme.text3)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .failedStream(let error):
+                VStack(spacing: 12) {
+                    Text(streamErrorMessage(error))
+                        .type(15)
+                        .foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    if error == .contentChanged {
+                        Button {
+                            Task { await load() }
+                        } label: {
+                            Label("Retry", systemImage: "arrow.clockwise")
+                                .type(13, .medium)
+                                .foregroundStyle(Theme.text)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Theme.bubble, in: .rect(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .loaded(let file):
@@ -256,17 +279,20 @@ struct FileViewerSheet: View {
         }
     }
 
-    private func mapStreamFailure(_ failure: MediaStreamError) -> FsReadError {
+    private func streamErrorMessage(_ failure: MediaStreamError) -> LocalizedStringKey {
         switch failure {
-        case .fsError(let err): err
-        case .unsupportedFormat: .unsupportedMedia
-        case .httpStatus(404): .notFound
-        case .httpStatus(403): .permissionDenied
-        case .httpStatus(413): .tooLarge
-        case .httpStatus(415): .unsupportedMedia
-        case .httpStatus(let code): .unreadable("HTTP \(code)")
-        case .network(let msg): .unreadable(msg)
-        case .invalidURL: .invalidPath
+        case .fsError(let err): errorMessage(err)
+        case .unsupportedFormat: "Unsupported media format."
+        case .contentChanged: "The media file changed while playing. Retry to reload it."
+        case .httpStatus(401): "Authentication required to play this media."
+        case .httpStatus(403): "Permission denied for this file."
+        case .httpStatus(404): "File not found."
+        case .httpStatus(413): "This media file exceeds the preview size limit."
+        case .httpStatus(415): "Unsupported media format."
+        case .httpStatus(416): "Could not read the requested media range."
+        case .httpStatus(500...599): "The daemon could not stream this media right now."
+        case .httpStatus, .network: "Could not read this file."
+        case .invalidURL: "Invalid file path."
         }
     }
 
@@ -365,7 +391,7 @@ struct FileViewerSheet: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 if let loaderFailure {
-                    status = .failed(mapStreamFailure(loaderFailure))
+                    status = .failedStream(loaderFailure)
                 } else {
                     status = .failed(.unreadable(error.localizedDescription))
                 }
@@ -374,7 +400,7 @@ struct FileViewerSheet: View {
         }
 
         if let loaderFailure {
-            status = .failed(mapStreamFailure(loaderFailure))
+            status = .failedStream(loaderFailure)
         } else {
             let message = (explicitError ?? currentItem?.error ?? player.error)?
                 .localizedDescription ?? "Video playback failed"

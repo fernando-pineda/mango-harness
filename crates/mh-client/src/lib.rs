@@ -2,6 +2,7 @@ mod config;
 mod fs;
 mod link;
 pub mod local_daemon;
+pub mod media_stream;
 mod outbox;
 mod texts;
 pub mod update;
@@ -21,6 +22,10 @@ pub use config::{Config, ConfigError, Endpoint};
 pub use fs::{
     FsMediaInfo, FsReadError, FsReadFile, fs_media_info_path, fs_media_path, fs_media_stream_path,
     fs_preview_path, percent_encode_query,
+};
+pub use media_stream::{
+    DEFAULT_BLOCK_SIZE, DEFAULT_MAX_CACHED_BLOCKS, HttpMediaStream, MediaStreamError,
+    MediaStreamOptions, StreamCancel,
 };
 use outbox::{Outbox, Shelf, waits_forever};
 pub use texts::Problem;

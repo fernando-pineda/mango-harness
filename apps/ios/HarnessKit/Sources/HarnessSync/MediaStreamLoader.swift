@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 public enum MediaStreamError: Error, Equatable, Sendable {
     case fsError(FsReadError)
     case httpStatus(Int)
+    case contentChanged
     case network(String)
     case invalidURL
     case unsupportedFormat
@@ -22,8 +23,8 @@ public enum MediaStreamError: Error, Equatable, Sendable {
                 return false
             }
         case .httpStatus(let status):
-            return [401, 403, 404, 413, 415].contains(status)
-        case .unsupportedFormat:
+            return [401, 403, 404, 413, 415, 416].contains(status)
+        case .contentChanged, .unsupportedFormat:
             return true
         case .network, .invalidURL:
             return false
@@ -57,6 +58,10 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
 
     // Accessed strictly on `queue`.
     private var transfers: [Int: ActiveTransfer] = [:]
+    private var hasReceivedInitialMediaResponse = false
+    private var cachedStrongETag: String?
+    private var cachedLastModified: String?
+    private var cachedTotalLength: Int64?
     private var isInvalidated = false
 
     private final class ActiveTransfer {
@@ -66,6 +71,7 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
         let requestedRangeStart: Int64
         let requestedRangeEnd: Int64?
         let wantsAllToEnd: Bool
+        let sentIfRange: Bool
         var hasReceivedResponse = false
         var responseStartOffset: Int64 = 0
         var receivedResponseBytes: Int64 = 0
@@ -80,7 +86,8 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
             realURL: URL,
             requestedRangeStart: Int64,
             requestedRangeEnd: Int64?,
-            wantsAllToEnd: Bool
+            wantsAllToEnd: Bool,
+            sentIfRange: Bool
         ) {
             self.loadingRequest = loadingRequest
             self.task = task
@@ -88,6 +95,7 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
             self.requestedRangeStart = requestedRangeStart
             self.requestedRangeEnd = requestedRangeEnd
             self.wantsAllToEnd = wantsAllToEnd
+            self.sentIfRange = sentIfRange
         }
     }
 
@@ -198,6 +206,15 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
             return nil
         }
         return components.url
+    }
+
+    public static func strongETag(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            !trimmed.hasPrefix("W/"),
+            !trimmed.hasPrefix("w/")
+        else { return nil }
+        return trimmed
     }
 
     public static func parseContentRangeTotalLength(_ header: String?) -> Int64? {
@@ -480,6 +497,11 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(endpoint.token)", forHTTPHeaderField: "Authorization")
 
+        let ifRangeValue = cachedStrongETag ?? cachedLastModified
+        if let ifRangeValue {
+            request.setValue(ifRangeValue, forHTTPHeaderField: "If-Range")
+        }
+
         let dataRequest = loadingRequest.dataRequest
         let requestedStart: Int64
         let requestedEnd: Int64?
@@ -518,7 +540,8 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
             realURL: realURL,
             requestedRangeStart: requestedStart,
             requestedRangeEnd: requestedEnd,
-            wantsAllToEnd: wantsAllToEnd
+            wantsAllToEnd: wantsAllToEnd,
+            sentIfRange: ifRangeValue != nil
         )
         transfers[task.taskIdentifier] = transfer
         task.resume()
@@ -576,6 +599,57 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
         }
 
         let contentRange = httpResponse.value(forHTTPHeaderField: "Content-Range")
+        let responseStrongETag = Self.strongETag(httpResponse.value(forHTTPHeaderField: "ETag"))
+        let rawLastModified = httpResponse.value(forHTTPHeaderField: "Last-Modified")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let responseLastModified = (rawLastModified?.isEmpty == false) ? rawLastModified : nil
+        let responseTotalLength: Int64?
+        if status == 206 {
+            responseTotalLength = Self.parseContentRangeTotalLength(contentRange)
+        } else if httpResponse.expectedContentLength > 0 {
+            responseTotalLength = httpResponse.expectedContentLength
+        } else {
+            responseTotalLength = nil
+        }
+
+        if hasReceivedInitialMediaResponse {
+            let ifRangeRejected = (status == 200 && transfer.sentIfRange)
+            let etagMismatch: Bool
+            if let expectedETag = cachedStrongETag {
+                etagMismatch = (responseStrongETag != expectedETag)
+            } else {
+                etagMismatch = false
+            }
+            let totalLengthMismatch: Bool
+            if let expectedTotal = cachedTotalLength, let responseTotalLength {
+                totalLengthMismatch = (responseTotalLength != expectedTotal)
+            } else {
+                totalLengthMismatch = false
+            }
+            if ifRangeRejected || etagMismatch || totalLengthMismatch {
+                let failure = MediaStreamError.contentChanged
+                recordFailure(failure)
+                Self.logInlineVideoEvent(
+                    "Stream validator mismatch status=\(status) path=\(transfer.realURL.path) "
+                        + "ifRangeRejected=\(ifRangeRejected) etagMismatch=\(etagMismatch) "
+                        + "totalLengthMismatch=\(totalLengthMismatch)"
+                )
+                finishTransfer(
+                    transfer, taskID: dataTask.taskIdentifier,
+                    error: Self.makeNSError(for: failure))
+                completionHandler(.cancel)
+                return
+            }
+            if cachedTotalLength == nil, let responseTotalLength {
+                cachedTotalLength = responseTotalLength
+            }
+        } else {
+            hasReceivedInitialMediaResponse = true
+            cachedStrongETag = responseStrongETag
+            cachedLastModified = responseLastModified
+            cachedTotalLength = responseTotalLength
+        }
+
         if status == 206 {
             transfer.responseStartOffset =
                 Self.parseContentRangeStartOffset(contentRange) ?? transfer.requestedRangeStart
@@ -595,10 +669,8 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
                 contentInfo.contentType = uti
             }
 
-            if let totalLength = Self.parseContentRangeTotalLength(contentRange) {
+            if let totalLength = responseTotalLength {
                 contentInfo.contentLength = totalLength
-            } else if status == 200, httpResponse.expectedContentLength > 0 {
-                contentInfo.contentLength = httpResponse.expectedContentLength
             }
 
             let acceptRanges = httpResponse.value(forHTTPHeaderField: "Accept-Ranges")?
@@ -759,6 +831,9 @@ public final class AuthenticatedMediaResourceLoader: NSObject, AVAssetResourceLo
         case .httpStatus(let status):
             code = status
             description = "HTTP \(status)"
+        case .contentChanged:
+            code = 412
+            description = "Media file changed while streaming"
         case .fsError(let fsErr):
             switch fsErr {
             case .notFound: code = 404
