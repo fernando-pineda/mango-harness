@@ -110,17 +110,27 @@ impl PendingChange {
                     .map(str::trim)
                     .filter(|m| !m.is_empty())
                     .map(str::to_owned);
-                let default_effort = state
+                let provider_cfg = state
                     .settings
                     .providers
                     .iter()
-                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical)
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical);
+                let default_effort = provider_cfg
                     .map(|p| p.default_effort.trim().to_owned())
                     .filter(|e| !e.is_empty());
+                let effective_model = next_model
+                    .as_deref()
+                    .or_else(|| provider_cfg.map(|p| p.default_model.trim()))
+                    .unwrap_or("");
+                let provider_info = state
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical);
                 if let Some(bot) = state.agents.agents.iter_mut().find(|a| a.id == *id) {
                     let provider_changed =
                         canonical != mh_protocol::providers::canonical_id(&bot.provider);
-                    let next_effort = effort
+                    let raw_effort = effort
                         .as_deref()
                         .map(str::trim)
                         .filter(|e| !e.is_empty())
@@ -130,6 +140,13 @@ impl PendingChange {
                         } else {
                             None
                         });
+                    let next_effort = raw_effort.and_then(|e| {
+                        mh_protocol::providers::reconcile_effort_for(
+                            provider_info,
+                            effective_model,
+                            &e,
+                        )
+                    });
                     bot.provider = canonical;
                     bot.model = next_model;
                     bot.effort = next_effort;
@@ -137,8 +154,45 @@ impl PendingChange {
             }
             Self::AgentEffort { agent, effort } => {
                 let next_effort = effort.trim();
+                let resolved = state
+                    .agents
+                    .agents
+                    .iter()
+                    .find(|a| a.id == *agent)
+                    .and_then(|item| {
+                        if next_effort.is_empty() {
+                            return None;
+                        }
+                        let canonical = mh_protocol::providers::canonical_id(&item.provider);
+                        let provider_info = state
+                            .providers
+                            .providers
+                            .iter()
+                            .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical);
+                        let effective_model = item
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|m| !m.is_empty())
+                            .or_else(|| {
+                                state
+                                    .settings
+                                    .providers
+                                    .iter()
+                                    .find(|p| {
+                                        mh_protocol::providers::canonical_id(&p.id) == canonical
+                                    })
+                                    .map(|p| p.default_model.trim())
+                            })
+                            .unwrap_or("");
+                        mh_protocol::providers::reconcile_effort_for(
+                            provider_info,
+                            effective_model,
+                            next_effort,
+                        )
+                    });
                 if let Some(item) = state.agents.agents.iter_mut().find(|a| a.id == *agent) {
-                    item.effort = (!next_effort.is_empty()).then(|| next_effort.to_owned());
+                    item.effort = resolved;
                 }
             }
         }
@@ -1435,6 +1489,160 @@ mod tests {
             .unwrap();
         client.poll();
         assert_eq!(client.revision(), rev_before_noop);
+    }
+
+    #[test]
+    fn optimistic_bot_provider_and_effort_reconcile_per_model_efforts() {
+        let (mut client, updates, _sent) = linked();
+        let mut initial = WorkspaceState::default();
+        initial.providers.providers.push(providers::Provider {
+            id: "opencode".into(),
+            label: "OpenCode".into(),
+            available: true,
+            models: vec![
+                "opencode/hy4-flash-free".into(),
+                "opencode/deepseek-v4.1-flash-free".into(),
+                "opencode/big-pickle".into(),
+            ],
+            model_names: std::collections::BTreeMap::new(),
+            efforts: vec!["none".into(), "high".into()],
+            model_efforts: std::collections::BTreeMap::from([
+                (
+                    "opencode/hy4-flash-free".into(),
+                    vec!["none".into(), "high".into()],
+                ),
+                (
+                    "opencode/deepseek-v4.1-flash-free".into(),
+                    vec!["low".into(), "high".into(), "max".into()],
+                ),
+                ("opencode/big-pickle".into(), Vec::new()),
+            ]),
+            commands: Vec::new(),
+            usage: None,
+            unavailable_reason: None,
+        });
+        initial.settings.providers.push(settings::ProviderConfig {
+            id: "opencode".into(),
+            enabled: true,
+            command: String::new(),
+            default_model: "opencode/big-pickle".into(),
+            default_effort: "high".into(),
+        });
+        let bot: agents::Agent = serde_json::from_value(serde_json::json!({
+            "id": "bot-sol",
+            "name": "Sol",
+            "folder": "mango",
+            "task": "",
+            "provider": "opencode",
+            "model": "opencode/hy4-flash-free",
+            "effort": "none",
+            "status": "running",
+            "started_at": 1,
+            "finished_at": null,
+            "progress": null,
+            "output": "",
+            "parent": null,
+            "avatar": { "shape": "slender", "color": "#5b8def" },
+            "inspector": null,
+            "bot": { "role": "Research", "soul": "", "instructions": "" }
+        }))
+        .unwrap();
+        initial.agents.agents.push(bot);
+        updates.send(Update::Snapshot(Box::new(initial))).unwrap();
+        client.poll();
+
+        // Supported effort on target model is preserved and normalized.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            effort: Some("HIGH".into()),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("high")
+        );
+
+        // Unsupported effort ("none" from hy4) is cleared on deepseek.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            effort: Some("none".into()),
+        }));
+        assert_eq!(client.state().agents.agents[0].effort, None);
+
+        // Model with no effort options clears effort even when SetBotProvider passes one.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: Some("opencode/big-pickle".into()),
+            effort: Some("high".into()),
+        }));
+        assert_eq!(client.state().agents.agents[0].effort, None);
+
+        // SetEffort keeps supported effort and clears unsupported effort on current model.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: Some("opencode/deepseek-v4.1-flash-free".into()),
+            effort: Some("max".into()),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("max")
+        );
+        client.send(Command::Agents(agents::Command::SetEffort {
+            agent: "bot-sol".into(),
+            effort: "low".into(),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("low")
+        );
+        client.send(Command::Agents(agents::Command::SetEffort {
+            agent: "bot-sol".into(),
+            effort: "none".into(),
+        }));
+        assert_eq!(client.state().agents.agents[0].effort, None);
+
+        // Switching to default model (big-pickle) reconciles against settings default_model.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: None,
+            effort: Some("high".into()),
+        }));
+        assert_eq!(client.state().agents.agents[0].effort, None);
+
+        // Switching to an unprobed provider preserves requested effort.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "custom-unprobed".into(),
+            model: Some("custom/model".into()),
+            effort: Some("xhigh".into()),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("xhigh")
+        );
+        client.send(Command::Agents(agents::Command::SetEffort {
+            agent: "bot-sol".into(),
+            effort: "max".into(),
+        }));
+        assert_eq!(
+            client.state().agents.agents[0].effort.as_deref(),
+            Some("max")
+        );
+
+        // Switching back to a probed provider whose default_model has no efforts clears default_effort.
+        client.send(Command::Agents(agents::Command::SetBotProvider {
+            id: "bot-sol".into(),
+            provider: "opencode".into(),
+            model: None,
+            effort: None,
+        }));
+        assert_eq!(client.state().agents.agents[0].effort, None);
     }
 
     #[test]

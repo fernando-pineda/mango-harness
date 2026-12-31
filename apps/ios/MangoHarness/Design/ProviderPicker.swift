@@ -66,6 +66,7 @@ struct ProviderTriggerButton: View {
         let hasCaption = caption.map { !$0.isEmpty } ?? false
         let accessibleFull =
             fullModelName?.isEmpty == false ? (fullModelName ?? title) : title
+        let trimmedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines)
         Button(action: action) {
             switch style {
             case .compact:
@@ -75,12 +76,12 @@ struct ProviderTriggerButton: View {
                         .boardFont(.bodyMedium)
                         .foregroundStyle(Board.textSecondary)
                         .lineLimit(1)
-                    if !effort.isEmpty {
+                    if !trimmedEffort.isEmpty {
                         Text(verbatim: "·")
                             .boardFont(.bodyMedium)
                             .foregroundStyle(Board.textTertiary)
                             .layoutPriority(1)
-                        Text(effortLabel(effort))
+                        effortText(trimmedEffort)
                             .boardFont(.bodyMedium)
                             .foregroundStyle(Board.textSecondary)
                             .lineLimit(1)
@@ -108,12 +109,12 @@ struct ProviderTriggerButton: View {
                                 .boardFont(.bodyRegular)
                                 .foregroundStyle(Board.textPrimary)
                                 .lineLimit(1)
-                            if !effort.isEmpty {
+                            if !trimmedEffort.isEmpty {
                                 Text(verbatim: "·")
                                     .boardFont(.bodyRegular)
                                     .foregroundStyle(Board.textTertiary)
                                     .layoutPriority(1)
-                                Text(effortLabel(effort))
+                                effortText(trimmedEffort)
                                     .boardFont(.bodyRegular)
                                     .foregroundStyle(Board.textSecondary)
                                     .lineLimit(1)
@@ -142,9 +143,9 @@ struct ProviderTriggerButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(
-            effort.isEmpty
+            trimmedEffort.isEmpty
                 ? Text(verbatim: accessibleFull)
-                : Text(verbatim: "\(accessibleFull) · ") + Text(effortLabel(effort))
+                : Text(verbatim: "\(accessibleFull) · ") + effortText(trimmedEffort)
         )
     }
 }
@@ -155,6 +156,7 @@ struct ProviderPickerSheet: View {
     let selectedProvider: String
     let selectedModel: String
     let selectedEffort: String
+    var defaultModels: [String: String] = [:]
     var allowProviderChange: Bool = true
     var allowModelChange: Bool = true
     let onSelectProvider: (String) -> Void
@@ -163,12 +165,25 @@ struct ProviderPickerSheet: View {
 
     @State private var query = ""
     @State private var activeProvider: String
+    @State private var activeModel: String
     @State private var draftEffort: String
     @State private var catalogCache: [String: CachedCatalog] = [:]
     @State private var activeCatalog: Providers.ModelCatalogIndex
     @State private var displayedModels: [Providers.ModelCatalogEntry]
 
-    private static let defaultEfforts = ["low", "medium", "high", "xhigh"]
+    static func defaultModels(from configs: [Settings.ProviderConfig]) -> [String: String] {
+        var out: [String: String] = [:]
+        var isCanonicalKey: [String: Bool] = [:]
+        for cfg in configs {
+            let canonical = Providers.canonicalId(cfg.id)
+            let exact = cfg.id == canonical
+            if out[canonical] == nil || (exact && isCanonicalKey[canonical] != true) {
+                out[canonical] = cfg.defaultModel
+                isCanonicalKey[canonical] = exact
+            }
+        }
+        return out
+    }
 
     private struct CatalogSignature: Equatable {
         let providerId: String
@@ -186,6 +201,7 @@ struct ProviderPickerSheet: View {
         selectedProvider: String,
         selectedModel: String,
         selectedEffort: String,
+        defaultModels: [String: String] = [:],
         allowProviderChange: Bool = true,
         allowModelChange: Bool = true,
         onSelectProvider: @escaping (String) -> Void,
@@ -196,6 +212,7 @@ struct ProviderPickerSheet: View {
         self.selectedProvider = selectedProvider
         self.selectedModel = selectedModel
         self.selectedEffort = selectedEffort
+        self.defaultModels = defaultModels
         self.allowProviderChange = allowProviderChange
         self.allowModelChange = allowModelChange
         self.onSelectProvider = onSelectProvider
@@ -204,6 +221,7 @@ struct ProviderPickerSheet: View {
 
         let initialProvider = Providers.canonicalId(selectedProvider)
         _activeProvider = State(initialValue: initialProvider)
+        _activeModel = State(initialValue: selectedModel)
         _draftEffort = State(initialValue: selectedEffort)
 
         if allowModelChange,
@@ -238,9 +256,14 @@ struct ProviderPickerSheet: View {
         )
     }
 
+    private var effectiveModel: String {
+        let trimmed = activeModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return defaultModels[activeProvider] ?? ""
+    }
+
     private var efforts: [String] {
-        let list = currentInfo?.efforts ?? []
-        return list.isEmpty ? Self.defaultEfforts : list
+        Providers.resolvedEfforts(for: effectiveModel, provider: currentInfo)
     }
 
     private func refreshCatalog(for providerId: String) {
@@ -278,6 +301,8 @@ struct ProviderPickerSheet: View {
         let info = currentInfo
         let hasModels = allowModelChange && !(info?.models.isEmpty ?? true)
         let showSearch = hasModels && (info?.models.count ?? 0) > 4
+        let activeEfforts = efforts
+        let showEfforts = !activeEfforts.isEmpty
 
         VStack(spacing: 0) {
             HStack {
@@ -324,7 +349,16 @@ struct ProviderPickerSheet: View {
                                 if activeProvider != canonical {
                                     query = ""
                                     activeProvider = canonical
+                                    let nextModel = defaultModels[canonical] ?? ""
+                                    activeModel = nextModel
                                     refreshCatalog(for: canonical)
+                                    let nextInfo = providers.first {
+                                        Providers.canonicalId($0.id) == canonical
+                                    }
+                                    draftEffort =
+                                        Providers.reconcileEffort(
+                                            draftEffort, for: nextModel, provider: nextInfo
+                                        ) ?? ""
                                 }
                                 onSelectProvider(canonical)
                             }
@@ -333,10 +367,14 @@ struct ProviderPickerSheet: View {
                             .listRowBackground(Color.clear)
                         }
 
-                        BoardMenuDivider()
-                            .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                        if hasModels || showEfforts {
+                            BoardMenuDivider()
+                                .listRowInsets(
+                                    EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12)
+                                )
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                     }
                 }
 
@@ -358,12 +396,13 @@ struct ProviderPickerSheet: View {
                                 .listRowBackground(Color.clear)
                         } else {
                             ForEach(displayedModels) { item in
-                                let isOn = item.id == selectedModel
+                                let isOn = item.id == activeModel
                                 ModelPickerRow(
                                     entry: item,
                                     isSelected: isOn,
                                     effortVersion: draftEffort
                                 ) {
+                                    activeModel = item.id
                                     onSelectModel(activeProvider, item.id)
                                     dismiss()
                                 }
@@ -376,33 +415,42 @@ struct ProviderPickerSheet: View {
                             }
                         }
 
-                        BoardMenuDivider()
-                            .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                        if showEfforts {
+                            BoardMenuDivider()
+                                .listRowInsets(
+                                    EdgeInsets(top: 10, leading: 12, bottom: 6, trailing: 12)
+                                )
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
                     }
                     .id(activeProvider)
                 }
 
-                Section {
-                    BoardEffortSlider(
-                        levels: efforts,
-                        selected: draftEffort,
-                        onSelect: { effort in
-                            guard draftEffort.caseInsensitiveCompare(effort) != .orderedSame else {
-                                return
+                if showEfforts {
+                    Section {
+                        BoardEffortSlider(
+                            levels: activeEfforts,
+                            selected: draftEffort,
+                            onSelect: { effort in
+                                guard
+                                    draftEffort.caseInsensitiveCompare(effort) != .orderedSame
+                                else {
+                                    return
+                                }
+                                draftEffort = effort
+                                onSelectEffort(effort)
                             }
-                            draftEffort = effort
-                            onSelectEffort(effort)
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 24, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                        )
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 24, trailing: 16))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
                 }
             }
             .listStyle(.plain)
             .listSectionSpacing(0)
+            .contentMargins(.bottom, showEfforts ? 0 : 24, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -412,6 +460,9 @@ struct ProviderPickerSheet: View {
         }
         .onChange(of: currentCatalogSignature) { _, _ in
             refreshCatalog(for: activeProvider)
+        }
+        .onChange(of: selectedModel) { _, nextModel in
+            activeModel = nextModel
         }
         .onChange(of: selectedEffort) { _, nextEffort in
             draftEffort = nextEffort

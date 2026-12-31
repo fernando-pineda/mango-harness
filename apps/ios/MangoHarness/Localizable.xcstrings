@@ -3138,6 +3138,16 @@
         }
       }
     },
+    "Default": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Por defecto"
+          }
+        }
+      }
+    },
     "Default provider": {
       "localizations": {
         "es": {
@@ -5244,6 +5254,16 @@
         }
       }
     },
+    "None": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninguno"
+          }
+        }
+      }
+    },
     "None open": {
       "localizations": {
         "es": {
@@ -5790,6 +5810,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Permiso denegado para este archivo."
+          }
+        }
+      }
+    },
+    "Persistent": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistente"
           }
         }
       }
@@ -8212,6 +8242,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "URL o comando"
+          }
+        }
+      }
+    },
+    "Ultra": {
+      "localizations": {
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra"
           }
         }
       }

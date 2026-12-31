@@ -158,6 +158,53 @@ struct ProviderLogoTests {
         #expect(trailingSlash.subProvider == "Amazon Bedrock")
     }
 
+    @Test func splitEffortSuffixAndDisplayStripBracketedAndExtendedLevels() throws {
+        let bracketed = Providers.splitEffortSuffix("gpt-6-luna[medium]")
+        #expect(bracketed?.base == "gpt-6-luna")
+        #expect(bracketed?.level == "medium")
+
+        let paddedBracket = Providers.splitEffortSuffix("gpt-6-luna[ HIGH ]")
+        #expect(paddedBracket?.base == "gpt-6-luna")
+        #expect(paddedBracket?.level == "high")
+
+        let dashed = Providers.splitEffortSuffix("claude-sonnet-4.6-high")
+        #expect(dashed?.base == "claude-sonnet-4.6")
+        #expect(dashed?.level == "high")
+
+        let ultra = Providers.splitEffortSuffix("model-ultra")
+        #expect(ultra?.base == "model")
+        #expect(ultra?.level == "ultra")
+
+        let persistent = Providers.splitEffortSuffix("model-persistent")
+        #expect(persistent?.base == "model")
+        #expect(persistent?.level == "persistent")
+
+        #expect(Providers.splitEffortSuffix("model-none") == nil)
+        #expect(Providers.splitEffortSuffix("gpt-6-luna[20250601]") == nil)
+        #expect(Providers.splitEffortSuffix("[medium]") == nil)
+        #expect(Providers.splitEffortSuffix("-high") == nil)
+
+        let displayFromId = Providers.modelDisplay(for: "openai/gpt-6-luna[medium]")
+        #expect(displayFromId.name == "GPT-6 Luna")
+        #expect(displayFromId.subProvider == "OpenAI")
+
+        let labelJSON = ##"""
+            {
+              "id": "openai",
+              "label": "OpenAI",
+              "available": true,
+              "model_names": {
+                "gpt-6-luna": "GPT-6 Luna [medium]",
+                "gpt-6-dated": "GPT-6 Dated [20250601]"
+              }
+            }
+            """##
+        let provider = try Wire.decoder().decode(
+            Providers.Provider.self, from: Data(labelJSON.utf8))
+        #expect(provider.displayName(for: "gpt-6-luna[medium]") == "GPT-6 Luna")
+        #expect(provider.displayName(for: "gpt-6-dated") == "GPT-6 Dated [20250601]")
+    }
+
     @Test func modelCatalogIndexDisambiguatesDuplicatesDeduplicatesIdsAndFiltersFast() throws {
         let json = """
         {

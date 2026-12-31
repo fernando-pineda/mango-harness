@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use mh_protocol::WorkspaceState;
 use mh_protocol::providers::Provider;
+use mh_protocol::settings::ProviderConfig;
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, HasPopup, ScrollSpec, Side, TextEdit, Transition, Vec2,
     col, el, icon, memo, row, text,
@@ -13,8 +14,8 @@ use rune::{
 
 use super::{
     ModelDisplay, body_medium, body_regular, canonical_provider_id, caption_1_regular,
-    effort_label, effort_levels, effort_slider, icons, menu, menu_divider, menu_label,
-    model_display, provider_icon, provider_label, radio_dot,
+    effort_label, effort_slider, icons, menu, menu_divider, menu_label, model_display,
+    model_effort_levels, provider_icon, provider_label, radio_dot,
 };
 use crate::theme::{Board, Tokens};
 
@@ -391,11 +392,38 @@ fn matches_tokens(hay_lower: &str, tokens: &[String]) -> bool {
 
 pub fn build<S: 'static>(spec: PickerSpec<'_, S>) -> El {
     let b = spec.t.board;
+    let state = spec.state;
     let provider_id = canonical_provider_id(spec.provider_id);
-    let provider_name = provider_display_name(spec.state, provider_id);
-    let model_info = active_model_info(spec.state, provider_id, spec.selected_model);
-    let effort_text = (!spec.selected_effort.trim().is_empty())
-        .then(|| effort_label(spec.t.lang, spec.selected_effort));
+    let provider_name = provider_display_name(state, provider_id);
+    let model_info = active_model_info(state, provider_id, spec.selected_model);
+    let info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == provider_id);
+    let config = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == provider_id);
+    let effective_model = if !spec.selected_model.trim().is_empty() {
+        spec.selected_model.trim()
+    } else {
+        config.map(|c| c.default_model.trim()).unwrap_or("")
+    };
+    let levels = model_effort_levels(info, effective_model);
+    let selected_effort = spec.selected_effort.trim();
+    let displayed_effort = if levels.is_empty() || selected_effort.is_empty() {
+        ""
+    } else {
+        levels
+            .iter()
+            .find(|level| level.eq_ignore_ascii_case(selected_effort))
+            .map(String::as_str)
+            .unwrap_or("")
+    };
+    let effort_text =
+        (!displayed_effort.is_empty()).then(|| effort_label(spec.t.lang, displayed_effort));
     let full_label = match &effort_text {
         Some(effort) => format!("{} · {effort}", model_info.full),
         None => model_info.full.clone(),
@@ -535,12 +563,21 @@ pub fn build<S: 'static>(spec: PickerSpec<'_, S>) -> El {
     };
 
     if spec.open {
-        trigger = trigger.portal(super::POPOVERS, popover_menu(spec, provider_id));
+        trigger = trigger.portal(
+            super::POPOVERS,
+            popover_menu(spec, provider_id, info, config, &levels),
+        );
     }
     trigger
 }
 
-fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> El {
+fn popover_menu<S: 'static>(
+    spec: PickerSpec<'_, S>,
+    current_provider: &str,
+    info: Option<&Provider>,
+    config: Option<&ProviderConfig>,
+    levels: &[String],
+) -> El {
     let t = spec.t;
     let b = t.board;
     let state = spec.state;
@@ -602,17 +639,6 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
         );
     }
     panel = panel.child(provider_list);
-
-    let info = state
-        .providers
-        .providers
-        .iter()
-        .find(|p| canonical_provider_id(&p.id) == current_provider);
-    let config = state
-        .settings
-        .providers
-        .iter()
-        .find(|p| canonical_provider_id(&p.id) == current_provider);
 
     if let Some(provider_info) = info.filter(|p| !p.models.is_empty()) {
         let chosen_model = spec.selected_model.trim();
@@ -715,13 +741,7 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
             let board_id = b as *const Board as usize;
             let zoom_pct = t.font_zoom_pct;
             let zoom_scale = crate::zoom::scale_for_pct(zoom_pct);
-            let context_hash = hash_of((
-                board_id,
-                t.lang.code(),
-                zoom_pct,
-                current_provider,
-                spec.selected_effort.trim(),
-            ));
+            let context_hash = hash_of((board_id, t.lang.code(), zoom_pct, current_provider));
             let list_version = (
                 catalog.fingerprint,
                 hash_of(query),
@@ -849,27 +869,38 @@ fn popover_menu<S: 'static>(spec: PickerSpec<'_, S>, current_provider: &str) -> 
         }
     }
 
-    let reported_efforts = info.map(|p| p.efforts.as_slice()).unwrap_or(&[]);
-    let levels = effort_levels(reported_efforts);
-    let current_effort = if !spec.selected_effort.trim().is_empty() {
-        spec.selected_effort.trim()
-    } else {
-        config
-            .map(|c| c.default_effort.as_str())
-            .filter(|e| !e.is_empty())
-            .unwrap_or("high")
-    };
-    let on_effort = Rc::clone(&spec.on_effort);
-    panel = panel
-        .child(menu_divider(t))
-        .child(el().w_full().pt(4.0).child(effort_slider(
-            t,
-            &format!("{}-effort", spec.item_prefix),
-            &levels,
-            current_effort,
-            EFFORT_TRACK_WIDTH,
-            move |s: &mut S, effort: String| on_effort(s, effort),
-        )));
+    if !levels.is_empty() {
+        let selected_trimmed = spec.selected_effort.trim();
+        let default_trimmed = config.map(|c| c.default_effort.trim()).unwrap_or("");
+        let current_effort = levels
+            .iter()
+            .find(|level| level.eq_ignore_ascii_case(selected_trimmed))
+            .or_else(|| {
+                (!default_trimmed.is_empty()).then(|| {
+                    levels
+                        .iter()
+                        .find(|level| level.eq_ignore_ascii_case(default_trimmed))
+                })?
+            })
+            .or_else(|| {
+                levels
+                    .iter()
+                    .find(|level| level.eq_ignore_ascii_case("high"))
+            })
+            .map(String::as_str)
+            .unwrap_or_else(|| levels[levels.len().saturating_sub(1) / 2].as_str());
+        let on_effort = Rc::clone(&spec.on_effort);
+        panel = panel
+            .child(menu_divider(t))
+            .child(el().w_full().pt(4.0).child(effort_slider(
+                t,
+                &format!("{}-effort", spec.item_prefix),
+                levels,
+                current_effort,
+                EFFORT_TRACK_WIDTH,
+                move |s: &mut S, effort: String| on_effort(s, effort),
+            )));
+    }
 
     let on_close = Rc::clone(&spec.on_close);
     let attached = super::attach(

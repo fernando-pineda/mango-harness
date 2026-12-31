@@ -169,6 +169,90 @@ impl UnavailableReason {
     }
 }
 
+pub const CANONICAL_EFFORT_ORDER: &[&str] = &[
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
+pub const DEFAULT_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+
+const EFFORT_SUFFIXES: &[&str] = &[
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
+pub fn canonical_effort_rank(level: &str) -> usize {
+    CANONICAL_EFFORT_ORDER
+        .iter()
+        .position(|known| known.eq_ignore_ascii_case(level))
+        .unwrap_or(CANONICAL_EFFORT_ORDER.len())
+}
+
+pub fn normalize_efforts<I, S>(raw: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut deduped: Vec<String> = Vec::new();
+    for item in raw {
+        let trimmed = item.as_ref().trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        if !deduped
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            deduped.push(trimmed.to_owned());
+        }
+    }
+    deduped.sort_by_key(|level| canonical_effort_rank(level));
+    deduped
+}
+
+pub fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
+    if let Some(without_end) = id.strip_suffix(']')
+        && let Some((base, suffix)) = without_end.rsplit_once('[')
+        && !base.is_empty()
+        && let Some(level) = EFFORT_SUFFIXES
+            .iter()
+            .copied()
+            .find(|level| level.eq_ignore_ascii_case(suffix.trim()))
+    {
+        return Some((base, level));
+    }
+    let (base, suffix) = id.rsplit_once('-')?;
+    if base.is_empty() {
+        return None;
+    }
+    let level = EFFORT_SUFFIXES
+        .iter()
+        .copied()
+        .find(|level| level.eq_ignore_ascii_case(suffix))?;
+    Some((base, level))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelEfforts<'a> {
+    /// Model was explicitly reported/probed; an empty slice means the model exposes no effort option.
+    Known(&'a [String]),
+    /// Model has no per-model entry; fall back to provider-wide efforts (empty means unprobed/unknown).
+    Fallback(&'a [String]),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
@@ -179,11 +263,108 @@ pub struct Provider {
     pub model_names: BTreeMap<String, String>,
     #[serde(default)]
     pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_efforts: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<ProviderCommand>,
     pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<Box<UnavailableReason>>,
+}
+
+impl Provider {
+    pub fn efforts_for_model(&self, model: &str) -> ModelEfforts<'_> {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() && !self.model_efforts.is_empty() {
+            if let Some(levels) = self.model_efforts.get(trimmed) {
+                return ModelEfforts::Known(levels.as_slice());
+            }
+            if let Some((base, _)) = split_effort_suffix(trimmed)
+                && let Some(levels) = self.model_efforts.get(base)
+            {
+                return ModelEfforts::Known(levels.as_slice());
+            }
+            if !trimmed.contains('/') && !trimmed.contains('\\') {
+                let needle = split_effort_suffix(trimmed).map_or(trimmed, |(base, _)| base);
+                let mut matched: Option<&[String]> = None;
+                let mut ambiguous = false;
+                for (key, levels) in &self.model_efforts {
+                    let short = key.rsplit(['/', '\\']).next().unwrap_or(key);
+                    let short_base = split_effort_suffix(short).map_or(short, |(base, _)| base);
+                    if short == trimmed || short == needle || short_base == needle {
+                        if matched.is_some() {
+                            ambiguous = true;
+                            break;
+                        }
+                        matched = Some(levels.as_slice());
+                    }
+                }
+                if !ambiguous && let Some(levels) = matched {
+                    return ModelEfforts::Known(levels);
+                }
+            }
+        }
+        if trimmed.is_empty() && !self.model_efforts.is_empty() {
+            return ModelEfforts::Known(self.efforts.as_slice());
+        }
+        ModelEfforts::Fallback(self.efforts.as_slice())
+    }
+
+    pub fn resolved_efforts(&self, model: &str) -> Vec<String> {
+        match self.efforts_for_model(model) {
+            ModelEfforts::Known(levels) => normalize_efforts(levels),
+            ModelEfforts::Fallback(levels) if !levels.is_empty() => normalize_efforts(levels),
+            ModelEfforts::Fallback(_) => DEFAULT_EFFORTS.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    pub fn supports_effort(&self, model: &str, effort: &str) -> bool {
+        let wanted = effort.trim();
+        if wanted.is_empty() {
+            return false;
+        }
+        self.resolved_efforts(model)
+            .iter()
+            .any(|level| level.eq_ignore_ascii_case(wanted))
+    }
+
+    pub fn reconcile_effort(&self, model: &str, effort: &str) -> Option<String> {
+        let wanted = effort.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        match self.efforts_for_model(model) {
+            ModelEfforts::Known(levels) => normalize_efforts(levels)
+                .into_iter()
+                .find(|level| level.eq_ignore_ascii_case(wanted)),
+            ModelEfforts::Fallback(levels) if !levels.is_empty() => normalize_efforts(levels)
+                .into_iter()
+                .find(|level| level.eq_ignore_ascii_case(wanted)),
+            ModelEfforts::Fallback(_) => Some(wanted.to_owned()),
+        }
+    }
+}
+
+pub fn resolved_efforts_for(provider: Option<&Provider>, model: &str) -> Vec<String> {
+    match provider {
+        Some(provider) => provider.resolved_efforts(model),
+        None => DEFAULT_EFFORTS.iter().map(|s| (*s).to_owned()).collect(),
+    }
+}
+
+pub fn reconcile_effort_for(
+    provider: Option<&Provider>,
+    model: &str,
+    effort: &str,
+) -> Option<String> {
+    let wanted = effort.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    match provider {
+        Some(provider) => provider.reconcile_effort(model, wanted),
+        None => Some(wanted.to_owned()),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,7 +406,7 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
-    ProviderUpserted(Provider),
+    ProviderUpserted(Box<Provider>),
     RegistrySynced {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
@@ -249,6 +430,10 @@ fn normalize_provider(mut provider: Provider) -> Provider {
             provider.label = "OpenCode".to_owned();
         }
     }
+    provider.efforts = normalize_efforts(provider.efforts);
+    for levels in provider.model_efforts.values_mut() {
+        *levels = normalize_efforts(std::mem::take(levels));
+    }
     if provider.available {
         provider.unavailable_reason = None;
     } else if let Some(reason) = provider.unavailable_reason {
@@ -261,7 +446,7 @@ impl State {
     pub fn apply(&mut self, event: &Event) {
         match event {
             Event::ProviderUpserted(p) => {
-                let normalized = normalize_provider(p.clone());
+                let normalized = normalize_provider((**p).clone());
                 let mut replaced = false;
                 let mut next = Vec::with_capacity(self.providers.len() + 1);
                 for existing in self.providers.drain(..) {
@@ -323,6 +508,7 @@ mod tests {
             models: models.iter().map(|m| (*m).into()).collect(),
             model_names: BTreeMap::new(),
             efforts: Vec::new(),
+            model_efforts: BTreeMap::new(),
             commands: Vec::new(),
             usage: None,
             unavailable_reason: None,
@@ -396,12 +582,12 @@ mod tests {
             providers: vec![provider("fireworks", "Fireworks", false, &[])],
             ..State::default()
         };
-        state.apply(&Event::ProviderUpserted(provider(
+        state.apply(&Event::ProviderUpserted(Box::new(provider(
             "opencode",
             "OpenCode",
             true,
             &["openai/gpt-5"],
-        )));
+        ))));
         assert_eq!(state.providers.len(), 1);
         assert_eq!(state.providers[0].id, "opencode");
         assert!(state.providers[0].available);
@@ -466,7 +652,7 @@ mod tests {
         )));
 
         let mut state = State::default();
-        state.apply(&Event::ProviderUpserted(stale.clone()));
+        state.apply(&Event::ProviderUpserted(Box::new(stale.clone())));
         assert_eq!(state.providers[0].unavailable_reason, None);
 
         let mut dirty_state = State {
@@ -493,5 +679,194 @@ mod tests {
             state2.providers[0].unavailable_reason.as_deref(),
             Some(&UnavailableReason::new(UnavailableCode::Failed))
         );
+    }
+
+    #[test]
+    fn normalize_efforts_drops_default_dedupes_and_orders_none_first() {
+        assert_eq!(
+            normalize_efforts(["high", "default", "none", "HIGH", ""]),
+            vec!["none", "high"]
+        );
+        assert_eq!(
+            normalize_efforts(["max", "low", "default", "high"]),
+            vec!["low", "high", "max"]
+        );
+        assert_eq!(
+            normalize_efforts([
+                "xhigh",
+                "minimal",
+                "none",
+                "max",
+                "medium",
+                "low",
+                "high",
+                "persistent",
+                "ultra",
+            ]),
+            vec![
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent",
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_provider_without_model_efforts_decodes_and_falls_back() {
+        let legacy = serde_json::json!({
+            "id": "anthropic",
+            "label": "Anthropic",
+            "available": true,
+            "models": ["claude-sonnet-4.6"],
+            "efforts": ["low", "medium", "high", "max"],
+            "usage": null,
+        });
+        let parsed: Provider = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.model_efforts.is_empty());
+        assert_eq!(
+            parsed.efforts_for_model("claude-sonnet-4.6"),
+            ModelEfforts::Fallback(&["low".into(), "medium".into(), "high".into(), "max".into()])
+        );
+        assert_eq!(
+            parsed.resolved_efforts("claude-sonnet-4.6"),
+            vec!["low", "medium", "high", "max"]
+        );
+        assert_eq!(
+            parsed.reconcile_effort("claude-sonnet-4.6", "max"),
+            Some("max".into())
+        );
+        assert_eq!(parsed.reconcile_effort("claude-sonnet-4.6", "none"), None);
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert!(encoded.get("model_efforts").is_none());
+    }
+
+    #[test]
+    fn per_model_efforts_distinguish_known_empty_from_unprobed_and_reconcile() {
+        let mut opencode = provider(
+            "opencode",
+            "OpenCode",
+            true,
+            &[
+                "opencode/hy4-flash-free",
+                "opencode/deepseek-v4.1-flash-free",
+                "opencode/crux-alpha-free",
+                "opencode/muse-ember-1.1-free",
+                "opencode/nemotron-3.5-super-vl-free",
+                "opencode/big-pickle",
+            ],
+        );
+        opencode.efforts = vec!["high".into(), "none".into()];
+        opencode.model_efforts = BTreeMap::from([
+            (
+                "opencode/hy4-flash-free".into(),
+                vec!["high".into(), "none".into(), "default".into()],
+            ),
+            (
+                "opencode/deepseek-v4.1-flash-free".into(),
+                vec!["max".into(), "low".into(), "high".into()],
+            ),
+            (
+                "opencode/crux-alpha-free".into(),
+                vec![
+                    "max".into(),
+                    "none".into(),
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                ],
+            ),
+            (
+                "opencode/muse-ember-1.1-free".into(),
+                vec![
+                    "minimal".into(),
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                    "max".into(),
+                ],
+            ),
+            (
+                "opencode/nemotron-3.5-super-vl-free".into(),
+                vec![
+                    "none".into(),
+                    "minimal".into(),
+                    "low".into(),
+                    "medium".into(),
+                    "high".into(),
+                    "xhigh".into(),
+                ],
+            ),
+            ("opencode/big-pickle".into(), Vec::new()),
+        ]);
+
+        let mut state = State::default();
+        state.apply(&Event::ProviderUpserted(Box::new(opencode)));
+        let p = &state.providers[0];
+
+        assert_eq!(p.efforts, vec!["none", "high"]);
+        assert_eq!(
+            p.resolved_efforts("opencode/hy4-flash-free"),
+            vec!["none", "high"]
+        );
+        assert_eq!(
+            p.resolved_efforts("opencode/deepseek-v4.1-flash-free"),
+            vec!["low", "high", "max"]
+        );
+        assert_eq!(
+            p.resolved_efforts("opencode/crux-alpha-free"),
+            vec!["none", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            p.resolved_efforts("opencode/muse-ember-1.1-free"),
+            vec!["minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            p.resolved_efforts("opencode/nemotron-3.5-super-vl-free"),
+            vec!["none", "minimal", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(
+            p.efforts_for_model("opencode/big-pickle"),
+            ModelEfforts::Known(&[])
+        );
+        assert!(p.resolved_efforts("opencode/big-pickle").is_empty());
+
+        // Switching from hy4 (none) to deepseek clears unsupported "none"
+        assert_eq!(
+            p.reconcile_effort("opencode/deepseek-v4.1-flash-free", "none"),
+            None
+        );
+        // Switching from hy4 (high) to deepseek keeps "high"
+        assert_eq!(
+            p.reconcile_effort("opencode/deepseek-v4.1-flash-free", "HIGH"),
+            Some("high".into())
+        );
+        // Switching to big-pickle clears any effort
+        assert_eq!(p.reconcile_effort("opencode/big-pickle", "high"), None);
+
+        // Unprobed provider with empty efforts + empty model_efforts falls back to DEFAULT_EFFORTS
+        let unprobed = provider("custom", "Custom", true, &["m1"]);
+        assert_eq!(
+            unprobed.resolved_efforts("m1"),
+            vec!["low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(unprobed.reconcile_effort("m1", "max"), Some("max".into()));
+
+        // Probed provider whose default model has no effort options hides effort for ""
+        let mut default_empty = provider("opencode", "OpenCode", true, &["opencode/big-pickle"]);
+        default_empty.model_efforts = BTreeMap::from([("opencode/big-pickle".into(), Vec::new())]);
+        assert_eq!(
+            default_empty.efforts_for_model(""),
+            ModelEfforts::Known(&[])
+        );
+        assert!(default_empty.resolved_efforts("").is_empty());
+        assert_eq!(default_empty.reconcile_effort("", "high"), None);
     }
 }

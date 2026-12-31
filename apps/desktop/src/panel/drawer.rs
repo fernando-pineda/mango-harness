@@ -2174,15 +2174,44 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
     let state = s.client.state();
     let provider_id = ui::canonical_provider_id(&agent.provider);
     let selected_model = agent.model.as_deref().unwrap_or("");
-    let selected_effort = agent
-        .effort
-        .as_deref()
-        .filter(|e| !e.is_empty())
-        .or_else(|| {
-            let chief = &state.settings.chief.effort;
-            (!chief.is_empty()).then_some(chief.as_str())
-        })
-        .unwrap_or("high");
+    let provider_info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id);
+    let config_default_model = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id)
+        .map(|p| p.default_model.as_str())
+        .unwrap_or("");
+    let effective_model = if !selected_model.trim().is_empty() {
+        selected_model.trim()
+    } else {
+        config_default_model.trim()
+    };
+    let levels = ui::model_effort_levels(provider_info, effective_model);
+    let selected_effort = if levels.is_empty() {
+        ""
+    } else if let Some(effort) = agent.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+        levels
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(effort.trim()))
+            .map(String::as_str)
+            .unwrap_or("")
+    } else {
+        let chief = state.settings.chief.effort.trim();
+        if !chief.is_empty() {
+            levels
+                .iter()
+                .find(|l| l.eq_ignore_ascii_case(chief))
+                .map(String::as_str)
+                .unwrap_or("")
+        } else {
+            ""
+        }
+    };
     let is_bot = agent.is_bot();
     let aid_prov = agent.id.clone();
     let aid_model = agent.id.clone();
@@ -2229,22 +2258,34 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         on_clear_query: Rc::new(|s: &mut AppState| s.panel.model_query = TextEdit::default()),
         on_provider: Rc::new(move |s: &mut AppState, next_prov: String| {
             if is_bot {
-                s.panel.model_query = TextEdit::default();
-                let default_model = s
-                    .client
-                    .state()
+                let canonical = ui::canonical_provider_id(&next_prov).to_owned();
+                let state = s.client.state();
+                let cfg = state
                     .settings
                     .providers
                     .iter()
-                    .find(|p| ui::canonical_provider_id(&p.id) == next_prov)
+                    .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+                let default_model = cfg
                     .map(|p| p.default_model.clone())
                     .filter(|m| !m.is_empty());
+                let default_effort = cfg.map(|p| p.default_effort.as_str()).unwrap_or("");
+                let pinfo = state
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+                let effort = mh_protocol::providers::reconcile_effort_for(
+                    pinfo,
+                    default_model.as_deref().unwrap_or(""),
+                    default_effort,
+                );
+                s.panel.model_query = TextEdit::default();
                 s.client
                     .send(Workspace::Agents(AgentCommand::SetBotProvider {
                         id: aid_prov.clone(),
-                        provider: next_prov,
+                        provider: canonical,
                         model: default_model,
-                        effort: None,
+                        effort,
                     }));
             } else {
                 s.panel.provider_open = false;
@@ -2252,13 +2293,24 @@ fn agent_provider_trigger(s: &AppState, t: &Tokens, agent: &Agent) -> El {
         }),
         on_model: Rc::new(move |s: &mut AppState, next_model: String| {
             if is_bot {
+                let pinfo = s
+                    .client
+                    .state()
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| ui::canonical_provider_id(&p.id) == cur_provider_for_model);
+                let effort = mh_protocol::providers::reconcile_effort_for(
+                    pinfo,
+                    &next_model,
+                    &cur_effort_for_model,
+                );
                 s.client
                     .send(Workspace::Agents(AgentCommand::SetBotProvider {
                         id: aid_model.clone(),
                         provider: cur_provider_for_model.clone(),
                         model: (!next_model.is_empty()).then_some(next_model),
-                        effort: (!cur_effort_for_model.is_empty())
-                            .then_some(cur_effort_for_model.clone()),
+                        effort,
                     }));
             } else {
                 s.panel.provider_open = false;

@@ -1074,10 +1074,31 @@ impl Conversation {
             .and_then(|live| live.session.model.clone())
     }
 
+    pub(crate) fn model_key(&self) -> Option<String> {
+        self.live.as_ref().and_then(|live| {
+            live.session
+                .model_key
+                .clone()
+                .or_else(|| live.session.model.clone())
+        })
+    }
+
     pub(crate) fn effort(&self) -> Option<String> {
         self.live
             .as_ref()
             .and_then(|live| live.session.effort.clone())
+    }
+
+    pub(crate) fn efforts(&self) -> Option<&[String]> {
+        self.live
+            .as_ref()
+            .map(|live| live.session.efforts.as_slice())
+    }
+
+    pub(crate) fn effort_known(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.session.effort_known)
     }
 
     fn compact_if_full(

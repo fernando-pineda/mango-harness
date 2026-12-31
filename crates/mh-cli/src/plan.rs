@@ -1963,10 +1963,19 @@ fn format_provider_models(state: &WorkspaceState, filter: Option<&str>) -> Strin
             continue;
         }
         for model in &p.models {
-            match p.model_names.get(model).filter(|n| !n.trim().is_empty()) {
-                Some(name) => lines.push(format!("{pid}  {model}  {name}")),
-                None => lines.push(format!("{pid}  {model}")),
+            let mut line = match p.model_names.get(model).filter(|n| !n.trim().is_empty()) {
+                Some(name) => format!("{pid}  {model}  {name}"),
+                None => format!("{pid}  {model}"),
+            };
+            if let providers::ModelEfforts::Known(levels) = p.efforts_for_model(model) {
+                let normalized = providers::normalize_efforts(levels);
+                if normalized.is_empty() {
+                    line.push_str("  efforts=-");
+                } else {
+                    line.push_str(&format!("  efforts={}", normalized.join(",")));
+                }
             }
+            lines.push(line);
         }
     }
     if lines.is_empty() {
@@ -6567,6 +6576,7 @@ mod tests {
             models: vec!["builtin:zai-coding-plan\\GLM-5.3".into()],
             model_names: BTreeMap::new(),
             efforts: vec!["low".into(), "high".into(), "max".into()],
+            model_efforts: BTreeMap::new(),
             commands: Vec::new(),
             usage: Some(providers::Usage {
                 used_pct: 35,
@@ -6604,6 +6614,7 @@ mod tests {
                 ),
             ]),
             efforts: Vec::new(),
+            model_efforts: BTreeMap::new(),
             commands: Vec::new(),
             usage: None,
             unavailable_reason: None,
@@ -6730,6 +6741,63 @@ mod tests {
     }
 
     #[test]
+    fn provider_models_formats_per_model_efforts_when_known() {
+        let mut state = WorkspaceState::default();
+        state.providers.providers.push(providers::Provider {
+            id: "opencode".into(),
+            label: "OpenCode".into(),
+            available: true,
+            models: vec![
+                "opencode/hy4-flash-free".into(),
+                "opencode/deepseek-v4.1-flash-free".into(),
+                "opencode/big-pickle".into(),
+                "opencode/unprobed-model".into(),
+            ],
+            model_names: BTreeMap::from([(
+                "opencode/hy4-flash-free".into(),
+                "OpenCode / Hy4 Flash Free".into(),
+            )]),
+            efforts: vec!["none".into(), "high".into()],
+            model_efforts: BTreeMap::from([
+                (
+                    "opencode/hy4-flash-free".into(),
+                    vec!["high".into(), "default".into(), "none".into()],
+                ),
+                (
+                    "opencode/deepseek-v4.1-flash-free".into(),
+                    vec!["max".into(), "low".into(), "high".into()],
+                ),
+                ("opencode/big-pickle".into(), Vec::new()),
+            ]),
+            commands: Vec::new(),
+            usage: None,
+            unavailable_reason: None,
+        });
+
+        let out = run_connector(
+            &state,
+            Some("chief"),
+            &["provider", "models", "opencode"],
+            &[],
+            "",
+        )
+        .unwrap();
+        let Plan::Print(text) = out else {
+            panic!("expected print");
+        };
+        assert_eq!(
+            text,
+            [
+                "opencode  opencode/hy4-flash-free  OpenCode / Hy4 Flash Free  efforts=none,high",
+                "opencode  opencode/deepseek-v4.1-flash-free  efforts=low,high,max",
+                "opencode  opencode/big-pickle  efforts=-",
+                "opencode  opencode/unprobed-model",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
     fn provider_list_formats_unavailable_reasons_and_sanitizes_output() {
         let mk = |id: &str,
                   available: bool,
@@ -6741,6 +6809,7 @@ mod tests {
                 models: Vec::new(),
                 model_names: BTreeMap::new(),
                 efforts: Vec::new(),
+                model_efforts: BTreeMap::new(),
                 commands: Vec::new(),
                 usage: None,
                 unavailable_reason: unavailable_reason.map(Box::new),

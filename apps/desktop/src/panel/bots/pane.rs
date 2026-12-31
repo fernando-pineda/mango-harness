@@ -386,7 +386,38 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     let role = cfg.map(|c| c.role.as_str()).unwrap_or("");
     let notif_on = cfg.is_none_or(|c| c.notifications);
     let paused = bot.is_bot_paused();
+    let state = s.client.state();
     let provider_id = ui::canonical_provider_id(&bot.provider);
+    let selected_model = bot.model.as_deref().unwrap_or("");
+    let provider_info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id);
+    let config_default_model = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id)
+        .map(|p| p.default_model.as_str())
+        .unwrap_or("");
+    let effective_model = if !selected_model.trim().is_empty() {
+        selected_model.trim()
+    } else {
+        config_default_model.trim()
+    };
+    let levels = ui::model_effort_levels(provider_info, effective_model);
+    let selected_effort = if levels.is_empty() {
+        ""
+    } else if let Some(effort) = bot.effort.as_deref().filter(|e| !e.trim().is_empty()) {
+        levels
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(effort.trim()))
+            .map(String::as_str)
+            .unwrap_or("")
+    } else {
+        ""
+    };
     let bot_id_prov = bot.id.clone();
     let bot_id_model = bot.id.clone();
     let bot_id_effort = bot.id.clone();
@@ -396,7 +427,7 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     let cur_effort_for_model = bot.effort.clone().unwrap_or_default();
 
     let picker = provider_picker::build(PickerSpec {
-        state: s.client.state(),
+        state,
         t,
         labels: PickerLabels {
             trigger_title: panel_texts::PROVIDER_AND_EFFORT.get(t.lang),
@@ -416,8 +447,8 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
         align: Align::End,
         open: s.panel.bots.header_provider_open,
         provider_id,
-        selected_model: bot.model.as_deref().unwrap_or(""),
-        selected_effort: bot.effort.as_deref().unwrap_or(""),
+        selected_model,
+        selected_effort,
         query: &s.panel.bots.header_model_query,
         on_toggle: Rc::new(|s: &mut AppState| {
             s.panel.bots.header_provider_open = !s.panel.bots.header_provider_open;
@@ -434,32 +465,55 @@ fn bot_header(s: &AppState, t: &Tokens, bot: &Agent) -> El {
             s.panel.bots.header_model_query = TextEdit::default();
         }),
         on_provider: Rc::new(move |s: &mut AppState, next_prov: String| {
-            s.panel.bots.header_model_query = TextEdit::default();
-            let default_model = s
-                .client
-                .state()
+            let canonical = ui::canonical_provider_id(&next_prov).to_owned();
+            let state = s.client.state();
+            let cfg = state
                 .settings
                 .providers
                 .iter()
-                .find(|p| ui::canonical_provider_id(&p.id) == next_prov)
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+            let default_model = cfg
                 .map(|p| p.default_model.clone())
                 .filter(|m| !m.is_empty());
+            let default_effort = cfg.map(|p| p.default_effort.as_str()).unwrap_or("");
+            let pinfo = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+            let effort = mh_protocol::providers::reconcile_effort_for(
+                pinfo,
+                default_model.as_deref().unwrap_or(""),
+                default_effort,
+            );
+            s.panel.bots.header_model_query = TextEdit::default();
             s.client
                 .send(Workspace::Agents(AgentCommand::SetBotProvider {
                     id: bot_id_prov.clone(),
-                    provider: next_prov,
+                    provider: canonical,
                     model: default_model,
-                    effort: None,
+                    effort,
                 }));
         }),
         on_model: Rc::new(move |s: &mut AppState, next_model: String| {
+            let pinfo = s
+                .client
+                .state()
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == cur_provider_for_model);
+            let effort = mh_protocol::providers::reconcile_effort_for(
+                pinfo,
+                &next_model,
+                &cur_effort_for_model,
+            );
             s.client
                 .send(Workspace::Agents(AgentCommand::SetBotProvider {
                     id: bot_id_model.clone(),
                     provider: cur_provider_for_model.clone(),
                     model: (!next_model.is_empty()).then_some(next_model),
-                    effort: (!cur_effort_for_model.is_empty())
-                        .then_some(cur_effort_for_model.clone()),
+                    effort,
                 }));
         }),
         on_effort: Rc::new(move |s: &mut AppState, next_effort: String| {

@@ -519,8 +519,87 @@ pub mod scenes {
                 let entries = mh_fixtures::opencode_composite_models();
                 p.models = entries.iter().map(|(id, _)| id.clone()).collect();
                 p.model_names = entries.into_iter().collect();
+                p.model_efforts = mh_fixtures::opencode_composite_model_efforts();
             }
         });
+    }
+
+    pub(crate) fn opencode_issue_219_state(s: &mut AppState, selected_model: &str, effort: &str) {
+        let entries = mh_fixtures::opencode_per_model_effort_models();
+        let models: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        let model_names = entries.into_iter().collect();
+        let model_efforts = mh_fixtures::opencode_per_model_effort_map();
+
+        s.edit_offline(|state| {
+            state.settings.chief.provider = "opencode".into();
+            state.settings.chief.effort = effort.into();
+            if let Some(cfg) = state
+                .settings
+                .providers
+                .iter_mut()
+                .find(|p| crate::ui::canonical_provider_id(&p.id) == "opencode")
+            {
+                cfg.enabled = true;
+                cfg.default_model = selected_model.into();
+                cfg.default_effort = effort.into();
+            } else {
+                state
+                    .settings
+                    .providers
+                    .push(mh_protocol::settings::ProviderConfig {
+                        id: "opencode".into(),
+                        enabled: true,
+                        command: String::new(),
+                        default_model: selected_model.into(),
+                        default_effort: effort.into(),
+                    });
+            }
+            if let Some(p) = state
+                .providers
+                .providers
+                .iter_mut()
+                .find(|p| crate::ui::canonical_provider_id(&p.id) == "opencode")
+            {
+                p.available = true;
+                p.models = models;
+                p.model_names = model_names;
+                p.efforts = vec!["none".into(), "high".into()];
+                p.model_efforts = model_efforts;
+            } else {
+                state
+                    .providers
+                    .providers
+                    .push(mh_protocol::providers::Provider {
+                        id: "opencode".into(),
+                        label: crate::ui::provider_label("opencode").to_owned(),
+                        available: true,
+                        models,
+                        model_names,
+                        efforts: vec!["none".into(), "high".into()],
+                        model_efforts,
+                        commands: Vec::new(),
+                        usage: None,
+                        unavailable_reason: None,
+                    });
+            }
+        });
+    }
+
+    pub(crate) fn opencode_issue_219(s: &mut AppState, selected_model: &str, effort: &str) {
+        composer_provider(s);
+        opencode_issue_219_state(s, selected_model, effort);
+    }
+
+    pub fn composer_provider_opencode_hy4(s: &mut AppState) {
+        opencode_issue_219(s, "opencode/hy4-flash-free", "high");
+    }
+
+    pub fn composer_provider_opencode_deepseek(s: &mut AppState) {
+        opencode_issue_219(s, "opencode/deepseek-v4.1-flash-free", "high");
+    }
+
+    pub fn composer_provider_opencode_no_effort(s: &mut AppState) {
+        opencode_issue_219(s, "opencode/big-pickle", "");
     }
 
     pub fn chief_learning_bg(s: &mut AppState) {

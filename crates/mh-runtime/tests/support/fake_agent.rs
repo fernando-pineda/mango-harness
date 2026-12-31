@@ -15,6 +15,132 @@ enum Cli {
     ZCode,
 }
 
+struct CatalogModel {
+    id: String,
+    name: Option<String>,
+    efforts: Vec<String>,
+    current_effort: Option<String>,
+}
+
+struct Catalog {
+    effort_config_id: String,
+    models: Vec<CatalogModel>,
+    omit_config_on_switch: bool,
+    refuse_switch_code: Option<i64>,
+    switch_delay_ms: u64,
+    listed_only: bool,
+}
+
+impl Catalog {
+    fn load(home: &std::path::Path) -> Option<(Self, String, Option<String>)> {
+        let raw = std::fs::read_to_string(home.join("model-catalog.json")).ok()?;
+        let data: Value = serde_json::from_str(&raw).expect("model-catalog.json is valid JSON");
+        let models: Vec<CatalogModel> = data["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let id = item["id"].as_str()?.to_owned();
+                let name = item["name"].as_str().map(str::to_owned);
+                let efforts = item["efforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                let current_effort = item["currentEffort"].as_str().map(str::to_owned);
+                Some(CatalogModel {
+                    id,
+                    name,
+                    efforts,
+                    current_effort,
+                })
+            })
+            .collect();
+        let default_model = data["defaultModel"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| models.first().map(|m| m.id.clone()))
+            .unwrap_or_default();
+        let default_effort = models
+            .iter()
+            .find(|m| m.id == default_model)
+            .and_then(|m| m.current_effort.clone());
+        let catalog = Self {
+            effort_config_id: data["effortConfigId"]
+                .as_str()
+                .unwrap_or("thought_level")
+                .to_owned(),
+            models,
+            omit_config_on_switch: data["omitConfigOnSwitch"] == true,
+            refuse_switch_code: data["refuseSwitchCode"].as_i64(),
+            switch_delay_ms: data["switchDelayMs"].as_u64().unwrap_or(0),
+            listed_only: data["listedOnly"] == true,
+        };
+        Some((catalog, default_model, default_effort))
+    }
+
+    fn model(&self, id: &str) -> Option<&CatalogModel> {
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    fn config_options(&self, current_model: &str, current_effort: Option<&str>) -> Value {
+        let model_entries: Vec<Value> = self
+            .models
+            .iter()
+            .map(|m| {
+                json!({
+                    "value": m.id,
+                    "name": m.name.as_deref().unwrap_or(&m.id),
+                })
+            })
+            .collect();
+        let mut options = vec![json!({
+            "id": "model",
+            "category": "model",
+            "currentValue": current_model,
+            "options": model_entries,
+        })];
+        if let Some(model) = self.model(current_model)
+            && !model.efforts.is_empty()
+        {
+            let value = current_effort
+                .or(model.current_effort.as_deref())
+                .or_else(|| model.efforts.first().map(String::as_str))
+                .unwrap_or("default");
+            let effort_entries: Vec<Value> = model
+                .efforts
+                .iter()
+                .map(|level| json!({ "value": level, "name": level }))
+                .collect();
+            options.push(json!({
+                "id": self.effort_config_id,
+                "category": "thought_level",
+                "currentValue": value,
+                "options": effort_entries,
+            }));
+        }
+        Value::Array(options)
+    }
+
+    fn available_models(&self, current_model: &str) -> Value {
+        let items: Vec<Value> = self
+            .models
+            .iter()
+            .map(|m| {
+                json!({
+                    "modelId": m.id,
+                    "name": m.name.as_deref().unwrap_or(&m.id),
+                })
+            })
+            .collect();
+        json!({
+            "currentModelId": current_model,
+            "availableModels": items,
+        })
+    }
+}
+
 struct Fake {
     cli: Cli,
     flags: Vec<String>,
@@ -22,6 +148,8 @@ struct Fake {
     caps: String,
     input: Receiver<String>,
     model: String,
+    effort: Option<String>,
+    catalog: Option<Catalog>,
     next: u64,
     asked: Value,
     unanswered: Option<Value>,
@@ -181,6 +309,9 @@ impl Fake {
     }
 
     fn options(&self) -> Value {
+        if let Some(catalog) = &self.catalog {
+            return catalog.config_options(&self.model, self.effort.as_deref());
+        }
         let own = match self.cli {
             Cli::OpenCode => "fireworks-ai/",
             Cli::ZCode => "builtin:zai-coding-plan\\",
@@ -361,7 +492,16 @@ impl Fake {
                 let id = format!("{}-{}", std::process::id(), self.next);
                 self.next += 1;
                 std::fs::write(self.session_file(&id), "").expect("the session saves");
-                Ok(json!({ "sessionId": id, "configOptions": self.options() }))
+                if let Some(catalog) = &self.catalog
+                    && catalog.listed_only
+                {
+                    Ok(json!({
+                        "sessionId": id,
+                        "models": catalog.available_models(&self.model),
+                    }))
+                } else {
+                    Ok(json!({ "sessionId": id, "configOptions": self.options() }))
+                }
             }
             "session/load" | "session/resume" => {
                 self.hold();
@@ -372,10 +512,69 @@ impl Fake {
                 if method == "session/load" {
                     self.say(id, "replayed history");
                 }
-                Ok(json!({ "configOptions": self.options() }))
+                if let Some(catalog) = &self.catalog
+                    && catalog.listed_only
+                {
+                    Ok(json!({
+                        "models": catalog.available_models(&self.model),
+                    }))
+                } else {
+                    Ok(json!({ "configOptions": self.options() }))
+                }
+            }
+            "session/set_model" => {
+                if let Some(catalog) = &self.catalog {
+                    if catalog.switch_delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(catalog.switch_delay_ms));
+                    }
+                    if let Some(code) = catalog.refuse_switch_code {
+                        return Err(json!({ "code": code, "message": "refused" }));
+                    }
+                    let model_id = params["modelId"].as_str().unwrap_or_default().to_owned();
+                    self.model = model_id;
+                    self.effort = catalog
+                        .model(&self.model)
+                        .and_then(|m| m.current_effort.clone());
+                    if catalog.omit_config_on_switch || catalog.listed_only {
+                        return Ok(json!({}));
+                    }
+                    return Ok(json!({ "configOptions": self.options() }));
+                }
+                Err(json!({ "code": -32601, "message": "Method not found" }))
             }
             "session/set_config_option" => {
-                self.model = params["value"].as_str().unwrap_or_default().to_owned();
+                let config_id = params["configId"].as_str().unwrap_or("model");
+                let value = params["value"].as_str().unwrap_or_default();
+                if let Some(catalog) = &self.catalog {
+                    if config_id == catalog.effort_config_id {
+                        let allowed = catalog
+                            .model(&self.model)
+                            .is_some_and(|m| m.efforts.iter().any(|e| e == value));
+                        if !allowed {
+                            return Err(json!({
+                                "code": -32602,
+                                "message": format!("unsupported effort {value} for {}", self.model),
+                            }));
+                        }
+                        self.effort = Some(value.to_owned());
+                        return Ok(json!({ "configOptions": self.options() }));
+                    }
+                    if catalog.switch_delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(catalog.switch_delay_ms));
+                    }
+                    if let Some(code) = catalog.refuse_switch_code {
+                        return Err(json!({ "code": code, "message": "refused" }));
+                    }
+                    self.model = value.to_owned();
+                    self.effort = catalog
+                        .model(&self.model)
+                        .and_then(|m| m.current_effort.clone());
+                    if catalog.omit_config_on_switch {
+                        return Ok(json!({}));
+                    }
+                    return Ok(json!({ "configOptions": self.options() }));
+                }
+                self.model = value.to_owned();
                 Ok(json!({ "configOptions": self.options() }))
             }
             "session/delete" => Ok(json!({})),
@@ -952,13 +1151,19 @@ fn main() {
     let env: Vec<_> = std::env::vars().collect();
     let started: Vec<_> = std::env::args().collect();
     refuse_the_owners_token(&home, &format!("{env:?} {started:?}"));
+    let (catalog, model, effort) = match Catalog::load(&home) {
+        Some((catalog, model, effort)) => (Some(catalog), model, effort),
+        None => (None, "fake-large".to_owned(), None),
+    };
     Fake {
         cli,
         flags: args.collect(),
         home,
         caps,
         input,
-        model: "fake-large".to_owned(),
+        model,
+        effort,
+        catalog,
         next: 0,
         asked: Value::Null,
         unanswered: None,

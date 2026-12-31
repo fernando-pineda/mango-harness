@@ -77,16 +77,23 @@ struct BotChatBody: View {
             }
         }
         .sheet(isPresented: $isProviderPickerOpen) {
-            let providerId = Providers.canonicalId(agent.provider)
-            let effort =
+            let providerId = effectiveProviderId
+            let providerInfo = effectiveProviderInfo
+            let model = effectiveModel
+            let rawEffort =
                 agent.effort.flatMap { $0.isEmpty ? nil : $0 }
-                ?? (client.workspace.settings.chief.effort.isEmpty
-                    ? "high" : client.workspace.settings.chief.effort)
+                ?? client.workspace.settings.chief.effort
+            let effort =
+                rawEffort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ""
+                : (Providers.reconcileEffort(rawEffort, for: model, provider: providerInfo) ?? "")
             ProviderPickerSheet(
                 providers: client.workspace.providers.deduplicated,
                 selectedProvider: providerId,
-                selectedModel: agent.model ?? "",
+                selectedModel: model,
                 selectedEffort: effort,
+                defaultModels: ProviderPickerSheet.defaultModels(
+                    from: client.workspace.settings.providers),
                 allowProviderChange: false,
                 allowModelChange: false,
                 onSelectProvider: { _ in },
@@ -97,6 +104,28 @@ struct BotChatBody: View {
             )
             .preferredColorScheme(client.colorScheme)
         }
+    }
+
+    private var effectiveProviderId: String {
+        Providers.canonicalId(agent.provider)
+    }
+
+    private var effectiveProviderInfo: Providers.Provider? {
+        let pid = effectiveProviderId
+        return client.workspace.providers.deduplicated.first {
+            Providers.canonicalId($0.id) == pid
+        }
+    }
+
+    private var effectiveModel: String {
+        let explicit = agent.model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !explicit.isEmpty { return explicit }
+        return client.workspace.settings.providerConfig(for: effectiveProviderId)?.defaultModel
+            ?? ""
+    }
+
+    private var modelEfforts: [String] {
+        Providers.resolvedEfforts(for: effectiveModel, provider: effectiveProviderInfo)
     }
 
     private var activeReplyMessage: Agents.Message? {
@@ -226,11 +255,13 @@ struct BotChatBody: View {
                             } label: {
                                 Label("Files", systemImage: "doc")
                             }
-                            Divider()
-                            Button {
-                                isProviderPickerOpen = true
-                            } label: {
-                                Label("Effort", systemImage: "slider.horizontal.3")
+                            if !modelEfforts.isEmpty {
+                                Divider()
+                                Button {
+                                    isProviderPickerOpen = true
+                                } label: {
+                                    Label("Effort", systemImage: "slider.horizontal.3")
+                                }
                             }
                         } label: {
                             Image(systemName: "plus")

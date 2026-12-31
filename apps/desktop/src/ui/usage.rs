@@ -504,6 +504,7 @@ mod tests {
                 ),
             ]),
             efforts: Vec::new(),
+            model_efforts: std::collections::BTreeMap::new(),
             commands: Vec::new(),
             usage: None,
             unavailable_reason: None,

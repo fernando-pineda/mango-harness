@@ -64,7 +64,7 @@ use drawer::drawer_shape;
 #[cfg(test)]
 pub use drawer::{DRAWER_FLOATS, DRAWER_RADIUS};
 pub use drawer::{DRAWER_INSET, drawer, drawer_backdrop};
-pub use effort::{effort_label, effort_levels, effort_slider};
+pub use effort::{effort_label, effort_slider, model_effort_levels};
 pub use field::{
     FieldSize, area_box, field_label, input, search_field, secret_field, text_area, text_field,
 };

@@ -5103,20 +5103,42 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
     } else {
         ed.name.text.trim().to_owned()
     };
+    let state = s.client.state();
+    let provider_id = ui::canonical_provider_id(&ed.provider);
+    let provider_info = state
+        .providers
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id);
+    let config_default_model = state
+        .settings
+        .providers
+        .iter()
+        .find(|p| ui::canonical_provider_id(&p.id) == provider_id)
+        .map(|p| p.default_model.as_str())
+        .unwrap_or("");
+    let effective_model = if !ed.model.trim().is_empty() {
+        ed.model.trim()
+    } else {
+        config_default_model.trim()
+    };
+    let reconciled_effort =
+        mh_protocol::providers::reconcile_effort_for(provider_info, effective_model, &ed.effort)
+            .unwrap_or_default();
+
     let avatar_creator = avatar_creator::avatar_creator(
         s,
         t,
         AvatarTarget::Bot,
         &ed.avatar,
         display_name,
-        &ed.provider,
+        provider_id,
         &ed.model,
-        &ed.effort,
+        &reconciled_effort,
     );
 
-    let provider_id = ui::canonical_provider_id(&ed.provider);
     let provider_control = provider_picker::build(PickerSpec {
-        state: s.client.state(),
+        state,
         t,
         labels: PickerLabels {
             trigger_title: texts::PROVIDER_AND_MODEL.get(t.lang),
@@ -5137,7 +5159,7 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
         open: ed.provider_open,
         provider_id,
         selected_model: &ed.model,
-        selected_effort: &ed.effort,
+        selected_effort: &reconciled_effort,
         query: &ed.model_query,
         on_toggle: Rc::new(|s: &mut AppState| {
             s.panel.bots.bot_editor.provider_open = !s.panel.bots.bot_editor.provider_open;
@@ -5151,21 +5173,48 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
             s.panel.bots.bot_editor.model_query = TextEdit::default();
         }),
         on_provider: Rc::new(|s: &mut AppState, id: String| {
-            s.panel.bots.bot_editor.model_query = TextEdit::default();
-            s.panel.bots.bot_editor.provider = id.clone();
-            let default_model = s
-                .client
-                .state()
+            let canonical = ui::canonical_provider_id(&id).to_owned();
+            let state = s.client.state();
+            let default_model = state
                 .settings
                 .providers
                 .iter()
-                .find(|p| ui::canonical_provider_id(&p.id) == id)
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical)
                 .map(|p| p.default_model.clone())
                 .unwrap_or_default();
+            let pinfo = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+            let next_effort = mh_protocol::providers::reconcile_effort_for(
+                pinfo,
+                &default_model,
+                &s.panel.bots.bot_editor.effort,
+            )
+            .unwrap_or_default();
+            s.panel.bots.bot_editor.model_query = TextEdit::default();
+            s.panel.bots.bot_editor.provider = canonical;
             s.panel.bots.bot_editor.model = default_model;
+            s.panel.bots.bot_editor.effort = next_effort;
         }),
         on_model: Rc::new(|s: &mut AppState, m: String| {
+            let provider = ui::canonical_provider_id(&s.panel.bots.bot_editor.provider).to_owned();
+            let pinfo = s
+                .client
+                .state()
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == provider);
+            let next_effort = mh_protocol::providers::reconcile_effort_for(
+                pinfo,
+                &m,
+                &s.panel.bots.bot_editor.effort,
+            )
+            .unwrap_or_default();
             s.panel.bots.bot_editor.model = m;
+            s.panel.bots.bot_editor.effort = next_effort;
         }),
         on_effort: Rc::new(|s: &mut AppState, e: String| {
             s.panel.bots.bot_editor.effort = e;
@@ -5219,6 +5268,27 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                 return;
             }
             let ed = &s.panel.bots.bot_editor;
+            let state = s.client.state();
+            let canonical = ui::canonical_provider_id(&ed.provider);
+            let pinfo = state
+                .providers
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical);
+            let cfg_default_model = state
+                .settings
+                .providers
+                .iter()
+                .find(|p| ui::canonical_provider_id(&p.id) == canonical)
+                .map(|p| p.default_model.as_str())
+                .unwrap_or("");
+            let effective_model = if !ed.model.trim().is_empty() {
+                ed.model.trim()
+            } else {
+                cfg_default_model.trim()
+            };
+            let effort =
+                mh_protocol::providers::reconcile_effort_for(pinfo, effective_model, &ed.effort);
             let input = BotInput {
                 id: Some(bot_id_save.clone()),
                 name,
@@ -5226,7 +5296,7 @@ fn modal_identity_page(s: &AppState, t: &Tokens, bot: &Agent) -> El {
                 folder: ed.folder.clone(),
                 provider: ed.provider.clone(),
                 model: (!ed.model.trim().is_empty()).then(|| ed.model.trim().to_owned()),
-                effort: (!ed.effort.trim().is_empty()).then(|| ed.effort.trim().to_owned()),
+                effort,
                 shape: ed.avatar.shape.clone(),
                 color: ed.avatar.color.clone(),
                 expression: ed.avatar.expression.clone(),

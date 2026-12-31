@@ -2071,3 +2071,115 @@ fn bot_group_chat_reply_strip_escape_send_voice_and_quote() {
     assert!(!ui.shows("group-reply-strip"));
     assert!(!ui.shows("group-msg-gm-reply-reply-quote"));
 }
+
+#[test]
+fn bot_editor_and_composer_adapt_per_model_efforts_and_clear_incompatible() {
+    // 1. Bot editor modal adapts per-model efforts, clears incompatible effort, and omits badge on avatar preview.
+    let mut ui = Harness::new(|s| {
+        crate::shell::scenes::opencode_issue_219_state(s, "opencode/hy4-flash-free", "none");
+        s.nav.bots_v2 = false;
+        s.panel.bots.tab = PanelTab::Bots;
+        s.panel
+            .bots
+            .bot_editor
+            .open_new("opencode", "opencode/hy4-flash-free", "none", "sonata");
+    });
+    ui.click("bot-edit-provider");
+    ui.0.settle_all();
+    ui.0.frame(0.016);
+    assert!(ui.shows("bot-edit-effort-none"));
+    assert!(ui.shows("bot-edit-effort-high"));
+    assert!(!ui.shows("bot-edit-effort-low"));
+
+    ui.click("bot-edit-model-opencode-deepseek-v4.1-flash-free");
+    assert_eq!(ui.state().panel.bots.bot_editor.effort, "");
+    assert!(ui.shows("bot-edit-effort-low"));
+    assert!(ui.shows("bot-edit-effort-high"));
+    assert!(ui.shows("bot-edit-effort-max"));
+    assert!(!ui.shows("bot-edit-effort-none"));
+
+    ui.click("bot-edit-effort-high");
+    assert_eq!(ui.state().panel.bots.bot_editor.effort, "high");
+
+    ui.click("bot-edit-model-search");
+    ui.type_text("big-pickle");
+    ui.click("bot-edit-model-opencode-big-pickle");
+    assert_eq!(ui.state().panel.bots.bot_editor.effort, "");
+    assert!(!ui.shows("bot-edit-effort-track"));
+    let elements = ui.0.elements();
+    let trigger_label = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("bot-edit-provider"))
+        .and_then(|e| e.label.clone())
+        .unwrap_or_default();
+    assert!(
+        !trigger_label.contains('·'),
+        "bot editor trigger must omit effort on no-effort model: {trigger_label}"
+    );
+    let picker_rect = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("bot-picker"))
+        .expect("bot avatar picker")
+        .rect;
+    let avatar_texts: Vec<String> = elements
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.rect[0] >= picker_rect[0] - 1.0
+                && e.rect[1] >= picker_rect[1] - 1.0
+                && e.rect[0] + e.rect[2] <= picker_rect[0] + picker_rect[2] + 1.0
+                && e.rect[1] + e.rect[3] <= picker_rect[1] + picker_rect[3] + 1.0
+        })
+        .filter_map(|e| e.text)
+        .collect();
+    assert!(
+        !avatar_texts.iter().any(|txt| txt.contains("Big Pickle ·")),
+        "avatar creator preview must not display effort on no-effort model: {avatar_texts:?}"
+    );
+
+    // 2. Bots v2 composer adapts efforts and clears incompatible effort via SetBotProvider.
+    let mut chat_ui = Harness::new(|s| {
+        crate::shell::scenes::opencode_issue_219_state(s, "opencode/hy4-flash-free", "none");
+        s.nav.bots_v2 = true;
+        let mut target_id = None;
+        s.edit_offline(|state| {
+            if let Some(bot) = state.agents.agents.iter_mut().find(|a| a.is_bot()) {
+                bot.provider = "opencode".into();
+                bot.model = Some("opencode/hy4-flash-free".into());
+                bot.effort = Some("none".into());
+                target_id = Some(bot.id.clone());
+            }
+        });
+        if let Some(id) = target_id {
+            s.panel.bots.open_bot(id);
+        }
+        s.panel.open_provider_picker();
+    });
+    chat_ui.0.settle_all();
+    chat_ui.0.frame(0.016);
+    assert!(chat_ui.shows("agent-composer-effort-none"));
+    assert!(chat_ui.shows("agent-composer-effort-high"));
+    assert!(!chat_ui.shows("agent-composer-effort-low"));
+
+    chat_ui.click("agent-composer-model-opencode-deepseek-v4.1-flash-free");
+    assert!(chat_ui.sent().iter().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotProvider { model, effort, .. })
+            if model.as_deref() == Some("opencode/deepseek-v4.1-flash-free") && effort.is_none()
+    )));
+    assert!(chat_ui.shows("agent-composer-effort-low"));
+    assert!(chat_ui.shows("agent-composer-effort-high"));
+    assert!(chat_ui.shows("agent-composer-effort-max"));
+    assert!(!chat_ui.shows("agent-composer-effort-none"));
+
+    chat_ui.click("agent-composer-effort-high");
+    chat_ui.click("agent-composer-model-search");
+    chat_ui.type_text("big-pickle");
+    chat_ui.click("agent-composer-model-opencode-big-pickle");
+    assert!(!chat_ui.shows("agent-composer-effort-track"));
+    assert!(chat_ui.sent().iter().rev().any(|cmd| matches!(
+        cmd,
+        Command::Agents(AgentCommand::SetBotProvider { model, effort, .. })
+            if model.as_deref() == Some("opencode/big-pickle") && effort.is_none()
+    )));
+}

@@ -852,6 +852,7 @@ fn providers_screen_shows_localized_unavailable_reasons() {
         models: Vec::new(),
         model_names: Default::default(),
         efforts: Vec::new(),
+        model_efforts: Default::default(),
         commands: Vec::new(),
         usage: None,
         unavailable_reason: Some(Box::new(reason)),
@@ -1052,6 +1053,7 @@ fn providers_screen_deduplicates_legacy_fireworks_and_opencode() {
                 models: Vec::new(),
                 model_names: Default::default(),
                 efforts: Vec::new(),
+                model_efforts: Default::default(),
                 commands: Vec::new(),
                 usage: None,
                 unavailable_reason: None,
@@ -2333,4 +2335,39 @@ fn phone_code_and_error_scenes_render_in_both_languages() {
             );
         }
     }
+}
+
+#[test]
+fn default_provider_reconciles_effort_on_model_and_provider_switch() {
+    let mut rt = at(SettingsSection::General);
+    click(&mut rt, "default-provider");
+    click(&mut rt, "default-model-claude-sonnet-4.6");
+    click(&mut rt, "default-effort-max");
+    assert_eq!(settings(&rt).chief.effort, "max");
+    assert_eq!(settings(&rt).providers[0].default_effort, "max");
+
+    // claude-haiku-4.5 does not support "max" -> clears both chief.effort and provider default_effort.
+    click(&mut rt, "default-model-claude-haiku-4.5");
+    assert_eq!(settings(&rt).chief.effort, "");
+    assert_eq!(settings(&rt).providers[0].default_effort, "");
+    assert!(rt.find("default-effort-max").is_none());
+
+    // Selecting "high" and switching to Google (gemini-3-flash supports "high") preserves it.
+    click(&mut rt, "default-effort-high");
+    assert_eq!(settings(&rt).chief.effort, "high");
+    click(&mut rt, "default-provider-google");
+    assert_eq!(settings(&rt).chief.provider, "google");
+    assert_eq!(settings(&rt).chief.effort, "high");
+
+    // Switching to OpenCode big-pickle hides the effort slider and clears effort.
+    click(&mut rt, "default-provider-opencode");
+    click(&mut rt, "default-model-opencode-big-pickle");
+    assert_eq!(settings(&rt).chief.effort, "");
+    let opencode_cfg = settings(&rt)
+        .providers
+        .iter()
+        .find(|p| p.id == "opencode")
+        .unwrap();
+    assert_eq!(opencode_cfg.default_effort, "");
+    assert!(rt.find("default-effort-track").is_none());
 }

@@ -736,10 +736,47 @@ impl Runtime {
             }
             Command::SetEffort { agent, effort } => {
                 let handle = self.handle(&agent)?;
-                let effort = effort.trim().to_owned();
+                let (provider, model) = {
+                    let desk = lock(&handle.desk);
+                    let model = if !desk.papers.model.trim().is_empty() {
+                        desk.papers.model.clone()
+                    } else {
+                        desk.agent.model.clone().unwrap_or_default()
+                    };
+                    (desk.agent.provider.clone(), model)
+                };
+                let snapshot = self.host.ctx.hub.snapshot();
+                let canonical = mh_protocol::providers::canonical_id(&provider);
+                let provider_info = snapshot
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical);
+                let effective_model = if !model.trim().is_empty() {
+                    model
+                } else {
+                    snapshot
+                        .settings
+                        .providers
+                        .iter()
+                        .find(|p| mh_protocol::providers::canonical_id(&p.id) == canonical)
+                        .map(|p| p.default_model.trim().to_owned())
+                        .unwrap_or_default()
+                };
+                let trimmed = effort.trim();
+                let reconciled = if trimmed.is_empty() {
+                    None
+                } else {
+                    mh_protocol::providers::reconcile_effort_for(
+                        provider_info,
+                        &effective_model,
+                        trimmed,
+                    )
+                };
+                let effort = reconciled.clone().unwrap_or_default();
                 self.update(&handle.desk, |desk| {
                     desk.papers.effort = effort.clone();
-                    desk.agent.effort = (!effort.is_empty()).then_some(effort);
+                    desk.agent.effort = reconciled.clone();
                 });
                 Ok(())
             }
@@ -1381,24 +1418,38 @@ impl Runtime {
                 let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
                 let provider_changed =
                     provider != mh_protocol::providers::canonical_id(&bot.provider);
+                let snapshot = self.host.ctx.hub.snapshot();
+                let provider_config = snapshot
+                    .settings
+                    .providers
+                    .iter()
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == provider);
+                let provider_info = snapshot
+                    .providers
+                    .providers
+                    .iter()
+                    .find(|p| mh_protocol::providers::canonical_id(&p.id) == provider);
+                let effective_model = model
+                    .as_deref()
+                    .unwrap_or_else(|| provider_config.map_or("", |p| p.default_model.trim()));
                 let effort = effort
                     .map(|e| e.trim().to_owned())
                     .filter(|e| !e.is_empty())
                     .or_else(|| {
                         if provider_changed {
-                            self.host
-                                .ctx
-                                .hub
-                                .snapshot()
-                                .settings
-                                .providers
-                                .iter()
-                                .find(|p| mh_protocol::providers::canonical_id(&p.id) == provider)
+                            provider_config
                                 .map(|p| p.default_effort.trim().to_owned())
                                 .filter(|e| !e.is_empty())
                         } else {
                             None
                         }
+                    })
+                    .and_then(|e| {
+                        mh_protocol::providers::reconcile_effort_for(
+                            provider_info,
+                            effective_model,
+                            &e,
+                        )
                     });
                 bot.provider = provider.clone();
                 bot.model = model.clone();
@@ -3822,6 +3873,27 @@ impl Worker {
         }
         if let Some(effort) = self.conversation.effort() {
             lock(&self.desk).agent.effort = Some(effort);
+        } else if self.conversation.effort_known()
+            && let Some(efforts) = self.conversation.efforts()
+        {
+            let mut desk = lock(&self.desk);
+            if efforts.is_empty()
+                || desk
+                    .agent
+                    .effort
+                    .as_deref()
+                    .is_some_and(|cur| !efforts.iter().any(|level| level.eq_ignore_ascii_case(cur)))
+            {
+                desk.agent.effort = None;
+            }
+        }
+        if self.conversation.effort_known()
+            && let Some(model_key) = self.conversation.model_key()
+            && let Some(efforts) = self.conversation.efforts()
+        {
+            let provider = self.conversation.provider().to_owned();
+            self.runtime
+                .observe_model_efforts(&provider, &model_key, efforts);
         }
         Ok(RunOutcome {
             turn,

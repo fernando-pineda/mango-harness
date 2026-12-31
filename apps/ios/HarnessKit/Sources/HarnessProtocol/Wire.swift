@@ -1,15 +1,81 @@
 import Foundation
 
 public enum Wire {
+    private static let literalMapParents: Set<String> = [
+        "model_names", "modelNames", "model_efforts", "modelEfforts",
+    ]
+
+    private static func isLiteralMapEntry(_ codingPath: [any CodingKey]) -> Bool {
+        guard codingPath.count >= 2 else { return false }
+        return literalMapParents.contains(codingPath[codingPath.count - 2].stringValue)
+    }
+
+    private static func fromSnakeCase(_ raw: String) -> String {
+        guard raw.contains("_") else { return raw }
+        var out = String()
+        out.reserveCapacity(raw.count)
+        var upperNext = false
+        for ch in raw {
+            if ch == "_" {
+                if out.isEmpty {
+                    out.append(ch)
+                } else {
+                    upperNext = true
+                }
+            } else if upperNext {
+                out.append(ch.uppercased())
+                upperNext = false
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func toSnakeCase(_ raw: String) -> String {
+        guard !raw.isEmpty else { return raw }
+        let scalars = Array(raw.unicodeScalars)
+        var out = String()
+        out.reserveCapacity(raw.count + 4)
+        for i in scalars.indices {
+            let cur = scalars[i]
+            let isUpper = CharacterSet.uppercaseLetters.contains(cur)
+            if isUpper && i > 0 {
+                let prev = scalars[i - 1]
+                let prevIsUpper = CharacterSet.uppercaseLetters.contains(prev)
+                let nextIsLower =
+                    i + 1 < scalars.count
+                    && CharacterSet.lowercaseLetters.contains(scalars[i + 1])
+                if !prevIsUpper || nextIsLower {
+                    out.append("_")
+                }
+            }
+            out.append(String(cur).lowercased())
+        }
+        return out
+    }
+
     public static func decoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.keyDecodingStrategy = .custom { codingPath in
+            let last = codingPath[codingPath.count - 1]
+            if isLiteralMapEntry(codingPath) {
+                return AnyKey(last.stringValue)
+            }
+            return AnyKey(fromSnakeCase(last.stringValue))
+        }
         return decoder
     }
 
     public static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
-        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.keyEncodingStrategy = .custom { codingPath in
+            let last = codingPath[codingPath.count - 1]
+            if isLiteralMapEntry(codingPath) {
+                return AnyKey(last.stringValue)
+            }
+            return AnyKey(toSnakeCase(last.stringValue))
+        }
         return encoder
     }
 }

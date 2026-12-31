@@ -24,11 +24,24 @@ fn cmd(name: &str, description: &str, input_hint: Option<&str>) -> ProviderComma
     }
 }
 
+fn model_efforts_map(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+    entries
+        .iter()
+        .map(|(model, levels)| {
+            (
+                (*model).into(),
+                levels.iter().map(|level| (*level).into()).collect(),
+            )
+        })
+        .collect()
+}
+
 fn provider(
     id: &str,
     label: &str,
     models: &[(&str, &str)],
     efforts: &[&str],
+    model_efforts: &[(&str, &[&str])],
     commands: Vec<ProviderCommand>,
     windows: Vec<UsageWindow>,
 ) -> Provider {
@@ -45,6 +58,7 @@ fn provider(
         models: models.iter().map(|(m, _)| (*m).into()).collect(),
         model_names,
         efforts: efforts.iter().map(|e| (*e).into()).collect(),
+        model_efforts: model_efforts_map(model_efforts),
         commands,
         usage: primary.map(|first| Usage {
             used_pct: first.used_pct,
@@ -54,6 +68,72 @@ fn provider(
         }),
         unavailable_reason: None,
     }
+}
+
+pub fn opencode_composite_model_efforts() -> BTreeMap<String, Vec<String>> {
+    model_efforts_map(&[
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-20250514-v1:0",
+            &["low", "medium", "high", "max"],
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-sonnet-extended-thinking-v1:0",
+            &["low", "medium", "high", "max"],
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-opus-20250601-v1:0",
+            &["low", "medium", "high", "max"],
+        ),
+        (
+            "amazon-bedrock/us.anthropic.claude-fable-5-haiku-20250615-v1:0",
+            &["low", "medium", "high"],
+        ),
+        ("fireworks-ai/deepseek-v4-flash", &["low", "medium", "high"]),
+        ("opencode/big-pickle", &[]),
+    ])
+}
+
+pub fn opencode_per_model_effort_models() -> Vec<(String, String)> {
+    [
+        ("opencode/hy4-flash-free", "OpenCode / HY4 Flash Free"),
+        (
+            "opencode/deepseek-v4.1-flash-free",
+            "OpenCode / DeepSeek V4.1 Flash Free",
+        ),
+        ("opencode/crux-alpha-free", "OpenCode / Crux Alpha Free"),
+        (
+            "opencode/muse-ember-1.1-free",
+            "OpenCode / Muse Ember 1.1 Free",
+        ),
+        (
+            "opencode/nemotron-3.5-super-vl-free",
+            "OpenCode / Nemotron 3.5 Super VL Free",
+        ),
+        ("opencode/big-pickle", "OpenCode / Big Pickle"),
+    ]
+    .into_iter()
+    .map(|(id, name)| (id.into(), name.into()))
+    .collect()
+}
+
+pub fn opencode_per_model_effort_map() -> BTreeMap<String, Vec<String>> {
+    model_efforts_map(&[
+        ("opencode/hy4-flash-free", &["none", "high"]),
+        ("opencode/deepseek-v4.1-flash-free", &["low", "high", "max"]),
+        (
+            "opencode/crux-alpha-free",
+            &["none", "low", "medium", "high", "xhigh", "max"],
+        ),
+        (
+            "opencode/muse-ember-1.1-free",
+            &["minimal", "low", "medium", "high", "xhigh", "max"],
+        ),
+        (
+            "opencode/nemotron-3.5-super-vl-free",
+            &["none", "minimal", "low", "medium", "high", "xhigh"],
+        ),
+        ("opencode/big-pickle", &[]),
+    ])
 }
 
 pub fn opencode_composite_models() -> Vec<(String, String)> {
@@ -97,6 +177,11 @@ pub fn demo() -> State {
                     ("claude-opus-4.6", "Claude Opus 4.6"),
                 ],
                 &["low", "medium", "high", "max"],
+                &[
+                    ("claude-haiku-4.5", &["low", "medium", "high"]),
+                    ("claude-sonnet-4.6", &["low", "medium", "high", "max"]),
+                    ("claude-opus-4.6", &["low", "medium", "high", "max"]),
+                ],
                 vec![
                     cmd(
                         "compact",
@@ -128,6 +213,10 @@ pub fn demo() -> State {
                     ("gemini-3-flash-lite", "Gemini 3 Flash Lite"),
                 ],
                 &["low", "medium", "high"],
+                &[
+                    ("gemini-3-flash", &["low", "medium", "high"]),
+                    ("gemini-3-flash-lite", &["low", "medium", "high"]),
+                ],
                 vec![
                     cmd("goal", "Run until the goal is finished", None),
                     cmd("compact", "Compact the conversation now", None),
@@ -147,6 +236,10 @@ pub fn demo() -> State {
                 "OpenAI",
                 &[("gpt-5-mini", "GPT-5 Mini"), ("gpt-5", "GPT-5")],
                 &["low", "medium", "high", "xhigh"],
+                &[
+                    ("gpt-5-mini", &["low", "medium", "high"]),
+                    ("gpt-5", &["low", "medium", "high", "xhigh"]),
+                ],
                 vec![
                     cmd("compact", "Compact the conversation", None),
                     cmd("review", "Review pending changes", None),
@@ -167,6 +260,10 @@ pub fn demo() -> State {
                     ("opencode/big-pickle", "OpenCode / Big Pickle"),
                 ],
                 &["low", "medium", "high"],
+                &[
+                    ("fireworks-ai/deepseek-v4-flash", &["low", "medium", "high"]),
+                    ("opencode/big-pickle", &[]),
+                ],
                 vec![
                     cmd("init", "Guided AGENTS.md setup", None),
                     cmd("review", "Review changes", Some("[commit|branch|pr]")),
@@ -183,6 +280,10 @@ pub fn demo() -> State {
                     ("builtin:zai-coding-plan\\GLM-5-Turbo", "GLM-5-Turbo"),
                 ],
                 &["low", "high", "max"],
+                &[
+                    ("builtin:zai-coding-plan\\GLM-5.3", &["low", "high", "max"]),
+                    ("builtin:zai-coding-plan\\GLM-5-Turbo", &["low", "high"]),
+                ],
                 vec![
                     cmd("compact", "Compress conversation context", None),
                     cmd("init", "Create or update workspace AGENTS.md", None),
